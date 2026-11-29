@@ -1,5 +1,6 @@
 package com.mclauncher.ui;
 
+import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
@@ -8,6 +9,9 @@ import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
 
+import javax.imageio.ImageIO;
+
+import com.mclauncher.CoverCodecs;
 import com.mclauncher.ThemeColor;
 import com.mclauncher.ThemeCss;
 import com.mclauncher.ThemeStore;
@@ -17,7 +21,9 @@ import javafx.application.Platform;
 import javafx.scene.Scene;
 import javafx.scene.image.Image;
 import javafx.scene.image.ImageView;
+import javafx.scene.image.PixelFormat;
 import javafx.scene.image.PixelReader;
+import javafx.scene.image.WritableImage;
 import javafx.scene.layout.Pane;
 import javafx.scene.layout.Region;
 import javafx.scene.layout.StackPane;
@@ -32,9 +38,11 @@ import javafx.util.Duration;
  *   <li><b>壁纸层</b>：插在 shell 的最底下（index 0）。shell 自带一圈圆角裁剪
  *       （{@code frameClip}），所以壁纸<b>天生跟着圆角走</b>，不用另裁一次，
  *       最大化时也会跟其它内容一起变回直角。</li>
- *   <li><b>固定蒙版</b>：壁纸之上、内容之下的半透明层（浅色盖白、深色盖黑），
- *       透明度写死在 CSS 里（{@code .gbl-wallpaper-scrim}），界面不给调——
- *       它不负责"给壁纸换色"，只负责让字看得清。</li>
+ *   <li><b>蒙版</b>：壁纸之上、内容之下还留着一层 {@code .gbl-wallpaper-scrim}，
+ *       1.3.5 起它的底色是<b>完全透明</b>——用户要"壁纸是原图，不要修改，也不要加滤镜"，
+ *       所以这一层不再盖白/盖黑；节点与可见性逻辑保留，只为了让界面里"有这层"这件事
+ *       和 QA 钩子 {@link #wallpaperVisibleForTests()} 的口径不变。
+ *       可读性改由面板半透明底 + 文字极淡外描边承担（见 theme.css 壁纸段）。</li>
  *   <li><b>运行时样式表</b>：主题色/文字色被映射成一份新样式表追加到 Scene 上，
  *       详见 {@link ThemeCss}。</li>
  *   <li><b>给 Java 侧取色</b>：涟漪、内联 {@code -fx-text-fill} 这类写死在代码里的绿，
@@ -58,7 +66,7 @@ public final class ThemeRuntime {
     private final Scene scene;
     private ThemeStore store;
 
-    /** 壁纸层（最底）与蒙版（壁纸之上）。 */
+    /** 壁纸层（最底）与蒙版（壁纸之上，1.3.5 起底色透明，只留节点）。 */
     private final Pane wallpaperLayer = new Pane();
     private final ImageView wallpaperView = new ImageView();
     private final Region scrim = new Region();
@@ -240,13 +248,15 @@ public final class ThemeRuntime {
         Thread worker = new Thread(() -> {
             Image loaded = null;
             String failure = null;
-            try (InputStream in = Files.newInputStream(Paths.get(path))) {
-                loaded = new Image(in, 0, 0, true, true);
-                if (loaded.isError() || loaded.getWidth() <= 0 || loaded.getHeight() <= 0) {
-                    failure = "解码失败";
-                }
-            } catch (IOException | RuntimeException ex) {
+            try {
+                // 1.3.5：解码统一走 decodeWallpaperFile —— JavaFX 原生解不了的 WebP / TIFF
+                // 自动转 ImageIO（TwelveMonkeys 的 WebP reader + JDK 自带 TIFF reader）。
+                loaded = decodeWallpaperFile(Paths.get(path));
+            } catch (RuntimeException ex) {
                 failure = String.valueOf(ex);
+            }
+            if (loaded == null && failure == null) {
+                failure = "解码失败";
             }
             final Image image = loaded;
             final String error = failure;
@@ -319,6 +329,106 @@ public final class ThemeRuntime {
         // 居中：多出来的部分两边均分，shell 的圆角裁剪会把溢出部分切掉
         wallpaperView.setX((width - fitW) / 2.0);
         wallpaperView.setY((height - fitH) / 2.0);
+    }
+
+    // ------------------------------------------------------------------ 解码（1.3.5）
+
+    /**
+     * 把一个图片文件解成 JavaFX {@link Image}；解不了返回 {@code null}，绝不抛异常。
+     *
+     * <p>1.3.5 起"选图探测"与"运行时加载壁纸"共用这一个入口，按顺序试两条路：
+     * <ol>
+     *   <li><b>JavaFX 原生</b>：PNG / JPEG / BMP / GIF。所谓"4K 读不了"经实测是误判——
+     *       3840x2160、7680x4320、6000x4000、4000x10000 的 JPG/PNG，以及 CMYK、16bit、
+     *       渐进式、中文文件名，JavaFX 21 全都解得开。真正的坑是格式，不是尺寸。</li>
+     *   <li><b>ImageIO</b>：JavaFX 21 内置解码器<b>不</b>认 WebP 也不认 TIFF。用户从
+     *       bing.com/images 存下来的图一半是 WebP，而 FileChooser 又一直列着 {@code *.webp}，
+     *       于是"能选、选了读不了"。这条路对 WebP 走 TwelveMonkeys（与封面解码
+     *       {@link CoverCodecs} 同一份，早已打进 {@code com.mclauncher} 模块 jar，无 native 库），
+     *       对 TIFF 走 JDK 自带 reader，零新增依赖。</li>
+     *   <li>两条都不行 → 返回 {@code null}，调用方安静退回纯色背景并保留原日志。</li>
+     * </ol>
+     *
+     * <p><b>判据必须是 {@code isError() || 宽高 <= 0}</b>：JavaFX 遇到不认识的格式往往不抛异常，
+     * 而是给一张 0x0 的"空图"，只看异常会漏掉。
+     *
+     * @param file 图片文件
+     * @return 解好的图；文件不存在 / 格式不支持 / 解码出错都返回 {@code null}
+     */
+    public static Image decodeWallpaperFile(Path file) {
+        if (file == null) {
+            return null;
+        }
+        try {
+            if (!Files.isRegularFile(file)) {
+                return null;
+            }
+        } catch (RuntimeException ex) {
+            return null;
+        }
+        Image nativeImage = decodeWithJavaFx(file);
+        if (nativeImage != null) {
+            return nativeImage;
+        }
+        return decodeWithImageIo(file);
+    }
+
+    /** JavaFX 原生解码；解不了（含 0x0 空图）返回 {@code null}。 */
+    private static Image decodeWithJavaFx(Path file) {
+        try (InputStream in = Files.newInputStream(file)) {
+            Image image = new Image(in, 0, 0, true, true);
+            if (!image.isError() && image.getWidth() > 0 && image.getHeight() > 0) {
+                return image;
+            }
+            return null;
+        } catch (IOException | RuntimeException ex) {
+            return null;
+        }
+    }
+
+    /**
+     * ImageIO 解码（WebP 走 TwelveMonkeys、TIFF 走 JDK 自带），再搬进 JavaFX 图像。
+     *
+     * <p>jpackage 是 {@code --module} 打包的，模块化后 {@code ServiceLoader} 未必发现得了
+     * WebP 的 reader SPI，所以先调一次 {@link CoverCodecs#install()} 显式注册（幂等，
+     * 封面解码一直在用同一条路）。
+     */
+    private static Image decodeWithImageIo(Path file) {
+        try {
+            CoverCodecs.install();
+            BufferedImage buffered;
+            try (InputStream in = Files.newInputStream(file)) {
+                buffered = ImageIO.read(in);
+            }
+            if (buffered == null) {
+                return null;
+            }
+            return toFxImage(buffered);
+        } catch (IOException | RuntimeException | OutOfMemoryError ex) {
+            // 超大图 ImageIO 抛的是 OutOfMemoryError（Error，catch(Exception) 抓不到）：
+            // 这里兜住，让壁纸安静退回纯色，绝不把整个界面拖崩。
+            return null;
+        }
+    }
+
+    /**
+     * {@link BufferedImage} → JavaFX {@link Image}：整幅逐像素搬进 WritableImage。
+     *
+     * <p>为什么不学 {@link CoverCodecs} 那样"先写 PNG 再 new Image"：那边只解 96px 封面，
+     * 多一次编解码无所谓；壁纸是 4K 原图，多一轮 PNG 编解码等于白扔几百毫秒。
+     * 像素转换交给 {@code BufferedImage.getRGB}——CMYK / 16bit / 灰度都由它统一转成 sRGB ARGB。
+     */
+    private static Image toFxImage(BufferedImage buffered) {
+        int width = buffered.getWidth();
+        int height = buffered.getHeight();
+        if (width <= 0 || height <= 0) {
+            return null;
+        }
+        int[] argb = buffered.getRGB(0, 0, width, height, null, 0, width);
+        WritableImage image = new WritableImage(width, height);
+        image.getPixelWriter().setPixels(0, 0, width, height,
+                PixelFormat.getIntArgbInstance(), argb, 0, width);
+        return image;
     }
 
     // ------------------------------------------------------------------ 样式表
@@ -409,6 +519,40 @@ public final class ThemeRuntime {
     }
 
     // ------------------------------------------------------------------ QA 钩子
+
+    /**
+     * QA：三种格式共用的解码入口（静态纯函数，不碰界面）。
+     *
+     * <p>断言点：同一份样例 PNG / WebP / TIFF 都必须解出<b>非 null</b> 且宽高与真实文件一致，
+     * 这就是「4K 读不了」与「WebP / TIFF 认不出」两件事的判据。
+     *
+     * @param file 图片文件
+     * @return 解好的图；解不了返回 {@code null}
+     */
+    public static Image decodeForTests(Path file) {
+        return decodeWallpaperFile(file);
+    }
+
+    /** QA：WebP reader 是否真的可用（TwelveMonkeys 已注册进 ImageIO 注册表）。 */
+    public static boolean webpSupportedForTests() {
+        try {
+            CoverCodecs.install();
+            return ImageIO.getImageReadersByFormatName("webp").hasNext()
+                    || ImageIO.getImageReadersBySuffix("webp").hasNext();
+        } catch (RuntimeException ex) {
+            return false;
+        }
+    }
+
+    /** QA：TIFF reader 是否真的可用（JDK 自带，零第三方依赖）。 */
+    public static boolean tiffSupportedForTests() {
+        try {
+            return ImageIO.getImageReadersByFormatName("tiff").hasNext()
+                    || ImageIO.getImageReadersBySuffix("tiff").hasNext();
+        } catch (RuntimeException ex) {
+            return false;
+        }
+    }
 
     /** QA：壁纸层当前是否真的在显示（模式 + 文件 + 解码三者都成立才算）。 */
     public boolean wallpaperVisibleForTests() {
