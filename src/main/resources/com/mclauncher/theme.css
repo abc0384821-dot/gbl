@@ -3938,6 +3938,88 @@
     -fx-background-color: rgba(23, 29, 38, 0.82);
 }
 
+/* ------------------------------------------------- 1.3.6：启动页去「盖布」
+   用户原话：「启动界面不要像盖了一层布一样」——首页那张大卡片（.hero.card）被 VBox 撑满
+   整个操作区，上面这条 .gbl-wallpaper .card 的 0.82 半透明底一整块压下来，就成了盖布。
+   .hero.card 在 0.9.4 r2 里本来就是「无底色无边框」（去大框），所以这里把它在壁纸模式下
+   再盖回来一次：大卡片继续全透明，壁纸原图整片露出来。
+   可读性不靠整块底色，靠下面那条底部操作条的「玻璃条」+ 文字外描边。
+   ★ 别把这条删了改成半透明底：那就是用户说的盖布。 */
+.gbl-wallpaper .hero.card {
+    -fx-background-color: transparent;
+    -fx-border-color: transparent;
+    -fx-border-width: 0;
+    -fx-effect: null;
+}
+.dark.gbl-wallpaper .hero.card {
+    -fx-background-color: transparent;
+    -fx-border-color: transparent;
+    -fx-border-width: 0;
+    -fx-effect: null;
+}
+
+/* 底部操作条自己成为一条玻璃条：只有「标题 + 说明 + 两颗按钮」这一条有底，
+   面积不到整窗的 1/5，看着是刻意的操作条，不是盖布。浅/深成对写。 */
+.gbl-wallpaper .hero-actionbar {
+    -fx-background-color: rgba(255, 255, 255, 0.74);
+    -fx-background-radius: 16;
+    -fx-border-color: rgba(15, 23, 42, 0.08);
+    -fx-border-radius: 16;
+    -fx-border-width: 1;
+    -fx-padding: 16 18 16 18;
+}
+.dark.gbl-wallpaper .hero-actionbar {
+    -fx-background-color: rgba(16, 21, 28, 0.72);
+    -fx-border-color: rgba(255, 255, 255, 0.08);
+    -fx-border-radius: 16;
+    -fx-border-width: 1;
+    -fx-padding: 16 18 16 18;
+}
+
+/* ------------------------------------------------- 1.3.6：下载页版本行实底
+   用户原话：「为什么游戏的这些项是透明的」——版本行底色是 transparent，
+   在壁纸模式下直接透出壁纸，文字发虚。这里给壁纸模式的行补一层近实底（0.96），
+   与卡片同色系：列表看起来是「一张张实心行」，不是浮在图上。
+   ★ hover / selected 必须在本条之后重新声明：它们与 `.gbl-wallpaper .version-row`
+     特异性相同（都是 0,2,0），同分靠先后，不补就会让 hover 失效。 */
+.gbl-wallpaper .version-row {
+    -fx-background-color: rgba(255, 255, 255, 0.96);
+}
+.dark.gbl-wallpaper .version-row {
+    -fx-background-color: rgba(23, 29, 38, 0.96);
+}
+.gbl-wallpaper .version-row:hover {
+    -fx-background-color: #f7f9fc;
+}
+.dark.gbl-wallpaper .version-row:hover {
+    -fx-background-color: #1c2330;
+}
+.gbl-wallpaper .version-row.selected {
+    -fx-background-color: #e7f6ec;
+    -fx-background-insets: 0 0 0 3;
+}
+.dark.gbl-wallpaper .version-row.selected {
+    -fx-background-color: #1b2b22;
+    -fx-background-insets: 0 0 0 3;
+}
+
+/* ------------------------------------------------- 1.3.6：预设模式的禁用态
+   主题选「跟随系统 / 浅色 / 深色」时，壁纸开关与两个色环的入口 setDisable(true)。
+   Button 走 modena 默认 :disabled 已是半透明；自绘的 ToggleSwitch 是 Region，
+   不显式写就一点变化都没有（看着还能点），所以这里补上。浅/深两套成对（同值）。 */
+.btn-compact:disabled {
+    -fx-opacity: 0.45;
+}
+.dark .btn-compact:disabled {
+    -fx-opacity: 0.45;
+}
+.toggle-switch:disabled {
+    -fx-opacity: 0.42;
+}
+.dark .toggle-switch:disabled {
+    -fx-opacity: 0.42;
+}
+
 /* 文字极淡外描边：只给「可能直接压在图上」的那几类文字加一圈晕，光晕色与字色相反
    —— 浅色主题是深字，用白晕；深色主题是浅字，用黑影。两类成对写，深浅双主题铁律。
    刻意只列这几类，不给 .label 全局加 effect：那是每帧重绘代价，会拖慢整窗。 */
@@ -3976,9 +4058,9 @@
     -fx-text-fill: #c3cdd9;
 }
 
-/* 主题下拉：1.3.5 回到三项（跟随系统 / 浅色 / 深色），不再有「自定义壁纸」那一项。
-   宽度仍钉 170 且不参与收缩：.setting-select 的 -fx-min-width 是给全项目下拉共用的，
-   这三项取值文字必须完整显示，窄窗口下宁可让左边的说明折行。 */
+/* 主题下拉：1.3.6 起四项（跟随系统 / 浅色 / 深色 / 自定义）。最长的一项是四个汉字
+   「跟随系统」，与 1.3.5 的三项同宽，所以 170 仍然够完整显示；窄窗口下宁可让左边的
+   说明折行，也不许把取值截成省略号（GBL 铁律：设置行取值不截断）。 */
 .theme-select {
     -fx-min-width: 170;
     -fx-pref-width: 170;
