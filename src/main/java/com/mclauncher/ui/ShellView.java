@@ -337,9 +337,8 @@ public final class ShellView implements UpdateController.UpdateUi {
     private ThemeStore themeStore = ThemeStore.load();
     /** 外观运行时：壁纸层、固定蒙版、运行时样式表。Scene 建好之后才有值。 */
     private ThemeRuntime themeRuntime;
-    /** 设置页「背景」三选一药丸（深色 / 浅色 / 自定义壁纸）。 */
-    /** 主题下拉下面那条壁纸条（选到「自定义壁纸」才显示）。 */
-    private VBox wallpaperStripHost;
+    /** 「自定义壁纸」那一行的开关：开 = 用壁纸铺满，关 = 退回按当前深浅的纯色背景。 */
+    private ToggleSwitch wallpaperToggle;
     /** 程序回读药丸状态时压住点击逻辑，避免"刷新界面"反过来改配置。 */
     private boolean syncingAppearance;
     /** 壁纸行右侧的状态文字（文件名 / 未选择）。 */
@@ -13165,17 +13164,23 @@ public final class ShellView implements UpdateController.UpdateUi {
             e.consume();
         });
 
-        // 1.3.3：三个可展开区的宿主先建好，下面 buildCard 的参数从左到右求值时才能拿到非 null
+        // 1.3.3：两个可展开区的宿主先建好，下面 buildCard 的参数从左到右求值时才能拿到非 null
+        // （1.3.5：壁纸不再需要宿主——它从下拉里独立成了一行控件，见 wallpaperControl()）
         textPickerHost = pickerHost();
         accentPickerHost = pickerHost();
-        wallpaperStripHost = buildWallpaperStripHost();
 
-        // 「主题」一个下拉统管深浅和壁纸；选到「自定义壁纸」时，壁纸条就在下拉正下方展开。
-        // 不再单列「背景」药丸行、也不再单列「自定义壁纸」行——那两处跟这个下拉说的是同一件事。
+        // 1.3.5：主题行只管深浅（三项下拉），壁纸独立成下面「自定义壁纸」一行。
+        // 用户原话「深色模式和浅色模式改成一起，自定义壁纸单独来」——这两件事本来就正交：
+        // settings.theme() 存 LIGHT/DARK/SYSTEM，theme.json 的 background 存壁纸开关，
+        // 塞进同一个下拉才会出现「下拉写着自定义壁纸、看不出深浅是哪档」这种读不懂的画面。
+        // 外观分组最终 6 行：主题 / 自定义壁纸 / 文字颜色 / 主题色 / 界面动效 / 按钮特效。
         appearanceGroup = buildCard("外观", "整套界面的配色、背景与动效。",
-                rowWithPanel(row("主题",
-                        "深浅两套配色，也可以换一张横屏图片当壁纸。选「跟随系统」就跟着电脑变。",
-                        themeSelect()), wallpaperStripHost),
+                row("主题",
+                        "深浅两套配色，选「跟随系统」就跟着电脑变。",
+                        themeSelect()),
+                row("自定义壁纸",
+                        "开启后用自己的横屏图片当背景，原图铺满、不加滤镜；关掉退回纯色背景。",
+                        wallpaperControl()),
                 rowWithPanel(row("文字颜色",
                         "标题、正文、次要提示、按钮字与输入框字一起换色，自动分三级明度。",
                         textColorControl()), textPickerHost),
@@ -13326,21 +13331,19 @@ public final class ShellView implements UpdateController.UpdateUi {
 
     // ------------------------------------------------------------ 控件与落盘
 
-    // ------------------------------------------------------ 自定义外观（1.3.3）
-    // 两块：主题（深浅 + 壁纸，一个下拉统管）、文字颜色 / 主题色。
+    // ------------------------------------------------------ 自定义外观（1.3.3，1.3.5 拆行）
+    // 三块：主题（只讲深浅）、自定义壁纸（独立一行：开关 + 当前图 + 更换 / 清除）、
+    // 文字颜色 / 主题色。
     // 口径（改前请先读）：
-    //  · 深浅和壁纸只留一个入口：「主题」下拉四项（跟随系统 / 浅色 / 深色 / 自定义壁纸）。
-    //    早先那版把深/浅又做成三个圆形药丸摆一行，用户直接指出"主题和背景重复了"——同一个
-    //    状态开两个入口，必然出现"下拉写深色、药丸写浅色"这种读不懂的画面。别再拆回去。
-    //  · 内部存储仍是正交的：settings.theme() 只存 LIGHT/DARK/SYSTEM，theme.json 的 background
-    //    另存 WALLPAPER 开关。下拉第 4 项只写 themeStore.background、不动 settings.theme()，
-    //    所以选壁纸时深浅档不丢，取消壁纸能原样退回去。
+    //  · 1.3.5 起主题下拉**只有三项**（跟随系统 / 浅色 / 深色），壁纸从下拉里出来单独一行。
+    //    1.3.3 曾把壁纸塞成下拉第四项、且早先那版还把深/浅做成三个圆形药丸摆一行，用户
+    //    两次都指出"这两件事混在一起读不懂"。别再合回去：一个入口只表达一件事。
+    //  · 内部存储一直是正交的：settings.theme() 只存 LIGHT/DARK/SYSTEM，theme.json 的
+    //    background 另存 WALLPAPER 开关。壁纸开关只写 themeStore.background、不动
+    //    settings.theme()，所以开壁纸时深浅档不丢，关壁纸能原样退回去。
     //  · 两个调色面板内联展开（不弹窗），见 ColorPickerPanel 的类注释。
 
-    /** 主题下拉里「自定义壁纸」那一项的索引（前三项对应 settings.theme() 的三态）。 */
-    private static final int THEME_ITEM_WALLPAPER = 3;
-
-    /** 当前实际生效的背景档位（壁纸没图时按深浅回落，下拉不会"选着壁纸却没有壁纸"）。 */
+    /** 当前实际生效的背景档位（壁纸没图时按深浅回落，界面不会"开着壁纸却没有壁纸"）。 */
     private ThemeStore.BackgroundMode activeBackgroundMode() {
         if (themeStore.background() == ThemeStore.BackgroundMode.WALLPAPER
                 && themeStore.wallpaperUsable()) {
@@ -13349,11 +13352,13 @@ public final class ShellView implements UpdateController.UpdateUi {
         return themeDark ? ThemeStore.BackgroundMode.DARK : ThemeStore.BackgroundMode.LIGHT;
     }
 
-    /** 主题下拉该选中第几项：壁纸优先，否则看 settings.theme()。 */
+    /**
+     * 主题下拉该选中第几项：**只看** {@code settings.theme()} 三态。
+     *
+     * <p>1.3.5 起壁纸不参与这里：壁纸行的开关自己回读 {@code themeStore.background()}，
+     * 下拉里再也不会有"第四项"这种把两件事混在一起的表达。
+     */
     private int themeSelectionIndex() {
-        if (activeBackgroundMode() == ThemeStore.BackgroundMode.WALLPAPER) {
-            return THEME_ITEM_WALLPAPER;
-        }
         return switch (settings.theme()) {
             case LIGHT -> 1;
             case DARK -> 2;
@@ -13362,39 +13367,78 @@ public final class ShellView implements UpdateController.UpdateUi {
     }
 
     /**
-     * 主题行下面那条「当前壁纸 / 更换图片 / 清除壁纸」。
+     * 「自定义壁纸」这一行右侧的控件：开关 + 当前壁纸名 + 更换 / 清除。
      *
-     * <p>挂在下拉正下方、只有选到第 4 项才显示：这样"主题"一个控件就管完了深浅和壁纸，
-     * 不再有第二处入口跟它打架。收起时 {@code managed=false}——不占高度，也不会多吃一条
-     * 分隔线（外层用 {@code rowWithPanel} 裹成一组）。
+     * <p>1.3.5 从主题下拉的第四项独立成一行 —— 深浅和壁纸是两件正交的事，
+     * 一个入口只表达一件事（用户原话：「深色模式和浅色模式改成一起，自定义壁纸单独来」）。
+     *
+     * <p>形状沿用 GBL 的方形风格：自绘开关 + 两颗 compactButton，不搞圆形药丸。
+     * 开关、名字、两颗按钮全部 {@code USE_PREF_SIZE} 钉死，窗口再窄也不许把
+     * 「更换图片」压成省略号（宁可让左边说明列多折两行）。
      */
-    private VBox buildWallpaperStripHost() {
+    private Node wallpaperControl() {
+        wallpaperToggle = new ToggleSwitch(false);
+        wallpaperToggle.selectedProperty().addListener((obs, ov, nv) -> onWallpaperToggled(nv));
+
         wallpaperStateLabel = new Label();
         wallpaperStateLabel.getStyleClass().add("wallpaper-name");
-        // 不省略：导入时文件名固定是 wallpaper.<ext>（图由我们自己复制并命名），本来就很短；
-        // 真变长也宁可放宽，别把名字截成「wallp…」让人以为导入坏了。
+        // 不省略：导入时文件名是 wallpaper-<16 位内容指纹>.<ext>（图由我们自己复制并命名），
+        // 本来就不长；真变长也宁可放宽，别把名字截成「wallp…」让人以为导入坏了。
         wallpaperStateLabel.setMinWidth(Region.USE_PREF_SIZE);
-
-        Label hint = new Label("当前壁纸");
-        hint.getStyleClass().add("setting-desc");
-        hint.setMinWidth(Region.USE_PREF_SIZE);
 
         Button change = compactButton("更换图片");
         change.setOnAction(e -> chooseWallpaper());
         Button clear = compactButton("清除壁纸");
         clear.setOnAction(e -> clearWallpaper());
 
-        Region gap = filler();
-        HBox.setHgrow(gap, Priority.ALWAYS);
+        // 两行排：上行「开关 + 当前壁纸名」，下行「更换 / 清除」。
+        // 为什么不一字排开：一行要塞下 开关(34) + 文件名(~180) + 两颗按钮(~145) ≈ 360px，
+        // 680 最小窗口下会把左边「自定义壁纸」那列说明文字压成一条竖线（实测只剩 59px，
+        // 折成七行，非常难看）。分两行后控件宽约 220，说明列拿回正常宽度。
+        HBox stateRow = new HBox(10, wallpaperToggle, wallpaperStateLabel);
+        stateRow.setAlignment(Pos.CENTER_RIGHT);
+        HBox actionRow = new HBox(10, change, clear);
+        actionRow.setAlignment(Pos.CENTER_RIGHT);
 
-        HBox strip = new HBox(10, hint, wallpaperStateLabel, gap, change, clear);
-        strip.setAlignment(Pos.CENTER_LEFT);
-        strip.getStyleClass().add("wallpaper-strip");
+        VBox box = new VBox(8, stateRow, actionRow);
+        box.setAlignment(Pos.CENTER_RIGHT);
+        box.getStyleClass().add("wallpaper-strip");
+        return box;
+    }
 
-        VBox host = new VBox(strip);
-        host.setVisible(false);
-        host.setManaged(false);
-        return host;
+    /**
+     * 壁纸开关：开 = 用壁纸铺满，关 = 退回按当前深浅的纯色背景。
+     *
+     * <p>1.3.5 把这段逻辑从主题下拉第四项搬到这个开关上，行为一字不改：
+     * <ul>
+     *   <li><b>开</b>：先把 background 置成 WALLPAPER 让运行时切过去；手上还没有图就
+     *       直接把文件选择器打开（别让用户点完开关一片空白不知道下一步）。
+     *       用户取消选择 → 退回纯色，绝不留"开着壁纸却没有壁纸"的悬空状态。</li>
+     *   <li><b>关</b>：只把 background 换成当前深浅，<b>不删磁盘上的文件</b>（零删除），
+     *       用户想再开不必重新导入。</li>
+     * </ul>
+     */
+    private void onWallpaperToggled(boolean on) {
+        if (syncingAppearance) {
+            return;
+        }
+        if (!on) {
+            themeStore = themeStore.withBackground(themeDark
+                    ? ThemeStore.BackgroundMode.DARK : ThemeStore.BackgroundMode.LIGHT);
+            applyAppearance(false);
+            return;
+        }
+        themeStore = themeStore.withBackground(ThemeStore.BackgroundMode.WALLPAPER);
+        applyAppearance(false);
+        if (!themeStore.wallpaperUsable()) {
+            chooseWallpaper();
+            if (!themeStore.wallpaperUsable()) {
+                // 用户取消了选择：退回纯色背景，开关跟着回到关
+                themeStore = themeStore.withBackground(themeDark
+                        ? ThemeStore.BackgroundMode.DARK : ThemeStore.BackgroundMode.LIGHT);
+                applyAppearance(false);
+            }
+        }
     }
 
     /** 清除壁纸：只解除绑定，不动磁盘上的文件（零删除），退回按当前深浅的纯色背景。 */
@@ -13406,28 +13450,14 @@ public final class ShellView implements UpdateController.UpdateUi {
     }
 
     /**
-     * 主题下拉选中某一项之后干的事：前三项切深浅档，第四项切壁纸。
+     * 主题下拉选中某一项之后干的事：**只切深浅档**。
      *
-     * <p>壁纸那一档**不改** {@code settings.theme()}：壁纸是正交的一层，深浅照旧管文字与按钮
-     * 配色（蒙版随深浅自动切），所以选壁纸前用户挑的深浅档要留着，取消壁纸时好退回去。
+     * <p>1.3.5 起壁纸不在这里了（见 {@link #onWallpaperToggled(boolean)}）。切深浅时仍要把
+     * {@code background} 从 WALLPAPER 收回到对应纯色档：壁纸是正交的一层，但"用壁纸"这个
+     * 开关一旦关掉，background 就必须落回深浅，否则下次读盘会以为还停在壁纸模式。
      */
     private void onThemeSelected(int index) {
         if (syncingAppearance) {
-            return;
-        }
-        if (index == THEME_ITEM_WALLPAPER) {
-            themeStore = themeStore.withBackground(ThemeStore.BackgroundMode.WALLPAPER);
-            applyAppearance(false);
-            if (!themeStore.wallpaperUsable()) {
-                // 还没有图：直接把文件选择器打开，别让用户点完一片空白不知道下一步
-                chooseWallpaper();
-                if (!themeStore.wallpaperUsable()) {
-                    // 用户取消了选择：退回纯色背景，不留"选了壁纸却没有壁纸"的悬空状态
-                    themeStore = themeStore.withBackground(themeDark
-                            ? ThemeStore.BackgroundMode.DARK : ThemeStore.BackgroundMode.LIGHT);
-                    applyAppearance(false);
-                }
-            }
             return;
         }
         SettingsStore.ThemeMode mode = switch (index) {
@@ -13612,26 +13642,30 @@ public final class ShellView implements UpdateController.UpdateUi {
     /**
      * 选壁纸：只收横屏，复制进 {@code ~/.gbl/wallpapers/}（微信/浏览器的临时路径过几天就没了）。
      *
+     * <p>支持 PNG / JPEG / BMP / GIF / <b>WebP</b> / <b>TIFF</b>：后两种 JavaFX 21 解不了，
+     * 由 {@link ThemeRuntime#decodeWallpaperFile(Path)} 转 ImageIO 处理（WebP 走 TwelveMonkeys、
+     * TIFF 走 JDK 自带）。横屏判定、小图提示、换图指纹这套逻辑一个字没动。
+     *
      * <p>图偏小不拦，只提示"放大后可能不清晰"——那是用户的审美判断，不是我们拦的理由。
      */
     private void chooseWallpaper() {
         FileChooser chooser = new FileChooser();
         chooser.setTitle("选择壁纸（只支持横屏图片）");
+        // 1.3.5：把 TIFF 也列上（webp 本来就在）。这两种 JavaFX 解不了，但运行时走 ImageIO
+        // 解得开 —— 列了却读不了才是真毛病，能解就都列出来。
         chooser.getExtensionFilters().addAll(
                 new FileChooser.ExtensionFilter("图片",
-                        "*.png", "*.jpg", "*.jpeg", "*.bmp", "*.gif", "*.webp"),
+                        "*.png", "*.jpg", "*.jpeg", "*.bmp", "*.gif", "*.webp",
+                        "*.tif", "*.tiff"),
                 new FileChooser.ExtensionFilter("所有文件", "*.*"));
         java.io.File file = chooser.showOpenDialog(stage);
         if (file == null) {
             return;
         }
-        Image probe;
-        try {
-            probe = new Image(file.toURI().toString());
-        } catch (RuntimeException ex) {
-            probe = null;
-        }
-        if (probe == null || probe.isError() || probe.getWidth() <= 0 || probe.getHeight() <= 0) {
+        // 1.3.5：探测和真实加载壁纸共用 ThemeRuntime.decodeWallpaperFile，别再各写一套——
+        // 两套分叉就会出「这里说能读、真加载却读不了」，WebP / TIFF 正是最容易分叉的两种。
+        Image probe = ThemeRuntime.decodeWallpaperFile(file.toPath());
+        if (probe == null) {
             toast("这张图片读不了，换一张试试");
             return;
         }
@@ -13695,10 +13729,11 @@ public final class ShellView implements UpdateController.UpdateUi {
         try {
             // 回读也是走同一个 onAction：syncingAppearance 那面旗子负责别让它反过来再改一次配置
             themeBox.getSelectionModel().select(themeSelectionIndex());
-            boolean wallpaperOn = activeBackgroundMode() == ThemeStore.BackgroundMode.WALLPAPER;
-            if (wallpaperStripHost != null) {
-                wallpaperStripHost.setVisible(wallpaperOn);
-                wallpaperStripHost.setManaged(wallpaperOn);
+            // 1.3.5：壁纸行单独回读 —— 下拉只认深浅三态，开关只认 background 是否 WALLPAPER
+            // 且图在盘上（wallpaperUsable），两处互不影响。
+            if (wallpaperToggle != null) {
+                wallpaperToggle.setSelected(
+                        activeBackgroundMode() == ThemeStore.BackgroundMode.WALLPAPER);
             }
             if (wallpaperStateLabel != null) {
                 wallpaperStateLabel.setText(themeStore.wallpaperUsable()
@@ -13749,12 +13784,12 @@ public final class ShellView implements UpdateController.UpdateUi {
 
     private Node themeSelect() {
         ComboBox<String> box = new ComboBox<>();
-        // 第 4 项「自定义壁纸」= 把壁纸当成第四种背景：选它会在下面展开壁纸条，
-        // 深浅档不被覆盖（见 onThemeSelected 的注释）。
-        box.getItems().addAll("跟随系统", "浅色", "深色", "自定义壁纸");
+        // 1.3.5：回到三项，只讲深浅。壁纸挪到下面「自定义壁纸」那一行单独开关
+        // （用户在 1.3.4 反馈「深色模式和浅色模式改成一起，自定义壁纸单独来」）。
+        box.getItems().addAll("跟随系统", "浅色", "深色");
         box.getSelectionModel().select(themeSelectionIndex());
-        // theme-select 是给这一颗下拉单独抬宽的类：.setting-select 的 -fx-min-width 是 150，
-        // CSS 会盖掉 setMinWidth，不加这个类窄窗口下第四项就被截成「自定义…」了
+        // theme-select 是这一颗下拉专属的宽度类：.setting-select 的 -fx-min-width 是 150，
+        // CSS 会盖掉 setMinWidth；这里钉住不参与收缩，窄窗口宁可让左边的说明折行
         box.getStyleClass().addAll("setting-select", "theme-select");
         box.setPrefWidth(170);
         box.setOnAction(e -> onThemeSelected(box.getSelectionModel().getSelectedIndex()));
