@@ -27,6 +27,16 @@ import javafx.scene.paint.Stop;
  *   <li>环外/角落的死区不响应，绝不"点一下界面就跳色"。</li>
  * </ul>
  *
+ * <p><b>1.3.6 观感打磨</b>（用户原话「色环视觉上改好看点，保持方形圆角 GBL 风格」）：
+ * <ol>
+ *   <li>饱和度方块由直角改成 R=10 的<b>圆角方块</b>——GBL 通篇是方形圆角，直角块看着像外挂控件；</li>
+ *   <li>色环内外沿各补一条 1px <b>发丝边</b>（中性半透明灰），浅底深底上都成立，环不再"飘"在面板上；</li>
+ *   <li>两枚标记改成「白环 + 深色外沿」并在环内<b>实心填充当前色</b>，一眼能看出选的是哪个色，
+ *       深浅主题下都不会糊进背景；</li>
+ *   <li>方块与标记之间留白色细边，避免标记压在纯黑角上消失。</li>
+ * </ol>
+ * 仍然全程 {@link Canvas} 逐像素 / 矢量绘制，不引入任何 SVG 弧线控件，命中判定口径一字未改。
+ *
  * <p>刻意做成不依赖场景/皮肤的纯 {@link Region}：QA 可以直接 {@code setColor} 再读
  * {@link #colorHex()} 做断言，不需要真的去点它。
  */
@@ -40,6 +50,8 @@ public final class ColorWheel extends Region {
     private static final double RING_WIDTH = 16;
     /** 内部饱和度/亮度方块的半边长（对角 79.2 < 内半径 80，整块落在环内）。 */
     private static final double SQUARE_HALF = 56;
+    /** 1.3.6：饱和度/亮度方块的圆角半径（GBL 方形圆角，不再用直角）。 */
+    private static final double SQUARE_RADIUS = 10;
     /** 圆心。 */
     private static final double CENTER = SIZE / 2.0;
     /** 环内半径（描边内缘）。 */
@@ -60,6 +72,10 @@ public final class ColorWheel extends Region {
     private static final double HIT_OUTER_SLACK = 2.0;
     /** 命中判定：环内沿额外容差（沿用 1.3.3 口径，方块四角行为不变）。 */
     private static final double HIT_INNER_SLACK = 3.0;
+    /** 1.3.6：环内外沿发丝边相对环缘的留白（1.5px，正好贴在色带外，不与色带糊在一起）。 */
+    private static final double HAIRLINE_GAP = 1.5;
+    /** 1.3.6：发丝边颜色 —— 中性半透明灰，浅底与深底上都成立，不随主题改。 */
+    private static final Color HAIRLINE = Color.web("#0f172a", 0.22);
 
     /** 色环只画一次：它跟当前色无关，拖动时重画 360 段弧纯属浪费。 */
     private final Canvas ringCanvas = new Canvas(SIZE, SIZE);
@@ -169,6 +185,26 @@ public final class ColorWheel extends Region {
         return ringCanvas;
     }
 
+    /** QA（1.3.6）：饱和度/亮度方块的圆角半径（必须 > 0，直角即回归）。 */
+    public static double squareRadiusForTests() {
+        return SQUARE_RADIUS;
+    }
+
+    /** QA（1.3.6）：方块左上角坐标 {@code [x, y]}（圆角绘制与命中判定必须同源）。 */
+    public static double[] squareOriginForTests() {
+        return new double[] {CENTER - SQUARE_HALF, CENTER - SQUARE_HALF};
+    }
+
+    /** QA（1.3.6）：色环内外沿发丝边的存在性口径（绘制里必须同时出现两条描边）。 */
+    public static double hairlineOuterForTests() {
+        return RING_OUT + HAIRLINE_GAP;
+    }
+
+    /** QA（1.3.6）：色环内沿发丝边半径。 */
+    public static double hairlineInnerForTests() {
+        return RING_IN - HAIRLINE_GAP;
+    }
+
     // ------------------------------------------------------------------ 绘制
 
     /**
@@ -213,9 +249,23 @@ public final class ColorWheel extends Region {
             }
         }
         gc.drawImage(image, 0, 0);
+
+        // 1.3.6：内外沿各补一条发丝边。色带本身是饱和色，直接贴着面板底会显得"飘"；
+        // 一条中性半透明灰（浅底深底都看得见）就把环钉在了面板上。
+        gc.setStroke(HAIRLINE);
+        gc.setLineWidth(1.0);
+        gc.strokeOval(CENTER - hairlineOuterForTests(), CENTER - hairlineOuterForTests(),
+                hairlineOuterForTests() * 2, hairlineOuterForTests() * 2);
+        gc.strokeOval(CENTER - hairlineInnerForTests(), CENTER - hairlineInnerForTests(),
+                hairlineInnerForTests() * 2, hairlineInnerForTests() * 2);
     }
 
-    /** 方块（白→纯色的横向渐变 + 透明→黑的纵向渐变）+ 两个标记。 */
+    /**
+     * 方块（白→纯色的横向渐变 + 透明→黑的纵向渐变）+ 两个标记。
+     *
+     * <p>1.3.6 起方块是 R={@value #SQUARE_RADIUS} 的圆角方块；两枚标记改成
+     * 「实心当前色 + 白环 + 深色外沿」，深浅主题下都清晰。
+     */
     private void paintLayer() {
         GraphicsContext gc = layerCanvas.getGraphicsContext2D();
         gc.clearRect(0, 0, SIZE, SIZE);
@@ -225,34 +275,53 @@ public final class ColorWheel extends Region {
         double sy = CENTER - SQUARE_HALF;
         gc.setFill(new LinearGradient(0, 0, 1, 0, true, CycleMethod.NO_CYCLE,
                 new Stop(0, Color.WHITE), new Stop(1, Color.hsb(hue, 1.0, 1.0))));
-        gc.fillRect(sx, sy, side, side);
+        gc.fillRoundRect(sx, sy, side, side, SQUARE_RADIUS, SQUARE_RADIUS);
         gc.setFill(new LinearGradient(0, 0, 0, 1, true, CycleMethod.NO_CYCLE,
                 new Stop(0, Color.TRANSPARENT), new Stop(1, Color.BLACK)));
-        gc.fillRect(sx, sy, side, side);
-        gc.setStroke(Color.web("#ffffff", 0.35));
+        gc.fillRoundRect(sx, sy, side, side, SQUARE_RADIUS, SQUARE_RADIUS);
+        // 方块边缘：先一圈深发丝边打底，再压一圈白细边，深浅两种底色上都不糊
+        gc.setStroke(HAIRLINE);
         gc.setLineWidth(1);
-        gc.strokeRect(sx + 0.5, sy + 0.5, side - 1, side - 1);
+        gc.strokeRoundRect(sx + 0.5, sy + 0.5, side - 1, side - 1,
+                SQUARE_RADIUS, SQUARE_RADIUS);
+        gc.setStroke(Color.web("#ffffff", 0.30));
+        gc.setLineWidth(1);
+        gc.strokeRoundRect(sx + 2.5, sy + 2.5, side - 5, side - 5,
+                SQUARE_RADIUS - 2, SQUARE_RADIUS - 2);
 
-        // 色相标记：环中线上的小白点，外面套一圈半透明黑，深浅底上都看得见
+        // 色相标记：环中线上的小圆点。实心填当前色 + 白环 + 深色外沿（1.3.6 起不再只是空心环）
         double angle = Math.toRadians(hue);
         double mx = CENTER + MARKER_R * Math.cos(angle);
         double my = CENTER - MARKER_R * Math.sin(angle);
-        gc.setStroke(Color.web("#0b1a2b", 0.55));
-        gc.setLineWidth(4);
-        gc.strokeOval(mx - 5, my - 5, 10, 10);
-        gc.setStroke(Color.WHITE);
-        gc.setLineWidth(2);
-        gc.strokeOval(mx - 5, my - 5, 10, 10);
+        paintMarker(gc, mx, my, 5.5, Color.hsb(hue, 1.0, 1.0));
 
         // 饱和度/亮度标记
         double px = sx + saturation * side;
         double py = sy + (1.0 - brightness) * side;
-        gc.setStroke(Color.web("#0b1a2b", 0.55));
-        gc.setLineWidth(4);
-        gc.strokeOval(px - 5.5, py - 5.5, 11, 11);
+        paintMarker(gc, px, py, 6.0, Color.hsb(hue, saturation, brightness));
+    }
+
+    /**
+     * 画一枚取色标记：外深边 + 白色厚环 + 中心实心当前色。
+     *
+     * <p>三层是有理由的：只画白环在浅色方块的白角上会消失；只画深环在深色方块的黑角上会消失；
+     * 中心填当前色则让用户一眼看清「这一枚选的是哪个颜色」。
+     *
+     * @param gc   画布
+     * @param x    圆心 x
+     * @param y    圆心 y
+     * @param r    半径
+     * @param fill 中心填充色
+     */
+    private static void paintMarker(GraphicsContext gc, double x, double y, double r, Color fill) {
+        gc.setStroke(Color.web("#0b1a2b", 0.60));
+        gc.setLineWidth(4.0);
+        gc.strokeOval(x - r - 1, y - r - 1, (r + 1) * 2, (r + 1) * 2);
+        gc.setFill(fill);
+        gc.fillOval(x - r, y - r, r * 2, r * 2);
         gc.setStroke(Color.WHITE);
-        gc.setLineWidth(2);
-        gc.strokeOval(px - 5.5, py - 5.5, 11, 11);
+        gc.setLineWidth(2.0);
+        gc.strokeOval(x - r, y - r, r * 2, r * 2);
     }
 
     // ------------------------------------------------------------------ 交互
