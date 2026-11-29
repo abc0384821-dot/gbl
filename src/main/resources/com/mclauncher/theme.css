@@ -3883,17 +3883,20 @@
     -fx-background-color: rgba(20, 26, 34, 0.74);
 }
 
-/* ------------------------------------------------- 壁纸层与固定蒙版
-   蒙版透明度写死、界面不提供调节：它不负责「给壁纸换色」，只负责让字看得清。
-   浅色盖白、深色盖黑，随深浅主题自动切。 */
+/* ------------------------------------------------- 壁纸层与蒙版（1.3.5：蒙版透明）
+   用户要「壁纸是原图，不要修改，也不要加滤镜」，所以蒙版这一层整条撤掉：
+   Region 节点与类名都留着（QA 钩子 wallpaperVisibleForTests 仍以 scrim.isVisible() 为准），
+   只是不再盖白/盖黑，壁纸 100% 按原图像素铺满。
+   可读性照 HMCL 的做法：不动壁纸本体，靠面板自身的半透明底 + 文字极淡外描边顶住。
+   ★ 别再往这里加任何调色 / 变暗 / 模糊 / 蒙版：那等于替用户改图。 */
 .gbl-wallpaper-layer {
     -fx-background-color: transparent;
 }
 .gbl-wallpaper-scrim {
-    -fx-background-color: rgba(255, 255, 255, 0.42);
+    -fx-background-color: transparent;
 }
 .shell.dark .gbl-wallpaper-scrim {
-    -fx-background-color: rgba(0, 0, 0, 0.56);
+    -fx-background-color: transparent;
 }
 
 /* 壁纸模式：整窗底色让给壁纸，顶栏 / 侧栏 / 状态栏改成「玻璃」半透明。
@@ -3925,11 +3928,44 @@
     -fx-border-color: transparent rgba(255, 255, 255, 0.08) transparent transparent;
 }
 
-/* ------------------------------------------------- 设置页·外观：壁纸条
-   主题下拉里选到「自定义壁纸」时，在下拉正下方展开的一行：当前壁纸名 + 更换 / 清除。
-   刻意不用药丸、不用圆形——GBL 通篇是方形圆角控件，这里跟着走。 */
+/* 壁纸模式下卡片也跟着透一点（HMCL 的 .card 是 80% 底）：图从面板背后透出来，
+   字仍有底可依，壁纸像素本身没被改。出厂（没有 theme.json）不会命中 .gbl-wallpaper，
+   所以 1.3.4 的观感一点不动。 */
+.gbl-wallpaper .card {
+    -fx-background-color: rgba(255, 255, 255, 0.82);
+}
+.dark.gbl-wallpaper .card {
+    -fx-background-color: rgba(23, 29, 38, 0.82);
+}
+
+/* 文字极淡外描边：只给「可能直接压在图上」的那几类文字加一圈晕，光晕色与字色相反
+   —— 浅色主题是深字，用白晕；深色主题是浅字，用黑影。两类成对写，深浅双主题铁律。
+   刻意只列这几类，不给 .label 全局加 effect：那是每帧重绘代价，会拖慢整窗。 */
+.gbl-wallpaper .page-title,
+.gbl-wallpaper .page-desc,
+.gbl-wallpaper .card-title,
+.gbl-wallpaper .setting-title,
+.gbl-wallpaper .setting-desc,
+.gbl-wallpaper .hero-title,
+.gbl-wallpaper .status-text {
+    -fx-effect: dropshadow(gaussian, rgba(255, 255, 255, 0.72), 2.5, 0.15, 0, 0);
+}
+.dark.gbl-wallpaper .page-title,
+.dark.gbl-wallpaper .page-desc,
+.dark.gbl-wallpaper .card-title,
+.dark.gbl-wallpaper .setting-title,
+.dark.gbl-wallpaper .setting-desc,
+.dark.gbl-wallpaper .hero-title,
+.dark.gbl-wallpaper .status-text {
+    -fx-effect: dropshadow(gaussian, rgba(0, 0, 0, 0.55), 2.5, 0.15, 0, 0);
+}
+
+/* ------------------------------------------------- 设置页·外观：壁纸行控件
+   1.3.5：壁纸从主题下拉里独立出来，「自定义壁纸」那一行右侧是
+   开关 + 当前壁纸名 + 更换 / 清除。刻意不用药丸、不用圆形——GBL 通篇是方形圆角控件。
+   这里的 padding 归零：控件直接摆在 setting-row 里，行高与说明列自己撑。 */
 .wallpaper-strip {
-    -fx-padding: 2 0 10 0;
+    -fx-padding: 0;
 }
 .wallpaper-name {
     -fx-text-fill: #475467;
@@ -3940,9 +3976,9 @@
     -fx-text-fill: #c3cdd9;
 }
 
-/* 主题下拉：第四项「自定义壁纸」比另外三项长一截，150 宽会把它截成「自定义…」。
-   .setting-select 的 -fx-min-width: 150 是给全项目下拉共用的，这里单独抬到 170，
-   并且钉住不参与收缩（窄窗口下宁可让左边的说明折行）。 */
+/* 主题下拉：1.3.5 回到三项（跟随系统 / 浅色 / 深色），不再有「自定义壁纸」那一项。
+   宽度仍钉 170 且不参与收缩：.setting-select 的 -fx-min-width 是给全项目下拉共用的，
+   这三项取值文字必须完整显示，窄窗口下宁可让左边的说明折行。 */
 .theme-select {
     -fx-min-width: 170;
     -fx-pref-width: 170;
