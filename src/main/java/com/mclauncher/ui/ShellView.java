@@ -339,6 +339,14 @@ public final class ShellView implements UpdateController.UpdateUi {
     private ThemeRuntime themeRuntime;
     /** 「自定义壁纸」那一行的开关：开 = 用壁纸铺满，关 = 退回按当前深浅的纯色背景。 */
     private ToggleSwitch wallpaperToggle;
+    /** 壁纸行的两颗按钮（1.3.6：预设模式下要一起锁死，所以提成字段）。 */
+    private Button wallpaperChangeButton;
+    private Button wallpaperClearButton;
+    /** 文字色 / 主题色行的四颗按钮（1.3.6：同上，预设模式一律禁用）。 */
+    private Button textColorPickButton;
+    private Button textColorResetButton;
+    private Button accentColorPickButton;
+    private Button accentColorResetButton;
     /** 程序回读药丸状态时压住点击逻辑，避免"刷新界面"反过来改配置。 */
     private boolean syncingAppearance;
     /** 壁纸行右侧的状态文字（文件名 / 未选择）。 */
@@ -13174,18 +13182,22 @@ public final class ShellView implements UpdateController.UpdateUi {
         // settings.theme() 存 LIGHT/DARK/SYSTEM，theme.json 的 background 存壁纸开关，
         // 塞进同一个下拉才会出现「下拉写着自定义壁纸、看不出深浅是哪档」这种读不懂的画面。
         // 外观分组最终 6 行：主题 / 自定义壁纸 / 文字颜色 / 主题色 / 界面动效 / 按钮特效。
+        // 1.3.6：主题下拉变四项，前三项是预设（壁纸与两个色环锁定），第四项「自定义」才放开。
         appearanceGroup = buildCard("外观", "整套界面的配色、背景与动效。",
                 row("主题",
-                        "深浅两套配色，选「跟随系统」就跟着电脑变。",
+                        "跟随系统 / 浅色 / 深色是三套预设，壁纸与配色固定；"
+                                + "选「自定义」才能改壁纸和主色。",
                         themeSelect()),
                 row("自定义壁纸",
-                        "开启后用自己的横屏图片当背景，原图铺满、不加滤镜；关掉退回纯色背景。",
+                        "仅「自定义」模式可用：开启后用自己的横屏图片当背景，原图铺满、不加滤镜；"
+                                + "关掉退回纯色背景。",
                         wallpaperControl()),
                 rowWithPanel(row("文字颜色",
-                        "标题、正文、次要提示、按钮字与输入框字一起换色，自动分三级明度。",
+                        "仅「自定义」模式可用：标题、正文、次要提示、按钮字与输入框字一起换色，"
+                                + "自动分三级明度。",
                         textColorControl()), textPickerHost),
                 rowWithPanel(row("主题色",
-                        "GBL 默认是绿色；改成别的颜色后，界面上所有绿色都会换成它。",
+                        "仅「自定义」模式可用：GBL 默认是绿色，改色后界面上所有绿色都会换成它。",
                         accentColorControl()), accentPickerHost),
                 row("界面动效", "是否显示切页的淡入淡出效果。",
                         motionToggle()),
@@ -13343,6 +13355,19 @@ public final class ShellView implements UpdateController.UpdateUi {
     //    settings.theme()，所以开壁纸时深浅档不丢，关壁纸能原样退回去。
     //  · 两个调色面板内联展开（不弹窗），见 ColorPickerPanel 的类注释。
 
+    /**
+     * 主题下拉的四项（1.3.6）。顺序即下拉顺序，改顺序必须同步改 {@link #themeSelectionIndex()}
+     * 与 {@link #onThemeSelected(int)}。
+     *
+     * <p>前三项是<b>预设</b>（壁纸强制关闭、主色回出厂绿、文字色回默认、控件锁定），
+     * 第四项「自定义」才放开壁纸开关与两个色环。用户原话：「深和浅默认两种风格，
+     * 自定义模式时才可以更改壁纸这类的东西，相当于深浅模式就是两种预设」。
+     */
+    private static final int THEME_ITEM_SYSTEM = 0;
+    private static final int THEME_ITEM_LIGHT = 1;
+    private static final int THEME_ITEM_DARK = 2;
+    private static final int THEME_ITEM_CUSTOM = 3;
+
     /** 当前实际生效的背景档位（壁纸没图时按深浅回落，界面不会"开着壁纸却没有壁纸"）。 */
     private ThemeStore.BackgroundMode activeBackgroundMode() {
         if (themeStore.background() == ThemeStore.BackgroundMode.WALLPAPER
@@ -13353,17 +13378,32 @@ public final class ShellView implements UpdateController.UpdateUi {
     }
 
     /**
-     * 主题下拉该选中第几项：**只看** {@code settings.theme()} 三态。
+     * 主题下拉该选中第几项：先看外观模式，再看 {@code settings.theme()} 三态。
      *
-     * <p>1.3.5 起壁纸不参与这里：壁纸行的开关自己回读 {@code themeStore.background()}，
-     * 下拉里再也不会有"第四项"这种把两件事混在一起的表达。
+     * <p>1.3.6 起是四项：<b>自定义</b>模式恒选中第 4 项（{@code themeStore.customMode()}）；
+     * 其余三种状态下拉只表达深浅（跟随系统 / 浅色 / 深色），壁纸由下面那一行的开关自己回读
+     * {@code themeStore.background()}，两处互不覆盖。
      */
     private int themeSelectionIndex() {
+        if (customAppearance()) {
+            return THEME_ITEM_CUSTOM;
+        }
         return switch (settings.theme()) {
-            case LIGHT -> 1;
-            case DARK -> 2;
-            case SYSTEM -> 0;
+            case LIGHT -> THEME_ITEM_LIGHT;
+            case DARK -> THEME_ITEM_DARK;
+            case SYSTEM -> THEME_ITEM_SYSTEM;
         };
+    }
+
+    /**
+     * 1.3.6：外观是不是「自定义」模式。
+     *
+     * <p>唯一判据是 {@code themeStore.customMode()}（落盘、跨重启）。不在这里复用
+     * 「有没有壁纸 / 有没有改色」推断：那样「选了自定义但还没动任何东西」会立刻退回预设，
+     * 下拉会在用户眼前跳回去，正是要避免的那种读不懂。
+     */
+    private boolean customAppearance() {
+        return themeStore.customMode();
     }
 
     /**
@@ -13390,6 +13430,9 @@ public final class ShellView implements UpdateController.UpdateUi {
         change.setOnAction(e -> chooseWallpaper());
         Button clear = compactButton("清除壁纸");
         clear.setOnAction(e -> clearWallpaper());
+        // 1.3.6：预设模式下这两颗按钮要和开关一起禁用，所以留住引用
+        this.wallpaperChangeButton = change;
+        this.wallpaperClearButton = clear;
 
         // 两行排：上行「开关 + 当前壁纸名」，下行「更换 / 清除」。
         // 为什么不一字排开：一行要塞下 开关(34) + 文件名(~180) + 两颗按钮(~145) ≈ 360px，
@@ -13422,6 +13465,23 @@ public final class ShellView implements UpdateController.UpdateUi {
         if (syncingAppearance) {
             return;
         }
+        // 1.3.6：预设模式下开关是禁用的。这里再兜一道，是因为 setSelected 走的是同一批监听器，
+        // 万一将来有别的路径绕过 UI 状态（自测脚本、托盘菜单），也不该在预设模式下开壁纸。
+        if (!customAppearance()) {
+            if (on && wallpaperToggle != null) {
+                // 用 syncingAppearance 压住这次回弹，避免「关开关」再走一遍落盘链
+                syncingAppearance = true;
+                try {
+                    wallpaperToggle.setSelected(false);
+                } finally {
+                    syncingAppearance = false;
+                }
+                // 1.3.6：只把开关弹回来不够 —— 用户看着开关自己跳回去，却不知道为什么。
+                // 文案口径与 chooseWallpaper / togglePicker 那两处保持一致（同为预设模式下被拦）。
+                toast("当前是预设风格：想在「主题」里选「自定义」后才能开壁纸");
+            }
+            return;
+        }
         if (!on) {
             themeStore = themeStore.withBackground(themeDark
                     ? ThemeStore.BackgroundMode.DARK : ThemeStore.BackgroundMode.LIGHT);
@@ -13443,6 +13503,9 @@ public final class ShellView implements UpdateController.UpdateUi {
 
     /** 清除壁纸：只解除绑定，不动磁盘上的文件（零删除），退回按当前深浅的纯色背景。 */
     private void clearWallpaper() {
+        if (!customAppearance()) {
+            return;   // 预设模式下按钮是禁用的，这里再兜一道
+        }
         themeStore = themeStore.withWallpaperPath(null);
         themeStore = themeStore.withBackground(themeDark
                 ? ThemeStore.BackgroundMode.DARK : ThemeStore.BackgroundMode.LIGHT);
@@ -13450,19 +13513,40 @@ public final class ShellView implements UpdateController.UpdateUi {
     }
 
     /**
-     * 主题下拉选中某一项之后干的事：**只切深浅档**。
+     * 主题下拉选中某一项之后干的事（1.3.6：四项）。
      *
-     * <p>1.3.5 起壁纸不在这里了（见 {@link #onWallpaperToggled(boolean)}）。切深浅时仍要把
-     * {@code background} 从 WALLPAPER 收回到对应纯色档：壁纸是正交的一层，但"用壁纸"这个
-     * 开关一旦关掉，background 就必须落回深浅，否则下次读盘会以为还停在壁纸模式。
+     * <p><b>前三项是预设</b>（跟随系统 / 浅色 / 深色）：
+     * <ol>
+     *   <li>把 {@code settings.theme()} 切到对应档；</li>
+     *   <li>先按当前深浅估一档 background，避免切主题时闪一帧壁纸；</li>
+     *   <li>{@code applyTheme()} 之后拿到真正的 {@code themeDark}（「跟随系统」可能翻面）；</li>
+     *   <li>{@link ThemeStore#asPreset(boolean)} 一次性把壁纸关掉、主色回出厂绿、文字色回默认、
+     *       模式位清零，再落盘。锁定不是只把按钮置灰——存储与运行时都真的回默认。</li>
+     * </ol>
+     *
+     * <p><b>第四项是自定义</b>：只翻转模式位（{@link ThemeStore#asCustomMode()}），
+     * 并把深浅<b>冻结在当前这一档</b>（{@code SYSTEM} 会被解析成此刻的浅/深），
+     * 否则自定义模式下系统一翻面，用户刚调好的配色会跟着跳。<b>不</b>自动开壁纸：
+     * 用户点「自定义」是「我要开始改了」，不是「帮我随便开张壁纸」。
      */
     private void onThemeSelected(int index) {
         if (syncingAppearance) {
             return;
         }
+        if (index == THEME_ITEM_CUSTOM) {
+            // 自定义模式的底是「现在看起来的这一档」：SYSTEM 先落地成明确的浅/深
+            settings = settings.withTheme(themeDark
+                    ? SettingsStore.ThemeMode.DARK : SettingsStore.ThemeMode.LIGHT);
+            themeStore = themeStore.asCustomMode();
+            applyAppearance(false);
+            applyTheme();
+            commitSettings();
+            commitThemeStore();
+            return;
+        }
         SettingsStore.ThemeMode mode = switch (index) {
-            case 1 -> SettingsStore.ThemeMode.LIGHT;
-            case 2 -> SettingsStore.ThemeMode.DARK;
+            case THEME_ITEM_LIGHT -> SettingsStore.ThemeMode.LIGHT;
+            case THEME_ITEM_DARK -> SettingsStore.ThemeMode.DARK;
             default -> SettingsStore.ThemeMode.SYSTEM;
         };
         settings = settings.withTheme(mode);
@@ -13472,8 +13556,9 @@ public final class ShellView implements UpdateController.UpdateUi {
                 ? ThemeStore.BackgroundMode.DARK : ThemeStore.BackgroundMode.LIGHT);
         applyAppearance(false);
         applyTheme();
-        themeStore = themeStore.withBackground(themeDark
-                ? ThemeStore.BackgroundMode.DARK : ThemeStore.BackgroundMode.LIGHT);
+        // 预设锁定：壁纸关掉、主色出厂绿、文字色默认、模式位清零（一次算干净，不留残值）
+        themeStore = themeStore.asPreset(themeDark);
+        applyAppearance(false);
         commitThemeStore();
         commitSettings();
     }
@@ -13507,7 +13592,7 @@ public final class ShellView implements UpdateController.UpdateUi {
         return chip;
     }
 
-    /** 文字颜色行右侧：色点 + 取值 → 「选择颜色」→「恢复默认」。 */
+    /** 文字颜色行右侧：色点 + 取值 → 「选择颜色」→「恢复默认」（预设模式下两颗按钮都禁用）。 */
     private HBox textColorControl() {
         Button pick = compactButton("选择颜色");
         pick.setOnAction(e -> togglePicker(true));
@@ -13519,6 +13604,8 @@ public final class ShellView implements UpdateController.UpdateUi {
             }
             applyAppearance(false);
         });
+        this.textColorPickButton = pick;
+        this.textColorResetButton = reset;
         HBox box = new HBox(10, valueChip(true), pick, reset);
         box.setAlignment(Pos.CENTER_RIGHT);
         return box;
@@ -13536,6 +13623,8 @@ public final class ShellView implements UpdateController.UpdateUi {
             }
             applyAppearance(false);
         });
+        this.accentColorPickButton = pick;
+        this.accentColorResetButton = reset;
         HBox box = new HBox(10, valueChip(false), pick, reset);
         box.setAlignment(Pos.CENTER_RIGHT);
         return box;
@@ -13573,8 +13662,12 @@ public final class ShellView implements UpdateController.UpdateUi {
         return new VBox(0, row, host);
     }
 
-    /** 展开 / 收起调色面板（{@code text = true} 表示文字色那个）。 */
+    /** 展开 / 收起调色面板（{@code text = true} 表示文字色那个）。预设模式下不展开。 */
     private void togglePicker(boolean text) {
+        if (!customAppearance()) {
+            toast("当前是预设风格：想在「主题」里选「自定义」后才能改颜色");
+            return;
+        }
         VBox host = text ? textPickerHost : accentPickerHost;
         if (host == null) {
             return;
@@ -13649,6 +13742,10 @@ public final class ShellView implements UpdateController.UpdateUi {
      * <p>图偏小不拦，只提示"放大后可能不清晰"——那是用户的审美判断，不是我们拦的理由。
      */
     private void chooseWallpaper() {
+        if (!customAppearance()) {
+            toast("当前是预设风格：想在「主题」里选「自定义」后才能换壁纸");
+            return;
+        }
         FileChooser chooser = new FileChooser();
         chooser.setTitle("选择壁纸（只支持横屏图片）");
         // 1.3.5：把 TIFF 也列上（webp 本来就在）。这两种 JavaFX 解不了，但运行时走 ImageIO
@@ -13720,7 +13817,7 @@ public final class ShellView implements UpdateController.UpdateUi {
         themeSaveDebounce.playFromStart();
     }
 
-    /** 把配置回读到设置页控件上（主题下拉选中项、壁纸条、色点与取值）。 */
+    /** 把配置回读到设置页控件上（主题下拉选中项、壁纸条、色点与取值、预设锁定态）。 */
     private void refreshAppearanceUi() {
         if (themeBox == null) {
             return;
@@ -13729,6 +13826,8 @@ public final class ShellView implements UpdateController.UpdateUi {
         try {
             // 回读也是走同一个 onAction：syncingAppearance 那面旗子负责别让它反过来再改一次配置
             themeBox.getSelectionModel().select(themeSelectionIndex());
+            // 1.3.6：预设模式把壁纸与两个色环锁死；自定义模式全部放开
+            applyAppearanceModeLock();
             // 1.3.5：壁纸行单独回读 —— 下拉只认深浅三态，开关只认 background 是否 WALLPAPER
             // 且图在盘上（wallpaperUsable），两处互不影响。
             if (wallpaperToggle != null) {
@@ -13736,9 +13835,7 @@ public final class ShellView implements UpdateController.UpdateUi {
                         activeBackgroundMode() == ThemeStore.BackgroundMode.WALLPAPER);
             }
             if (wallpaperStateLabel != null) {
-                wallpaperStateLabel.setText(themeStore.wallpaperUsable()
-                        ? fileNameOf(themeStore.wallpaperPath())
-                        : (themeStore.wallpaperPath() == null ? "未选择图片" : "图片已丢失"));
+                wallpaperStateLabel.setText(wallpaperStateText());
             }
             if (textColorSwatch != null) {
                 String hex = themeStore.customText() ? themeStore.textColor() : defaultTextHex();
@@ -13752,6 +13849,63 @@ public final class ShellView implements UpdateController.UpdateUi {
             }
         } finally {
             syncingAppearance = false;
+        }
+    }
+
+    /**
+     * 壁纸行那行小字（1.3.6）：预设模式下说清「为什么不能改」，比只把开关变灰友好。
+     *
+     * <p>预设模式不显示磁盘上的文件名——那会让人以为壁纸正在生效（其实已强制关闭）。
+     */
+    private String wallpaperStateText() {
+        if (!customAppearance()) {
+            return "预设模式：选「自定义」后可开";
+        }
+        if (themeStore.wallpaperUsable()) {
+            return fileNameOf(themeStore.wallpaperPath());
+        }
+        return themeStore.wallpaperPath() == null ? "未选择图片" : "图片已丢失";
+    }
+
+    /**
+     * 预设锁定（1.3.6）：把壁纸开关 + 更换 / 清除、两个色环的「选择颜色 / 恢复默认」一起
+     * {@code setDisable}，并在锁定时把已经展开的调色面板收起来。
+     *
+     * <p>为什么用 {@code setDisable} 而不是只置灰：disabled 的 JavaFX 控件连鼠标事件都不收，
+     * 这才是「真不可操作」。视觉上的淡出交给 {@code theme.css} 的
+     * {@code .btn-compact:disabled / .toggle-switch:disabled}，深浅两套成对写。
+     */
+    private void applyAppearanceModeLock() {
+        boolean editable = customAppearance();
+        if (wallpaperToggle != null) {
+            wallpaperToggle.setDisable(!editable);
+        }
+        if (wallpaperChangeButton != null) {
+            wallpaperChangeButton.setDisable(!editable);
+        }
+        if (wallpaperClearButton != null) {
+            wallpaperClearButton.setDisable(!editable);
+        }
+        if (textColorPickButton != null) {
+            textColorPickButton.setDisable(!editable);
+        }
+        if (textColorResetButton != null) {
+            textColorResetButton.setDisable(!editable);
+        }
+        if (accentColorPickButton != null) {
+            accentColorPickButton.setDisable(!editable);
+        }
+        if (accentColorResetButton != null) {
+            accentColorResetButton.setDisable(!editable);
+        }
+        if (!editable) {
+            // 锁定时收起面板：留着展开的色环等于给了一个「看得见点得动」的假入口
+            for (VBox host : new VBox[] {textPickerHost, accentPickerHost}) {
+                if (host != null && host.isVisible()) {
+                    host.setVisible(false);
+                    host.setManaged(false);
+                }
+            }
         }
     }
 
@@ -13784,12 +13938,15 @@ public final class ShellView implements UpdateController.UpdateUi {
 
     private Node themeSelect() {
         ComboBox<String> box = new ComboBox<>();
-        // 1.3.5：回到三项，只讲深浅。壁纸挪到下面「自定义壁纸」那一行单独开关
-        // （用户在 1.3.4 反馈「深色模式和浅色模式改成一起，自定义壁纸单独来」）。
-        box.getItems().addAll("跟随系统", "浅色", "深色");
+        // 1.3.6：四项 —— 前三项是预设（壁纸强制关闭、主色出厂绿、色环锁定），
+        // 第四项「自定义」才放开壁纸与两个色环。用户原话：「深和浅默认两种风格，
+        // 自定义模式时才可以更改壁纸这类的东西，相当于深浅模式就是两种预设」。
+        box.getItems().addAll("跟随系统", "浅色", "深色", "自定义");
         box.getSelectionModel().select(themeSelectionIndex());
         // theme-select 是这一颗下拉专属的宽度类：.setting-select 的 -fx-min-width 是 150，
-        // CSS 会盖掉 setMinWidth；这里钉住不参与收缩，窄窗口宁可让左边的说明折行
+        // CSS 会盖掉 setMinWidth；这里钉住不参与收缩，窄窗口宁可让左边的说明折行。
+        // 1.3.6：四项里最长的是「跟随系统」四个字，与三项时同宽，170 足够完整显示，
+        // 不加 maxWidth、不加 ELLIPSIS —— 取值文字必须完整（GBL 铁律）。
         box.getStyleClass().addAll("setting-select", "theme-select");
         box.setPrefWidth(170);
         box.setOnAction(e -> onThemeSelected(box.getSelectionModel().getSelectedIndex()));
@@ -14422,6 +14579,17 @@ public final class ShellView implements UpdateController.UpdateUi {
             stripPopupDark();
         }
         if (themeRuntime != null) {
+            // 1.3.6：预设模式下 background 必须与解析出来的深浅一致（跟随系统翻面、恢复默认、
+            // 首次启动读盘都走这里）。只改内存里的这一档并落盘，不动壁纸路径。
+            if (!themeStore.customMode()) {
+                ThemeStore.BackgroundMode want = dark
+                        ? ThemeStore.BackgroundMode.DARK : ThemeStore.BackgroundMode.LIGHT;
+                if (themeStore.background() != want) {
+                    themeStore = themeStore.withBackground(want);
+                    themeRuntime.setStore(themeStore);
+                    commitThemeStore();
+                }
+            }
             themeRuntime.refresh(dark);
         }
         // 1.3.3：深浅一变，主题下拉的选中项、壁纸条、"默认文字色"的取值都要跟着刷新
