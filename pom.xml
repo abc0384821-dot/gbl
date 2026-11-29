@@ -14,6 +14,8 @@
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
         <maven.compiler.release>21</maven.compiler.release>
         <javafx.version>21</javafx.version>
+        <!-- 与 lib/ 下随包发布的 6 个 jar 完全同版：写 3.9.4 会跟实际出货的解码器对不上 -->
+        <twelvemonkeys.version>3.12.0</twelvemonkeys.version>
     </properties>
 
     <dependencies>
@@ -40,6 +42,43 @@
             <artifactId>javafx-controls</artifactId>
             <version>${javafx.version}</version>
             <classifier>linux</classifier>
+        </dependency>
+
+        <!-- 1.3.5：壁纸要认 WebP（浏览器存图一半是 WebP）与 TIFF。
+             JavaFX 21 内置解码器两种都不认，ImageIO 这边靠 TwelveMonkeys 的 WebP 插件补上；
+             TIFF 由 JDK 自带的 java.desktop reader 负责，不需要额外依赖。
+             版本跟随 lib/ 里实际随包发布的那 6 个 jar（BSD-3-Clause，见 THIRD_PARTY_LICENSES.md）；
+             这些 class 由构建脚本打进 com.mclauncher 模块 jar，运行时不需要额外的模块路径，
+             所以模块化 jpackage 下不会有自动模块解析问题。 -->
+        <dependency>
+            <groupId>com.twelvemonkeys.imageio</groupId>
+            <artifactId>imageio-webp</artifactId>
+            <version>${twelvemonkeys.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>com.twelvemonkeys.imageio</groupId>
+            <artifactId>imageio-core</artifactId>
+            <version>${twelvemonkeys.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>com.twelvemonkeys.imageio</groupId>
+            <artifactId>imageio-metadata</artifactId>
+            <version>${twelvemonkeys.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>com.twelvemonkeys.common</groupId>
+            <artifactId>common-lang</artifactId>
+            <version>${twelvemonkeys.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>com.twelvemonkeys.common</groupId>
+            <artifactId>common-io</artifactId>
+            <version>${twelvemonkeys.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>com.twelvemonkeys.common</groupId>
+            <artifactId>common-image</artifactId>
+            <version>${twelvemonkeys.version}</version>
         </dependency>
     </dependencies>
 
