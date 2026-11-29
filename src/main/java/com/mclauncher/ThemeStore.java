@@ -62,19 +62,33 @@ public final class ThemeStore {
     private final boolean customAccent;
     /** 文字色自定义开关。 */
     private final boolean customText;
+    /**
+     * 1.3.6：外观是不是「自定义」模式。
+     *
+     * <p>主题下拉四选一（跟随系统 / 浅色 / 深色 / 自定义）里，前三个是<b>预设</b>：
+     * 壁纸强制关闭、主色回出厂绿、文字色回默认，界面上的壁纸开关与两个色环一律锁死。
+     * 只有 {@code customMode == true} 时才允许开壁纸、改主色 / 文字色。
+     *
+     * <p>为什么这个布尔必须进持久化：光靠 {@code background == WALLPAPER} 推不出来
+     * 「用户选了自定义但还没开壁纸」这种状态，重启之后下拉会跳回浅色，用户会以为设置没保存。
+     */
+    private final boolean customMode;
     /** 上一份文件读坏了。 */
     private final boolean corrupted;
 
     private ThemeStore(BackgroundMode background, String wallpaperPath, String accentColor,
                        String textColor, boolean customAccent, boolean customText,
-                       boolean corrupted) {
+                       boolean customMode, boolean corrupted) {
         this.background = background == null ? BackgroundMode.LIGHT : background;
         this.wallpaperPath = (wallpaperPath == null || wallpaperPath.isBlank())
                 ? null : wallpaperPath.trim();
         this.accentColor = ThemeColor.normalize(accentColor);
         this.textColor = ThemeColor.normalize(textColor);
-        this.customAccent = customAccent && this.accentColor != null;
-        this.customText = customText && this.textColor != null;
+        // 预设模式下两色一律按「未自定义」处理：读盘时哪怕文件里还留着旧的自定义位，
+        // 也不许漏到界面上（那正是「提示换了但没换」的来源）。
+        this.customMode = customMode;
+        this.customAccent = customMode && customAccent && this.accentColor != null;
+        this.customText = customMode && customText && this.textColor != null;
         this.corrupted = corrupted;
     }
 
@@ -83,27 +97,51 @@ public final class ThemeStore {
         return ThemeColor.DEFAULT_ACCENT;
     }
 
-    /** 出厂状态：浅色背景、无壁纸、出厂绿、默认文字色——与 1.3.2 的观感逐像素一致。 */
+    /**
+     * 出厂状态：浅色背景、无壁纸、出厂绿、默认文字色——与 1.3.2 的观感逐像素一致。
+     *
+     * <p>1.3.6：出厂是<b>预设</b>（{@code customMode == false}），壁纸开关与两个色环锁死，
+     * 想改先在下拉里选「自定义」。这是用户明确要求的口径：深浅是两套预设，自定义才放开。
+     */
     public static ThemeStore defaults() {
-        return new ThemeStore(BackgroundMode.LIGHT, null, null, null, false, false, false);
+        return new ThemeStore(BackgroundMode.LIGHT, null, null, null, false, false, false, false);
     }
 
     /**
      * 读 {@code ~/.gbl/theme.json}。文件不存在是正常路径（第一次跑），返回默认值且不标 corrupted。
+     *
+     * <p><b>1.3.6 迁移</b>：1.3.5 及更早的文件里没有 {@code customMode} 这个键。缺键时按
+     * 「有没有改过东西」反推：开过壁纸、或改过主题色 / 文字色的老用户一律算自定义，
+     * 升级后设置一样不丢；什么都没改过的（绝大多数）落到预设模式，界面与出厂一致。
      */
     public static ThemeStore load() {
         Map<String, Object> map = readObject();
         if (map == null) {
-            return new ThemeStore(BackgroundMode.LIGHT, null, null, null, false, false, true);
+            return new ThemeStore(BackgroundMode.LIGHT, null, null, null, false, false, false, true);
         }
-        return new ThemeStore(
-                parseBackground(map.get("background")),
-                parseString(map, "wallpaperPath"),
-                parseString(map, "accentColor"),
-                parseString(map, "textColor"),
-                parseBoolean(map, "customAccent"),
-                parseBoolean(map, "customText"),
-                false);
+        BackgroundMode bg = parseBackground(map.get("background"));
+        String wall = parseString(map, "wallpaperPath");
+        String accent = parseString(map, "accentColor");
+        String text = parseString(map, "textColor");
+        boolean customAccent = parseBoolean(map, "customAccent");
+        boolean customText = parseBoolean(map, "customText");
+        boolean customMode = inferCustomMode(map, bg, customAccent, customText);
+        return new ThemeStore(bg, wall, accent, text, customAccent, customText, customMode, false);
+    }
+
+    /**
+     * 判定 {@code customMode}：文件里有这个键就照文件，没有就按内容反推。
+     *
+     * <p>反推只看三件事：是不是壁纸背景、主题色有没有改过、文字色有没有改过。
+     * 三者全不成立 = 老用户根本没动过外观 = 预设模式（锁定）。
+     */
+    private static boolean inferCustomMode(Map<String, Object> map, BackgroundMode bg,
+                                           boolean customAccent, boolean customText) {
+        Object raw = map.get("customMode");
+        if (raw instanceof Boolean explicit) {
+            return explicit;
+        }
+        return bg == BackgroundMode.WALLPAPER || customAccent || customText;
     }
 
     // ------------------------------------------------------------------ 取值
@@ -131,6 +169,11 @@ public final class ThemeStore {
 
     public boolean customText() {
         return customText;
+    }
+
+    /** 1.3.6：外观是否处于「自定义」模式（false = 跟随系统 / 浅色 / 深色 三套预设之一，界面锁定）。 */
+    public boolean customMode() {
+        return customMode;
     }
 
     public boolean corrupted() {
@@ -172,7 +215,7 @@ public final class ThemeStore {
     public ThemeStore withBackground(BackgroundMode mode) {
         BackgroundMode want = mode == null ? BackgroundMode.LIGHT : mode;
         return want == background ? this : copy(want, wallpaperPath, accentColor, textColor,
-                customAccent, customText);
+                customAccent, customText, customMode);
     }
 
     /** 记录壁纸路径（导入后调用）。传 null = 清空路径。 */
@@ -181,7 +224,7 @@ public final class ThemeStore {
         if (java.util.Objects.equals(want, wallpaperPath)) {
             return this;
         }
-        return copy(background, want, accentColor, textColor, customAccent, customText);
+        return copy(background, want, accentColor, textColor, customAccent, customText, customMode);
     }
 
     /**
@@ -191,34 +234,64 @@ public final class ThemeStore {
     public ThemeStore withAccent(String hex) {
         String want = ThemeColor.normalize(hex);
         if (want == null) {
-            return copy(background, wallpaperPath, accentColor, textColor, false, customText);
+            return copy(background, wallpaperPath, accentColor, textColor, false, customText,
+                    customMode);
         }
         boolean custom = !want.equals(ThemeColor.DEFAULT_ACCENT);
-        return copy(background, wallpaperPath, want, textColor, custom, customText);
+        return copy(background, wallpaperPath, want, textColor, custom, customText, customMode);
     }
 
     /** 换文字色。传 null = 关掉自定义（回到 theme.css 原色）。 */
     public ThemeStore withText(String hex) {
         String want = ThemeColor.normalize(hex);
         if (want == null) {
-            return copy(background, wallpaperPath, accentColor, textColor, customAccent, false);
+            return copy(background, wallpaperPath, accentColor, textColor, customAccent, false,
+                    customMode);
         }
-        return copy(background, wallpaperPath, accentColor, want, customAccent, true);
+        return copy(background, wallpaperPath, accentColor, want, customAccent, true, customMode);
     }
 
     /**
-     * 「恢复默认」：背景回浅色、主题色回出厂绿、文字色回默认。
+     * 1.3.6：切进「自定义」模式——放开壁纸开关与两个色环。
+     *
+     * <p>只翻转模式位，不动壁纸与两色：用户点「自定义」是「我要开始改了」，
+     * 不是「帮我随便开个壁纸」。真正的改动交给他自己拖色环 / 开开关。
+     */
+    public ThemeStore asCustomMode() {
+        return customMode ? this : copy(background, wallpaperPath, accentColor, textColor,
+                customAccent, customText, true);
+    }
+
+    /**
+     * 1.3.6：回到预设（跟随系统 / 浅色 / 深色 任一套）。
+     *
+     * <p><b>主色回出厂绿、文字色回默认、壁纸强制关闭</b>——这是用户逐字确认的口径：
+     * 「深浅模式就是两套预设」。清到 null 而不是「留个记忆值」，是为了切回自定义时
+     * 色环一定停在出厂位置，不会出现「提示说换了、界面还留着上次的颜色」。
+     *
+     * <p>**保留 wallpaperPath**：文件还在磁盘上（零删除），回到自定义后开关一开就用回它，
+     * 不必重新导入。
+     *
+     * @param dark 预设最终落在深色（true）还是浅色（false）
+     */
+    public ThemeStore asPreset(boolean dark) {
+        return copy(dark ? BackgroundMode.DARK : BackgroundMode.LIGHT, wallpaperPath,
+                null, null, false, false, false);
+    }
+
+    /**
+     * 「恢复默认」：外观整体回出厂预设（浅色、主色出厂绿、文字色默认、模式锁定）。
      *
      * <p>**保留 wallpaperPath**：文件还在磁盘上，用户想再开壁纸不必重新导入；
      * 而且本项目规矩是零删除，这里也不去删它。
      */
     public ThemeStore resetAppearance() {
-        return copy(BackgroundMode.LIGHT, wallpaperPath, null, null, false, false);
+        return copy(BackgroundMode.LIGHT, wallpaperPath, null, null, false, false, false);
     }
 
     private ThemeStore copy(BackgroundMode bg, String wall, String accent, String text,
-                            boolean customA, boolean customT) {
-        return new ThemeStore(bg, wall, accent, text, customA, customT, false);
+                            boolean customA, boolean customT, boolean customM) {
+        return new ThemeStore(bg, wall, accent, text, customA, customT, customM, false);
     }
 
     // ------------------------------------------------------------------ 壁纸导入
@@ -254,7 +327,7 @@ public final class ThemeStore {
             Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING);
         }
         return copy(BackgroundMode.WALLPAPER, target.toAbsolutePath().toString(), accentColor,
-                textColor, customAccent, customText);
+                textColor, customAccent, customText, true);
     }
 
     /** 取扩展名（小写）；没有扩展名按 png 存。 */
@@ -330,6 +403,8 @@ public final class ThemeStore {
         map.put("textColor", textColor);
         map.put("customAccent", customAccent);
         map.put("customText", customText);
+        // 1.3.6 新增键：老版本读到不认识的键会忽略，所以加这一条不影响回退。
+        map.put("customMode", customMode);
         String text = Json.write(map);
         try {
             Files.createDirectories(DIR);
@@ -455,5 +530,36 @@ public final class ThemeStore {
     /** QA：解析用户输入的 HEX（容忍不带 #、大小写），非法返回 null。 */
     public static String parseColorForTests(String input) {
         return ThemeColor.normalize(input);
+    }
+
+    /**
+     * QA（1.3.6）：预设锁定的整条语义链，纯内存计算、不碰磁盘。
+     *
+     * <p>断言点：给定一份「自定义模式 + 壁纸 + 自定义主色 + 自定义文字色」的实例，
+     * 走 {@link #asPreset(boolean)} 之后必须<b>同时</b>满足四件事 ——
+     * 模式位为 false、背景落回深/浅纯色、主色回到出厂绿、文字色不再覆盖；
+     * 再走 {@link #asCustomMode()} 回来时也一样是出厂色（不残留旧值）。
+     *
+     * @param dark    预设落在深色还是浅色
+     * @param accent  自定义模式下的主题色
+     * @param text    自定义模式下的文字色
+     * @return 六元结果 {@code [锁定后模式位, 锁定后背景名, 锁定后主色, 锁定后文字色,
+     *         回到自定义后的主色, 回到自定义后的文字色]}；文字色为空时给空串
+     */
+    public static String[] presetLockForTests(boolean dark, String accent, String text) {
+        ThemeStore custom = defaults().asCustomMode()
+                .withAccent(accent)
+                .withText(text)
+                .withBackground(BackgroundMode.WALLPAPER);
+        ThemeStore preset = custom.asPreset(dark);
+        ThemeStore back = preset.asCustomMode();
+        return new String[] {
+                String.valueOf(preset.customMode()),
+                preset.background().name(),
+                preset.effectiveAccent(),
+                String.valueOf(preset.effectiveText()),
+                back.effectiveAccent(),
+                String.valueOf(back.effectiveText()),
+        };
     }
 }
