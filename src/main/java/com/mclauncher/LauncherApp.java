@@ -13,10 +13,10 @@ import java.nio.file.Path;
 public class LauncherApp extends Application {
 
     /** 版本号。界面状态栏与打包脚本的 APP_VERSION 都以此为准，改版本只改这一处。 */
-    public static final String VERSION = "1.3.5";
+    public static final String VERSION = "1.3.6";
 
     /** 构建批次号。用于自动更新判断新旧，用户无需关心。 */
-    public static final String BUILD = "1.3.5";
+    public static final String BUILD = "1.3.6";
 
     /** 界面展示版本号：带 v 前缀的完整版本号（如 v1.0.1），窗口标题与状态栏都用它。 */
     public static final String DISPLAY_VERSION = "v" + VERSION;
@@ -345,6 +345,17 @@ public class LauncherApp extends Application {
     public static final String FP_1_3_5 =
             "GBL 1.3.5 壁纸原图·WebP/TIFF支持·主题壁纸拆分";
     static { System.err.println("[app] " + FP_1_3_5); }
+
+    /**
+     * 1.3.6 指纹：四处改动 —— 主题下拉四选一（跟随系统 / 浅色 / 深色 / 自定义），
+     * 前三个是预设（壁纸强制关闭、主色回出厂绿、色环锁定），只有自定义放开；
+     * 启动页撤掉压在壁纸上的整块半透明底（不再像盖了层布），可读性改由底部玻璃操作条承担；
+     * 下载页版本行补实底（不再透出壁纸）；色环换圆角方块 + 发丝边 + 实心标记。
+     * 独立真实字符串常量（进 class 常量池），历史指纹一条不删。勿改这串字。
+     */
+    public static final String FP_1_3_6 =
+            "GBL 1.3.6 四项主题预设锁定·启动页去盖布·版本行实底·色环美化";
+    static { System.err.println("[app] " + FP_1_3_6); }
 
     private static final double MIN_WIDTH = 680;
     private static final double MIN_HEIGHT = 460;
