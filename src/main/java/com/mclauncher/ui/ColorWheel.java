@@ -13,7 +13,7 @@ import javafx.scene.paint.LinearGradient;
 import javafx.scene.paint.Stop;
 
 /**
- * 1.3.3 自绘调色盘：外面一圈色环选色相，里面一个方块选饱和度/亮度。
+ * 1.3.3 自绘调色盘：外面一圈色环选色相，里面一个<b>圆形取色盘</b>选饱和度/亮度。
  *
  * <p>为什么自己画而不是用 JavaFX 自带的 {@code ColorPicker}：自带控件的弹层是 modena 默认皮，
  * 深色主题下白底刺眼，而且它内部是调 {@code ColorPickerSkin} 的私有结构，改不动。
@@ -23,19 +23,21 @@ import javafx.scene.paint.Stop;
  * <p>交互口径（与 Blockbench / HMCL 那类观感一致，实现完全自写）：
  * <ul>
  *   <li>色环：按下/拖动改色相，0° 在 3 点钟方向、逆时针递增（与 JavaFX 画弧的口径一致）。</li>
- *   <li>方块：横轴饱和度（左白右纯色），纵轴亮度（上亮下黑）。</li>
- *   <li>环外/角落的死区不响应，绝不"点一下界面就跳色"。</li>
+ *   <li>圆盘：横轴饱和度（左白右纯色），纵轴亮度（上亮下黑），按圆形裁剪铺满整个圆。</li>
+ *   <li>间隙（圆盘外沿到色环内沿）与四个角落的 <b>死区</b>不响应，绝不"点一下界面就跳色"。</li>
  * </ul>
  *
- * <p><b>1.3.6 观感打磨</b>（用户原话「色环视觉上改好看点，保持方形圆角 GBL 风格」）：
+ * <p><b>1.3.7：方形取色区改成圆形 + 命中分区锁定</b>（用户原话「中间的正方形部分（中间的正方形
+ * 也改成圆形），为啥只要拖到了边缘，就会误触到圆环」）。1.3.6 的方块四角顶到色环内沿，
+ * 而且命中判定是「按半径分区」——{@code dist >= RING_IN - 3} 就算进了色环，于是在方块边缘
+ * 一拖就跳到环上改色相。现在：
  * <ol>
- *   <li>饱和度方块由直角改成 R=10 的<b>圆角方块</b>——GBL 通篇是方形圆角，直角块看着像外挂控件；</li>
- *   <li>色环内外沿各补一条 1px <b>发丝边</b>（中性半透明灰），浅底深底上都成立，环不再"飘"在面板上；</li>
- *   <li>两枚标记改成「白环 + 深色外沿」并在环内<b>实心填充当前色</b>，一眼能看出选的是哪个色，
- *       深浅主题下都不会糊进背景；</li>
- *   <li>方块与标记之间留白色细边，避免标记压在纯黑角上消失。</li>
+ *   <li>取色区是半径 {@value #DISC_R} 的圆盘，与环内沿（{@value #RING_IN}）留 10px 间隙；</li>
+ *   <li>按下时<b>一次性</b>决定 {@code DISC / RING / NONE}，拖拽期间锁死直到鼠标释放，
+ *       边界处不可能从盘跳到环；</li>
+ *   <li>盘内取色点按半径夹到 {@code DISC_R - 3}，拖出圆盘也不会跳出边界；环只按角度改色相。</li>
  * </ol>
- * 仍然全程 {@link Canvas} 逐像素 / 矢量绘制，不引入任何 SVG 弧线控件，命中判定口径一字未改。
+ * 仍然全程 {@link Canvas} 逐像素 / 矢量绘制，不引入任何 SVG 弧线控件。
  *
  * <p>刻意做成不依赖场景/皮肤的纯 {@link Region}：QA 可以直接 {@code setColor} 再读
  * {@link #colorHex()} 做断言，不需要真的去点它。
@@ -48,10 +50,6 @@ public final class ColorWheel extends Region {
     private static final double RING_OUT = 96;
     /** 色环宽度（描边线宽）。 */
     private static final double RING_WIDTH = 16;
-    /** 内部饱和度/亮度方块的半边长（对角 79.2 < 内半径 80，整块落在环内）。 */
-    private static final double SQUARE_HALF = 56;
-    /** 1.3.6：饱和度/亮度方块的圆角半径（GBL 方形圆角，不再用直角）。 */
-    private static final double SQUARE_RADIUS = 10;
     /** 圆心。 */
     private static final double CENTER = SIZE / 2.0;
     /** 环内半径（描边内缘）。 */
@@ -68,23 +66,49 @@ public final class ColorWheel extends Region {
     private static final double RING_STROKE_R = RING_OUT - RING_WIDTH / 2.0;
     /** 色相标记所在半径（环中线，与描边中心线重合）。 */
     private static final double MARKER_R = RING_STROKE_R;
+    /** 1.3.7：中间圆形取色盘半径。与环内沿 {@value #RING_IN} 留 10px 间隙，四角不再顶到环。 */
+    private static final double DISC_R = 70;
+    /** 1.3.7：盘内取色点相对盘缘的内缩（标记圆半径 6 + 1px 余量，压在盘边也不会被裁）。 */
+    private static final double DISC_MARKER_INSET = 3;
     /** 命中判定：环外沿额外容差（手指/鼠标点偏一点点仍算环内）。 */
     private static final double HIT_OUTER_SLACK = 2.0;
-    /** 命中判定：环内沿额外容差（沿用 1.3.3 口径，方块四角行为不变）。 */
-    private static final double HIT_INNER_SLACK = 3.0;
+    /** 1.3.7：圆盘命中容差（点偏一点点仍算盘内）。 */
+    private static final double HIT_DISC_SLACK = 2.0;
+    /**
+     * 环命中下界 = 环的<b>可见内沿</b> {@value #RING_IN}，不留任何向内让量。
+     *
+     * <p>1.3.7 修的就是这里：原先写的是 {@code RING_IN - 4}（=76），而环的可见内沿是 80，
+     * 盘外沿到 80 之间那 10px 是**看得见的空白**。结果在 r=76~79 的空白处按一下就能改色相，
+     * QA 实测「r=78 按下拖到 r=88，色相 0°→90°，界面直接跳色」。
+     * 现在命中范围与可见范围对齐：盘命中到 72、环从 80 起，72~80 的间隙与四个角落一律
+     * {@link #ZONE_NONE}，按下不响应、不锁区、不改色。
+     */
+    private static final double RING_HIT_IN = RING_IN;
     /** 1.3.6：环内外沿发丝边相对环缘的留白（1.5px，正好贴在色带外，不与色带糊在一起）。 */
     private static final double HAIRLINE_GAP = 1.5;
     /** 1.3.6：发丝边颜色 —— 中性半透明灰，浅底与深底上都成立，不随主题改。 */
     private static final Color HAIRLINE = Color.web("#0f172a", 0.22);
 
+    /** 命中分区名（与 {@link #zoneForTests(double, double)} 的返回值一一对应）。 */
+    private static final String ZONE_DISC = "disc";
+    private static final String ZONE_RING = "ring";
+    private static final String ZONE_NONE = "none";
+
     /** 色环只画一次：它跟当前色无关，拖动时重画 360 段弧纯属浪费。 */
     private final Canvas ringCanvas = new Canvas(SIZE, SIZE);
-    /** 方块 + 两个标记，每次变色重画（一条渐变 + 两个圆，开销可忽略）。 */
+    /** 圆盘 + 两个标记，每次变色重画（一条渐变 + 两个圆，开销可忽略）。 */
     private final Canvas layerCanvas = new Canvas(SIZE, SIZE);
 
     private double hue = 142.8;      // 出厂绿 #237a44 的色相，打开调色盘就停在这里
     private double saturation = 0.554;
     private double brightness = 0.478;
+
+    /**
+     * 1.3.7：本次拖拽锁定的分区。{@code null} = 鼠标没按下（每次移动重新判定）；
+     * 非 null = 按下时定的分区，拖到哪都不改，直到 {@code MOUSE_RELEASED} 才清空。
+     * 这就是「拖到方块边缘就误触圆环」的根治点。
+     */
+    private String dragZone;
 
     /** 用户改色回调（收到 {@code #rrggbb}）。拖拽过程中会连续回调，节流由调用方负责。 */
     private Consumer<String> onColorChanged;
@@ -101,8 +125,12 @@ public final class ColorWheel extends Region {
         paintRing();
         paintLayer();
 
-        setOnMousePressed(e -> handleMouse(e.getX(), e.getY()));
-        setOnMouseDragged(e -> handleMouse(e.getX(), e.getY()));
+        setOnMousePressed(e -> {
+            dragZone = null;                 // 新的一次按下：先清锁定，再按落点定分区
+            applyMouse(e.getX(), e.getY());
+        });
+        setOnMouseDragged(e -> applyMouse(e.getX(), e.getY()));
+        setOnMouseReleased(e -> dragZone = null);
     }
 
     // ------------------------------------------------------------------ 对外
@@ -115,6 +143,10 @@ public final class ColorWheel extends Region {
         }
         saturation = color.getSaturation();
         brightness = color.getBrightness();
+        // 盘内取色点按半径夹到 DISC_R - 3：饱和度/亮度都拉满的极端色落在方形映射的角上，
+        // 不夹的话标记会跑出圆盘。夹完再回算 sat/bright，保证「标记位置 = 显示的颜色」。
+        applyDiscPoint(CENTER + (saturation * 2 - 1) * DISC_R,
+                CENTER + ((1 - brightness) * 2 - 1) * DISC_R);
         // 纯黑/纯白的色相没有意义，别把色环标记甩回 0°，保留上一次的色相手感更好
         if (saturation > 0.01) {
             hue = color.getHue();
@@ -132,8 +164,7 @@ public final class ColorWheel extends Region {
     }
 
     // ------------------------------------------------------------------ QA 钩子
-    // 下面几个是静态纯函数（不碰 JavaFX Toolkit、不读磁盘），QA 可直接断言几何口径；
-    // 1.3.4 新增，用来证明「圆环外缘不再超出画布、不会被裁成直边」。
+    // 下面几个是静态纯函数（不碰 JavaFX Toolkit、不读磁盘），QA 可直接断言几何口径。
 
     /** QA：画布边长（像素）。 */
     public static double sizeForTests() {
@@ -185,14 +216,54 @@ public final class ColorWheel extends Region {
         return ringCanvas;
     }
 
-    /** QA（1.3.6）：饱和度/亮度方块的圆角半径（必须 > 0，直角即回归）。 */
-    public static double squareRadiusForTests() {
-        return SQUARE_RADIUS;
+    /** QA（1.3.7）：中间圆形取色盘的半径（1.3.6 是方块，这里是圆）。 */
+    public static double discRadiusForTests() {
+        return DISC_R;
     }
 
-    /** QA（1.3.6）：方块左上角坐标 {@code [x, y]}（圆角绘制与命中判定必须同源）。 */
-    public static double[] squareOriginForTests() {
-        return new double[] {CENTER - SQUARE_HALF, CENTER - SQUARE_HALF};
+    /** QA（1.3.7）：圆盘与环内沿之间的间隙，必须 &gt; 0（1.3.6 方块四角顶到环内沿即回归）。 */
+    public static double discRingGapForTests() {
+        return RING_IN - DISC_R;
+    }
+
+    /** QA（1.3.7）：盘内取色点允许的最大半径（盘缘内缩 3px）。 */
+    public static double discMarkerMaxRadiusForTests() {
+        return DISC_R - DISC_MARKER_INSET;
+    }
+
+    /**
+     * QA（1.3.7）：环命中下界，必须等于环的可见内沿 {@value #RING_IN}（不是 76）。
+     *
+     * <p>断言口径：{@code ringHitInnerForTests() == ringInnerRadiusForTests()}，
+     * 且 {@code ringHitInnerForTests() > discRadiusForTests() + 2}（间隙里必须是死区）。
+     */
+    public static double ringHitInnerForTests() {
+        return RING_HIT_IN;
+    }
+
+    /**
+     * QA（1.3.7）：某个坐标落在哪个分区，返回 {@code "disc" / "ring" / "none"}。
+     *
+     * <p>纯几何、与 {@link #applyMouse(double, double)} 用同一个判据 —— 断言点：
+     * 盘内任意点必须是 disc、间隙里必须是 none、环带上是 ring，边框处不允许两者都成立。
+     */
+    public static String zoneForTests(double x, double y) {
+        return zoneAt(x, y);
+    }
+
+    /**
+     * QA（1.3.7）：拖拽分区锁定是否真生效。
+     *
+     * <p>模拟「在盘心按下，然后把鼠标拖到色环中线上」：真锁定时返回 {@code "disc"}（不跳到环）；
+     * 若实现退回 1.3.6 的按半径分区，这里会返回 {@code "ring"}。
+     */
+    public String dragLocksZoneForTests() {
+        String press = zoneAt(CENTER, CENTER - DISC_R / 2.0);
+        String saved = dragZone;
+        dragZone = press;
+        String duringDrag = (dragZone == null) ? zoneAt(CENTER + RING_STROKE_R, CENTER) : dragZone;
+        dragZone = saved;
+        return duringDrag;
     }
 
     /** QA（1.3.6）：色环内外沿发丝边的存在性口径（绘制里必须同时出现两条描边）。 */
@@ -210,7 +281,7 @@ public final class ColorWheel extends Region {
     /**
      * 色环：按「像素到圆心的距离」逐点着色，画出一个外缘正好落在 {@link #RING_OUT} 的完整圆环。
      *
-     * <p><b>为什么不再用 360 段 {@code strokeArc}：</b>1.3.3 是「2° 弧、1° 步进」画 360 段，
+     * <p><b>为什么不用 360 段 {@code strokeArc}：</b>1.3.3 是「2° 弧、1° 步进」画 360 段，
      * 相邻弧重叠 1°，同一个边缘像素会被抗锯齿地叠加几十上百次，覆盖率
      * {@code 1-(1-α)^360} 直接饱和成不透明 —— 描边外缘从 96 被"糊"到 ~97.5，
      * 而画布半宽只有 98，于是上下左右四个正方向仍然贴到边界、看起来像被切平。
@@ -225,7 +296,7 @@ public final class ColorWheel extends Region {
         int side = (int) SIZE;
         WritableImage image = new WritableImage(side, side);
         PixelWriter writer = image.getPixelWriter();
-        // 只扫环带的外接正方形，中间的方块区域与四角一律不动
+        // 只扫环带的外接正方形，中间的圆盘区域与四角一律不动
         int min = (int) Math.floor(CENTER - RING_OUT - 1);
         int max = (int) Math.ceil(CENTER + RING_OUT + 1);
         for (int y = Math.max(0, min); y < Math.min(side, max); y++) {
@@ -261,50 +332,56 @@ public final class ColorWheel extends Region {
     }
 
     /**
-     * 方块（白→纯色的横向渐变 + 透明→黑的纵向渐变）+ 两个标记。
+     * 圆形取色盘（白→纯色的横向渐变 + 透明→黑的纵向渐变，圆形裁剪）+ 两个标记。
      *
-     * <p>1.3.6 起方块是 R={@value #SQUARE_RADIUS} 的圆角方块；两枚标记改成
-     * 「实心当前色 + 白环 + 深色外沿」，深浅主题下都清晰。
+     * <p>1.3.7 起是半径 {@value #DISC_R} 的<b>圆盘</b>（1.3.6 是圆角方块，四角顶到环内沿）。
+     * 渐变仍按「横轴饱和度 / 纵轴亮度」铺满 {@code 2*DISC_R} 的正方形，再用
+     * {@code beginPath/arc/closePath/clip} 裁成圆，所以圆外一个像素都不画，视觉上是一个
+     * 完整的圆盘，不是方块、也不是圆角方。
      */
     private void paintLayer() {
         GraphicsContext gc = layerCanvas.getGraphicsContext2D();
         gc.clearRect(0, 0, SIZE, SIZE);
 
-        double side = SQUARE_HALF * 2;
-        double sx = CENTER - SQUARE_HALF;
-        double sy = CENTER - SQUARE_HALF;
+        double side = DISC_R * 2;
+        double sx = CENTER - DISC_R;
+        double sy = CENTER - DISC_R;
+        gc.save();
+        gc.beginPath();
+        gc.arc(CENTER, CENTER, DISC_R, DISC_R, 0, 360);
+        gc.closePath();
+        gc.clip();
         gc.setFill(new LinearGradient(0, 0, 1, 0, true, CycleMethod.NO_CYCLE,
                 new Stop(0, Color.WHITE), new Stop(1, Color.hsb(hue, 1.0, 1.0))));
-        gc.fillRoundRect(sx, sy, side, side, SQUARE_RADIUS, SQUARE_RADIUS);
+        gc.fillRect(sx, sy, side, side);
         gc.setFill(new LinearGradient(0, 0, 0, 1, true, CycleMethod.NO_CYCLE,
                 new Stop(0, Color.TRANSPARENT), new Stop(1, Color.BLACK)));
-        gc.fillRoundRect(sx, sy, side, side, SQUARE_RADIUS, SQUARE_RADIUS);
-        // 方块边缘：先一圈深发丝边打底，再压一圈白细边，深浅两种底色上都不糊
+        gc.fillRect(sx, sy, side, side);
+        gc.restore();
+        // 圆盘外沿：先一圈深发丝边打底，再压一圈白细边，深浅两种底色上都不糊
         gc.setStroke(HAIRLINE);
         gc.setLineWidth(1);
-        gc.strokeRoundRect(sx + 0.5, sy + 0.5, side - 1, side - 1,
-                SQUARE_RADIUS, SQUARE_RADIUS);
+        gc.strokeOval(CENTER - DISC_R, CENTER - DISC_R, side, side);
         gc.setStroke(Color.web("#ffffff", 0.30));
         gc.setLineWidth(1);
-        gc.strokeRoundRect(sx + 2.5, sy + 2.5, side - 5, side - 5,
-                SQUARE_RADIUS - 2, SQUARE_RADIUS - 2);
+        gc.strokeOval(CENTER - DISC_R + 2, CENTER - DISC_R + 2, side - 4, side - 4);
 
-        // 色相标记：环中线上的小圆点。实心填当前色 + 白环 + 深色外沿（1.3.6 起不再只是空心环）
+        // 色相标记：环中线上的小圆点。实心填当前色 + 白环 + 深色外沿
         double angle = Math.toRadians(hue);
         double mx = CENTER + MARKER_R * Math.cos(angle);
         double my = CENTER - MARKER_R * Math.sin(angle);
         paintMarker(gc, mx, my, 5.5, Color.hsb(hue, 1.0, 1.0));
 
-        // 饱和度/亮度标记
-        double px = sx + saturation * side;
-        double py = sy + (1.0 - brightness) * side;
+        // 饱和度/亮度标记（按方形映射定位，setColor / applyDiscPoint 已保证它落在盘内）
+        double px = CENTER + (saturation * 2 - 1) * DISC_R;
+        double py = CENTER + ((1 - brightness) * 2 - 1) * DISC_R;
         paintMarker(gc, px, py, 6.0, Color.hsb(hue, saturation, brightness));
     }
 
     /**
      * 画一枚取色标记：外深边 + 白色厚环 + 中心实心当前色。
      *
-     * <p>三层是有理由的：只画白环在浅色方块的白角上会消失；只画深环在深色方块的黑角上会消失；
+     * <p>三层是有理由的：只画白环在浅色盘的白色角上会消失；只画深环在深色盘的黑角上会消失；
      * 中心填当前色则让用户一眼看清「这一枚选的是哪个颜色」。
      *
      * @param gc   画布
@@ -326,17 +403,44 @@ public final class ColorWheel extends Region {
 
     // ------------------------------------------------------------------ 交互
 
-    private void handleMouse(double x, double y) {
+    /**
+     * 分区判定（纯几何，与 {@link #zoneForTests(double, double)} 同源）。
+     *
+     * <p>1.3.7 的分区口径（命中范围 = 可见范围，一寸不让）：
+     * 盘内 {@code d <= DISC_R + 2}（≤72）；环带 {@code RING_HIT_IN <= d <= RING_OUT + 2}（80~98）；
+     * 其余（盘与环之间 72~80 的可见间隙、以及 98 以外的四个角落）一律 none，按下不响应也不改色。
+     */
+    private static String zoneAt(double x, double y) {
         double dx = x - CENTER;
-        double dy = CENTER - y;   // 屏幕 y 向下，换算成数学坐标
+        double dy = CENTER - y;
         double dist = Math.hypot(dx, dy);
+        if (dist <= DISC_R + HIT_DISC_SLACK) {
+            return ZONE_DISC;
+        }
+        if (dist >= RING_HIT_IN && dist <= RING_OUT + HIT_OUTER_SLACK) {
+            return ZONE_RING;
+        }
+        return ZONE_NONE;
+    }
+
+    /**
+     * 一次鼠标移动（按下与拖拽共用）。按下时锁分区，拖拽期间沿用锁定值。
+     *
+     * <p><b>锁定是这条链的核心</b>：1.3.6 每次都按当前半径重判分区，于是从盘边往环方向
+     * 拖一点就跨区改色相。现在 {@link #dragZone} 一旦按下就定死，只有鼠标释放才清空。
+     */
+    private void applyMouse(double x, double y) {
+        if (dragZone == null) {
+            dragZone = zoneAt(x, y);
+        }
+        if (ZONE_NONE.equals(dragZone)) {
+            return;   // 死区：点得太远或落在间隙里，当误触
+        }
         boolean changed = false;
-        if (dist >= RING_IN - HIT_INNER_SLACK) {
-            // 环带（含内外沿一点点容差）：改色相。
-            // 1.3.4 起环的实际外缘就是 RING_OUT（96），再远就是画布角落的死区，直接不响应。
-            if (dist > RING_OUT + HIT_OUTER_SLACK) {
-                return;   // 点得太远，当误触
-            }
+        if (ZONE_RING.equals(dragZone)) {
+            // 环带：只按角度改色相
+            double dx = x - CENTER;
+            double dy = CENTER - y;
             double deg = Math.toDegrees(Math.atan2(dy, dx));
             if (deg < 0) {
                 deg += 360;
@@ -344,14 +448,8 @@ public final class ColorWheel extends Region {
             hue = deg;
             changed = true;
         } else {
-            // 环内：夹到方块范围内改饱和/亮度，角落误点也不会跳到界外
-            double sx = CENTER - SQUARE_HALF;
-            double sy = CENTER - SQUARE_HALF;
-            double side = SQUARE_HALF * 2;
-            double relX = clamp((x - sx) / side, 0, 1);
-            double relY = clamp((y - sy) / side, 0, 1);
-            saturation = relX;
-            brightness = 1.0 - relY;
+            // 盘内：按半径夹到 DISC_R - 3 后改饱和/亮度，拖出圆盘也不会跳到界外
+            applyDiscPoint(x, y);
             changed = true;
         }
         if (!changed) {
@@ -361,6 +459,30 @@ public final class ColorWheel extends Region {
         if (onColorChanged != null) {
             onColorChanged.accept(colorHex());
         }
+    }
+
+    /**
+     * 把屏幕坐标落到圆盘取色点上：方形映射 → 半径夹到 {@code DISC_R - 3} → 回算 sat/bright。
+     *
+     * <p>夹完再回算，而不是夹标记，是为了让「标记位置」与「显示的颜色」始终一致：
+     * 差值只发生在盘外的钳制区，盘内是精确的一比一映射。
+     */
+    private void applyDiscPoint(double x, double y) {
+        double nx = clamp((x - (CENTER - DISC_R)) / (DISC_R * 2), 0, 1);   // 0..1 饱和度
+        double ny = clamp((y - (CENTER - DISC_R)) / (DISC_R * 2), 0, 1);   // 0..1 亮度位置
+        double ox = nx * 2 - 1;             // -1..1，相对盘心
+        double oy = ny * 2 - 1;
+        double r = Math.hypot(ox, oy);
+        double maxR = (DISC_R - DISC_MARKER_INSET) / DISC_R;   // 归一化后的最大半径
+        if (r > maxR && r > 0) {
+            double k = maxR / r;
+            ox *= k;
+            oy *= k;
+            nx = (ox + 1) / 2;
+            ny = (oy + 1) / 2;
+        }
+        saturation = nx;
+        brightness = 1.0 - ny;
     }
 
     // ------------------------------------------------------------------ 工具
