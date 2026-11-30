@@ -13,10 +13,10 @@ import java.nio.file.Path;
 public class LauncherApp extends Application {
 
     /** 版本号。界面状态栏与打包脚本的 APP_VERSION 都以此为准，改版本只改这一处。 */
-    public static final String VERSION = "1.3.6";
+    public static final String VERSION = "1.3.7";
 
     /** 构建批次号。用于自动更新判断新旧，用户无需关心。 */
-    public static final String BUILD = "1.3.6";
+    public static final String BUILD = "1.3.7";
 
     /** 界面展示版本号：带 v 前缀的完整版本号（如 v1.0.1），窗口标题与状态栏都用它。 */
     public static final String DISPLAY_VERSION = "v" + VERSION;
@@ -356,6 +356,17 @@ public class LauncherApp extends Application {
     public static final String FP_1_3_6 =
             "GBL 1.3.6 四项主题预设锁定·启动页去盖布·版本行实底·色环美化";
     static { System.err.println("[app] " + FP_1_3_6); }
+
+    /**
+     * 1.3.7 指纹：四处改动 —— 主题回到三项（跟随系统 / 浅色 / 深色），壁纸与文字颜色、
+     * 主题色搬进独立的「个性化」分组，三种模式下都能改，切换深浅不再清掉壁纸与自定义颜色；
+     * 壁纸模式下的顶栏 / 侧栏 / 状态栏 / 底部操作条换成多层液态玻璃（高光 + 半透明底 + 发丝边 + 柔和阴影）；
+     * 调色盘中间的方形取色区改成圆形，命中按分区锁定，拖到边缘不再误触色环；官网整站重做为单页毛玻璃。
+     * 独立真实字符串常量（进 class 常量池），历史指纹一条不删。勿改这串字。
+     */
+    public static final String FP_1_3_7 =
+            "GBL 1.3.7 主题与个性化解耦·液态玻璃·圆形色盘·官网重做";
+    static { System.err.println("[app] " + FP_1_3_7); }
 
     private static final double MIN_WIDTH = 680;
     private static final double MIN_HEIGHT = 460;
