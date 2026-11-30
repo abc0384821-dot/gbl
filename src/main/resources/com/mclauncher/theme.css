@@ -3899,35 +3899,70 @@
     -fx-background-color: transparent;
 }
 
-/* 壁纸模式：整窗底色让给壁纸，顶栏 / 侧栏 / 状态栏改成「玻璃」半透明。
-   圆角仍由 shell 的 frameClip 统一裁，壁纸和蒙版都在裁剪范围内，四角不会漏直角。 */
-.gbl-wallpaper .frame {
-    -fx-background-color: transparent;
-    -fx-border-color: transparent;
-}
+/* 壁纸模式：整窗底色让给壁纸，顶栏 / 侧栏 / 状态栏改成液态玻璃。
+   1.3.7（用户原话「这些朦胧的布可不可以改成稍微有些液态玻璃，深浅模式都要改」）：
+   1.3.6 是单层平涂 rgba 白（0.60~0.62），看着像糊了一层白雾。现在改成多层叠加：
+     ① 一层自上而下的高光渐变（顶部亮、中部回落到半透明、底部略回升）做玻璃厚度感；
+     ② 一层主体半透明底（alpha 仍然够，文字压上去必须清楚）；
+     ③ 1px 发丝描边（浅色＝白色亮边 + 暗色收边，深色＝更淡的白边），把玻璃边缘勾出来；
+     ④ 一层柔和 dropshadow（浅色偏灰蓝、深色偏黑），让面板浮在壁纸之上而不是贴在图上。
+   ★ 浅色默认 + .dark 覆盖紧挨着成对写，禁止只写深色。
+   ★ 不要动下面 .gbl-wallpaper .hero.card 的整块透明（1.3.6 去盖布的成果），
+     也不要往 .gbl-wallpaper-scrim 加调色 / 模糊（用户要求壁纸原图）。 */
 .gbl-wallpaper .app-bar {
-    -fx-background-color: rgba(255, 255, 255, 0.62);
-    -fx-border-color: transparent transparent rgba(15, 23, 42, 0.08) transparent;
-}
-.gbl-wallpaper .status-bar {
-    -fx-background-color: rgba(255, 255, 255, 0.62);
-}
-.gbl-wallpaper .side-bar {
-    -fx-background-color: rgba(255, 255, 255, 0.60);
-    -fx-border-color: transparent rgba(15, 23, 42, 0.08) transparent transparent;
+    -fx-background-color:
+        linear-gradient(to bottom, rgba(255, 255, 255, 0.80) 0%, rgba(255, 255, 255, 0.43) 55%, rgba(255, 255, 255, 0.58) 100%),
+        rgba(255, 255, 255, 0.50);
+    -fx-background-insets: 0, 0;
+    -fx-border-color: transparent transparent rgba(15, 23, 42, 0.12) transparent;
+    -fx-border-width: 0 0 1 0;
+    -fx-effect: dropshadow(gaussian, rgba(15, 23, 42, 0.16), 16, 0.10, 0, 4);
 }
 .dark.gbl-wallpaper .app-bar {
-    -fx-background-color: rgba(16, 21, 28, 0.62);
-    -fx-border-color: transparent transparent rgba(255, 255, 255, 0.08) transparent;
+    -fx-background-color:
+        linear-gradient(to bottom, rgba(255, 255, 255, 0.18) 0%, rgba(255, 255, 255, 0.04) 55%, rgba(255, 255, 255, 0.09) 100%),
+        rgba(16, 21, 28, 0.58);
+    -fx-background-insets: 0, 0;
+    -fx-border-color: transparent transparent rgba(255, 255, 255, 0.14) transparent;
+    -fx-border-width: 0 0 1 0;
+    -fx-effect: dropshadow(gaussian, rgba(0, 0, 0, 0.46), 16, 0.10, 0, 4);
+}
+.gbl-wallpaper .status-bar {
+    -fx-background-color:
+        linear-gradient(to bottom, rgba(255, 255, 255, 0.72) 0%, rgba(255, 255, 255, 0.40) 60%, rgba(255, 255, 255, 0.54) 100%),
+        rgba(255, 255, 255, 0.50);
+    -fx-background-insets: 0, 0;
+    -fx-border-color: rgba(15, 23, 42, 0.10) transparent transparent transparent;
+    -fx-border-width: 1 0 0 0;
+    -fx-effect: dropshadow(gaussian, rgba(15, 23, 42, 0.14), 14, 0.08, 0, -3);
 }
 .dark.gbl-wallpaper .status-bar {
-    -fx-background-color: rgba(16, 21, 28, 0.62);
+    -fx-background-color:
+        linear-gradient(to bottom, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0.04) 60%, rgba(255, 255, 255, 0.08) 100%),
+        rgba(16, 21, 28, 0.58);
+    -fx-background-insets: 0, 0;
+    -fx-border-color: rgba(255, 255, 255, 0.12) transparent transparent transparent;
+    -fx-border-width: 1 0 0 0;
+    -fx-effect: dropshadow(gaussian, rgba(0, 0, 0, 0.44), 14, 0.08, 0, -3);
+}
+.gbl-wallpaper .side-bar {
+    -fx-background-color:
+        linear-gradient(to right, rgba(255, 255, 255, 0.82) 0%, rgba(255, 255, 255, 0.44) 45%, rgba(255, 255, 255, 0.56) 100%),
+        rgba(255, 255, 255, 0.46);
+    -fx-background-insets: 0, 0;
+    -fx-border-color: transparent rgba(15, 23, 42, 0.12) transparent transparent;
+    -fx-border-width: 0 1 0 0;
+    -fx-effect: dropshadow(gaussian, rgba(15, 23, 42, 0.16), 18, 0.10, 4, 0);
 }
 .dark.gbl-wallpaper .side-bar {
-    -fx-background-color: rgba(16, 21, 28, 0.60);
-    -fx-border-color: transparent rgba(255, 255, 255, 0.08) transparent transparent;
+    -fx-background-color:
+        linear-gradient(to right, rgba(255, 255, 255, 0.18) 0%, rgba(255, 255, 255, 0.04) 45%, rgba(255, 255, 255, 0.08) 100%),
+        rgba(16, 21, 28, 0.56);
+    -fx-background-insets: 0, 0;
+    -fx-border-color: transparent rgba(255, 255, 255, 0.14) transparent transparent;
+    -fx-border-width: 0 1 0 0;
+    -fx-effect: dropshadow(gaussian, rgba(0, 0, 0, 0.46), 18, 0.10, 4, 0);
 }
-
 /* 壁纸模式下卡片也跟着透一点（HMCL 的 .card 是 80% 底）：图从面板背后透出来，
    字仍有底可依，壁纸像素本身没被改。出厂（没有 theme.json）不会命中 .gbl-wallpaper，
    所以 1.3.4 的观感一点不动。 */
@@ -3958,24 +3993,33 @@
     -fx-effect: null;
 }
 
-/* 底部操作条自己成为一条玻璃条：只有「标题 + 说明 + 两颗按钮」这一条有底，
-   面积不到整窗的 1/5，看着是刻意的操作条，不是盖布。浅/深成对写。 */
+/* 底部操作条自己成为一条液态玻璃条：只有「标题 + 说明 + 两颗按钮」这一条有底，
+   面积不到整窗的 1/5，看着是刻意的操作条，不是盖布。1.3.7 与顶栏/侧栏同一套玻璃口径：
+   高光渐变 + 半透明主体 + 1px 发丝边 + 柔和外阴影，圆角 16 保持 GBL 方形圆角风格。浅/深成对写。 */
 .gbl-wallpaper .hero-actionbar {
-    -fx-background-color: rgba(255, 255, 255, 0.74);
-    -fx-background-radius: 16;
-    -fx-border-color: rgba(15, 23, 42, 0.08);
+    -fx-background-color:
+        linear-gradient(to bottom, rgba(255, 255, 255, 0.86) 0%, rgba(255, 255, 255, 0.52) 52%, rgba(255, 255, 255, 0.66) 100%),
+        rgba(255, 255, 255, 0.58);
+    -fx-background-insets: 0, 0;
+    -fx-background-radius: 16, 16;
+    -fx-border-color: rgba(255, 255, 255, 0.80) rgba(15, 23, 42, 0.12) rgba(15, 23, 42, 0.12) rgba(255, 255, 255, 0.34);
     -fx-border-radius: 16;
     -fx-border-width: 1;
     -fx-padding: 16 18 16 18;
+    -fx-effect: dropshadow(gaussian, rgba(15, 23, 42, 0.20), 20, 0.12, 0, 8);
 }
 .dark.gbl-wallpaper .hero-actionbar {
-    -fx-background-color: rgba(16, 21, 28, 0.72);
-    -fx-border-color: rgba(255, 255, 255, 0.08);
+    -fx-background-color:
+        linear-gradient(to bottom, rgba(255, 255, 255, 0.20) 0%, rgba(255, 255, 255, 0.05) 52%, rgba(255, 255, 255, 0.10) 100%),
+        rgba(16, 21, 28, 0.62);
+    -fx-background-insets: 0, 0;
+    -fx-background-radius: 16, 16;
+    -fx-border-color: rgba(255, 255, 255, 0.18) rgba(0, 0, 0, 0.30) rgba(0, 0, 0, 0.30) rgba(255, 255, 255, 0.10);
     -fx-border-radius: 16;
     -fx-border-width: 1;
     -fx-padding: 16 18 16 18;
+    -fx-effect: dropshadow(gaussian, rgba(0, 0, 0, 0.52), 20, 0.12, 0, 8);
 }
-
 /* ------------------------------------------------- 1.3.6：下载页版本行实底
    用户原话：「为什么游戏的这些项是透明的」——版本行底色是 transparent，
    在壁纸模式下直接透出壁纸，文字发虚。这里给壁纸模式的行补一层近实底（0.96），
