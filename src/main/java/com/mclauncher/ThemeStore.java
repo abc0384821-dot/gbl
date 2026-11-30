@@ -63,14 +63,15 @@ public final class ThemeStore {
     /** 文字色自定义开关。 */
     private final boolean customText;
     /**
-     * 1.3.6：外观是不是「自定义」模式。
+     * 1.3.6 引入、1.3.7 起<b>仅作历史兼容</b>的「自定义模式」位。
      *
-     * <p>主题下拉四选一（跟随系统 / 浅色 / 深色 / 自定义）里，前三个是<b>预设</b>：
-     * 壁纸强制关闭、主色回出厂绿、文字色回默认，界面上的壁纸开关与两个色环一律锁死。
-     * 只有 {@code customMode == true} 时才允许开壁纸、改主色 / 文字色。
+     * <p>1.3.7 把主题与个性化彻底解耦：主题下拉回到三项（跟随系统 / 浅色 / 深色），
+     * 壁纸、文字颜色、主题色搬进独立的「个性化」分组，<b>三种主题模式下都能改</b>。
+     * 因此这个布尔<b>不再影响任何行为</b>：不锁控件、不清颜色、不参与背景推导。
      *
-     * <p>为什么这个布尔必须进持久化：光靠 {@code background == WALLPAPER} 推不出来
-     * 「用户选了自定义但还没开壁纸」这种状态，重启之后下拉会跳回浅色，用户会以为设置没保存。
+     * <p>字段保留只为两件事：① 读得懂 1.3.6 落盘的 theme.json（别因为多一个键就整份降级）；
+     * ② 保持写入格式向后兼容。构造函数里过去的 {@code customMode && customAccent} 门槛
+     * 已删除，否则老文件里 customMode=false 会把用户真实选过的颜色吞掉。
      */
     private final boolean customMode;
     /** 上一份文件读坏了。 */
@@ -84,11 +85,11 @@ public final class ThemeStore {
                 ? null : wallpaperPath.trim();
         this.accentColor = ThemeColor.normalize(accentColor);
         this.textColor = ThemeColor.normalize(textColor);
-        // 预设模式下两色一律按「未自定义」处理：读盘时哪怕文件里还留着旧的自定义位，
-        // 也不许漏到界面上（那正是「提示换了但没换」的来源）。
+        // 1.3.7：去掉了「customMode && ...」这道门。主题与个性化已经解耦，颜色是否生效
+        // 只看用户有没有真的选过（customAccent / customText + 有值），与主题档位无关。
         this.customMode = customMode;
-        this.customAccent = customMode && customAccent && this.accentColor != null;
-        this.customText = customMode && customText && this.textColor != null;
+        this.customAccent = customAccent && this.accentColor != null;
+        this.customText = customText && this.textColor != null;
         this.corrupted = corrupted;
     }
 
@@ -100,8 +101,8 @@ public final class ThemeStore {
     /**
      * 出厂状态：浅色背景、无壁纸、出厂绿、默认文字色——与 1.3.2 的观感逐像素一致。
      *
-     * <p>1.3.6：出厂是<b>预设</b>（{@code customMode == false}），壁纸开关与两个色环锁死，
-     * 想改先在下拉里选「自定义」。这是用户明确要求的口径：深浅是两套预设，自定义才放开。
+     * <p>1.3.7：出厂不再有「模式锁定」这回事，{@code customMode} 只是历史兼容字段，
+     * 壁纸与两个色环从第一次打开设置页就可以改。
      */
     public static ThemeStore defaults() {
         return new ThemeStore(BackgroundMode.LIGHT, null, null, null, false, false, false, false);
@@ -129,12 +130,7 @@ public final class ThemeStore {
         return new ThemeStore(bg, wall, accent, text, customAccent, customText, customMode, false);
     }
 
-    /**
-     * 判定 {@code customMode}：文件里有这个键就照文件，没有就按内容反推。
-     *
-     * <p>反推只看三件事：是不是壁纸背景、主题色有没有改过、文字色有没有改过。
-     * 三者全不成立 = 老用户根本没动过外观 = 预设模式（锁定）。
-     */
+    /** 1.3.6 遗留的模式推断。1.3.7 起推断结果不再影响行为（字段仅作历史兼容），保留读盘逻辑。 */
     private static boolean inferCustomMode(Map<String, Object> map, BackgroundMode bg,
                                            boolean customAccent, boolean customText) {
         Object raw = map.get("customMode");
@@ -171,7 +167,7 @@ public final class ThemeStore {
         return customText;
     }
 
-    /** 1.3.6：外观是否处于「自定义」模式（false = 跟随系统 / 浅色 / 深色 三套预设之一，界面锁定）。 */
+    /** 1.3.6 引入的「自定义模式」位；1.3.7 起为历史兼容字段，不再作门、不影响任何行为。 */
     public boolean customMode() {
         return customMode;
     }
@@ -252,10 +248,8 @@ public final class ThemeStore {
     }
 
     /**
-     * 1.3.6：切进「自定义」模式——放开壁纸开关与两个色环。
-     *
-     * <p>只翻转模式位，不动壁纸与两色：用户点「自定义」是「我要开始改了」，
-     * 不是「帮我随便开个壁纸」。真正的改动交给他自己拖色环 / 开开关。
+     * 1.3.6 引入的「切进自定义模式」。<b>1.3.7 起不再被调用</b>（主题与个性化已解耦，
+     * 没有模式可切），保留只为历史兼容与单元自测可回读旧语义。
      */
     public ThemeStore asCustomMode() {
         return customMode ? this : copy(background, wallpaperPath, accentColor, textColor,
@@ -263,14 +257,8 @@ public final class ThemeStore {
     }
 
     /**
-     * 1.3.6：回到预设（跟随系统 / 浅色 / 深色 任一套）。
-     *
-     * <p><b>主色回出厂绿、文字色回默认、壁纸强制关闭</b>——这是用户逐字确认的口径：
-     * 「深浅模式就是两套预设」。清到 null 而不是「留个记忆值」，是为了切回自定义时
-     * 色环一定停在出厂位置，不会出现「提示说换了、界面还留着上次的颜色」。
-     *
-     * <p>**保留 wallpaperPath**：文件还在磁盘上（零删除），回到自定义后开关一开就用回它，
-     * 不必重新导入。
+     * 1.3.6 引入的「回到预设」。<b>1.3.7 起不再被调用</b>：切换深浅不再清壁纸与自定义颜色，
+     * 用户明确要求「壁纸和深浅可以一起用」。方法保留供历史脚本回读，行为不变。
      *
      * @param dark 预设最终落在深色（true）还是浅色（false）
      */
@@ -280,13 +268,13 @@ public final class ThemeStore {
     }
 
     /**
-     * 「恢复默认」：外观整体回出厂预设（浅色、主色出厂绿、文字色默认、模式锁定）。
+     * 「恢复默认」：外观整体回出厂（浅色、主色出厂绿、文字色默认、无壁纸引用）。
      *
-     * <p>**保留 wallpaperPath**：文件还在磁盘上，用户想再开壁纸不必重新导入；
-     * 而且本项目规矩是零删除，这里也不去删它。
+     * <p>1.3.7：一次清掉壁纸<b>引用</b> + 主色 + 文字色。壁纸文件本身仍原样留在
+     * {@code ~/.gbl/wallpapers/}（零删除），用户想再开壁纸重新导入即可。
      */
     public ThemeStore resetAppearance() {
-        return copy(BackgroundMode.LIGHT, wallpaperPath, null, null, false, false, false);
+        return copy(BackgroundMode.LIGHT, null, null, null, false, false, false);
     }
 
     private ThemeStore copy(BackgroundMode bg, String wall, String accent, String text,
@@ -530,6 +518,23 @@ public final class ThemeStore {
     /** QA：解析用户输入的 HEX（容忍不带 #、大小写），非法返回 null。 */
     public static String parseColorForTests(String input) {
         return ThemeColor.normalize(input);
+    }
+
+    /**
+     * QA（1.3.7）：主题与个性化解耦的行为断言，纯内存计算、不碰磁盘。
+     *
+     * <p>断言点：构造一个 {@code customMode == false}（老文件默认值）但带着自定义主色 /
+     * 文字色的实例，两色必须**真的生效**。1.3.6 构造函数里的 {@code customMode && ...}
+     * 门槛一旦被恢复，这里会返回出厂绿 / null，立刻暴露「老用户颜色被吞」。
+     *
+     * @param accent 自定义主题色
+     * @param text   自定义文字色
+     * @return 二元结果 {@code [生效主题色, 生效文字色]}；文字色为空时给空串
+     */
+    public static String[] decoupledColorForTests(String accent, String text) {
+        ThemeStore store = new ThemeStore(BackgroundMode.LIGHT, null, accent, text,
+                true, true, false, false);
+        return new String[] {store.effectiveAccent(), String.valueOf(store.effectiveText())};
     }
 
     /**
