@@ -13,10 +13,10 @@ import java.nio.file.Path;
 public class LauncherApp extends Application {
 
     /** 版本号。界面状态栏与打包脚本的 APP_VERSION 都以此为准，改版本只改这一处。 */
-    public static final String VERSION = "1.3.7";
+    public static final String VERSION = "1.3.8";
 
     /** 构建批次号。用于自动更新判断新旧，用户无需关心。 */
-    public static final String BUILD = "1.3.7";
+    public static final String BUILD = "1.3.8";
 
     /** 界面展示版本号：带 v 前缀的完整版本号（如 v1.0.1），窗口标题与状态栏都用它。 */
     public static final String DISPLAY_VERSION = "v" + VERSION;
@@ -367,6 +367,20 @@ public class LauncherApp extends Application {
     public static final String FP_1_3_7 =
             "GBL 1.3.7 主题与个性化解耦·液态玻璃·圆形色盘·官网重做";
     static { System.err.println("[app] " + FP_1_3_7); }
+
+    /**
+     * 1.3.8 指纹：三处改动 ——
+     * ① 壁纸层真的渲染到窗口上（1.3.3 起 .frame 的实色底一直把壁纸层盖在下面，
+     *    状态全对但屏幕上是纯色 #f5f7fa，这就是用户说的「自定义壁纸开启了没用」）；
+     * ② 壁纸模式下顶栏 / 状态栏 / 侧栏 / 底部操作条做成更通透、更有厚度的液态玻璃
+     *    （四色标高光渐变 + 1px 非对称发丝边 + 更明显的柔和外阴影，深浅各一套）；
+     * ③ 游戏启动器挑 Java 的口径改成「最接近所需主版本」并给整合包加主版本上限
+     *    （1.3.3 的"挑最高主版本"会让 1.20.1 Fabric 整合包拿到 JDK 27 而 Mixin 崩溃）。
+     * 独立真实字符串常量（进 class 常量池），历史指纹一条不删。勿改这串字。
+     */
+    public static final String FP_1_3_8 =
+            "GBL 1.3.8 壁纸渲染修复·液态玻璃加厚·整合包Java主版本上限";
+    static { System.err.println("[app] " + FP_1_3_8); }
 
     private static final double MIN_WIDTH = 680;
     private static final double MIN_HEIGHT = 460;
