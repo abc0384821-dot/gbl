@@ -18,16 +18,27 @@ import com.mclauncher.ThemeStore;
 
 import javafx.animation.PauseTransition;
 import javafx.application.Platform;
+import javafx.scene.Node;
 import javafx.scene.Scene;
+import javafx.scene.effect.Effect;
 import javafx.scene.image.Image;
 import javafx.scene.image.ImageView;
 import javafx.scene.image.PixelFormat;
 import javafx.scene.image.PixelReader;
 import javafx.scene.image.WritableImage;
+import javafx.scene.layout.Background;
+import javafx.scene.layout.BackgroundFill;
+import javafx.scene.layout.Border;
+import javafx.scene.layout.BorderStroke;
+import javafx.scene.layout.BorderWidths;
 import javafx.scene.layout.Pane;
 import javafx.scene.layout.Region;
 import javafx.scene.layout.StackPane;
 import javafx.scene.paint.Color;
+import javafx.scene.paint.LinearGradient;
+import javafx.scene.paint.Paint;
+import javafx.scene.paint.RadialGradient;
+import javafx.scene.paint.Stop;
 import javafx.util.Duration;
 
 /**
@@ -43,6 +54,12 @@ import javafx.util.Duration;
  *       所以这一层不再盖白/盖黑；节点与可见性逻辑保留，只为了让界面里"有这层"这件事
  *       和 QA 钩子 {@link #wallpaperVisibleForTests()} 的口径不变。
  *       可读性改由面板半透明底 + 文字极淡外描边承担（见 theme.css 壁纸段）。</li>
+ *   <li><b>液态玻璃面板</b>（1.3.8）：壁纸之上、面板之下只有半透明渐变本身，<b>不做模糊副本</b>。
+ *       四块面板（顶栏 {@code .app-bar} / 侧栏 {@code .side-bar} / 状态栏 {@code .status-bar} /
+ *       底部操作条 {@code .hero-actionbar}）的半透明底由 theme.css 用「多层渐变 + 顶部高光 +
+ *       1px 发丝边 + 柔和外阴影」画出来，浅深各一套；壁纸从这些半透明层后面透出来，
+ *       就是用户要的"液态玻璃"观感。{@link #liquidGlassPanelLayersForTests(String)} 等钩子
+ *       用来在真机上读<b>实际生效</b>的 Background/Border/Effect，防止"类挂上了但样式没落地"。</li>
  *   <li><b>运行时样式表</b>：主题色/文字色被映射成一份新样式表追加到 Scene 上，
  *       详见 {@link ThemeCss}。</li>
  *   <li><b>给 Java 侧取色</b>：涟漪、内联 {@code -fx-text-fill} 这类写死在代码里的绿，
@@ -61,6 +78,19 @@ public final class ThemeRuntime {
 
     /** 实时预览节流：色环拖动时每 140ms 才真正重写一次样式表（114 KB）。 */
     private static final Duration CSS_THROTTLE = Duration.millis(140);
+
+    /**
+     * 液态玻璃要盯住的四块面板：顶栏 / 侧栏 / 状态栏 / 底部操作条。
+     *
+     * <p>这里<b>只登记选择器</b>，不插任何节点——1.3.8 的液态玻璃完全由 theme.css 的
+     * 多层渐变 + 高光边 + 发丝边 + 外阴影画出来，Java 侧没有任何模糊副本、没有 clip 切片、
+     * 没有额外 ImageView。登记表只服务 QA：真机探针按选择器去读这几块面板<b>实际生效</b>的
+     * {@link Background} / {@link Border} / {@link Effect}，判断"类挂上了但样式没落地"这种
+     * 只在真机上才暴露的问题。
+     */
+    private static final String[] GLASS_PANELS = {
+        ".app-bar", ".side-bar", ".status-bar", ".hero-actionbar",
+    };
 
     private final StackPane shell;
     private final Scene scene;
@@ -128,7 +158,7 @@ public final class ThemeRuntime {
         this.dark = darkNow;
         shell.getChildren().add(0, scrim);
         shell.getChildren().add(0, wallpaperLayer);
-        // 窗口尺寸变化时重新算"盖满"的比例；圆角裁剪由 shell 自己的 clip 负责，这里不用管
+        // 窗口尺寸变化时重新算"盖满"的比例；圆角裁剪由 shell 自己的 clip 负责，这里不用管。
         shell.widthProperty().addListener((obs, ov, nv) -> layoutWallpaper());
         shell.heightProperty().addListener((obs, ov, nv) -> layoutWallpaper());
         refresh(darkNow);
@@ -330,7 +360,6 @@ public final class ThemeRuntime {
         wallpaperView.setX((width - fitW) / 2.0);
         wallpaperView.setY((height - fitH) / 2.0);
     }
-
     // ------------------------------------------------------------------ 解码（1.3.5）
 
     /**
@@ -519,6 +548,193 @@ public final class ThemeRuntime {
     }
 
     // ------------------------------------------------------------------ QA 钩子
+
+    /**
+     * 四块液态玻璃面板的选择器（顺序＝顶栏 / 侧栏 / 状态栏 / 底部操作条）。
+     *
+     * <p>1.3.8 的液态玻璃<b>全部由 theme.css 实现</b>（多层渐变 + 顶部高光 + 1px 发丝边 +
+     * 柔和外阴影），Java 侧不插任何节点、不做任何模糊副本、不逐像素处理。这几个钩子只负责把
+     * "CSS 到底有没有真的落到面板上"量出来：静态扫 CSS 文本只能证明写了，证明不了 JavaFX
+     * 解析后真的生效——"类挂上了但样式没落地"是只有真机才暴露的那一类问题。
+     */
+    public String[] liquidGlassSelectorsForTests() {
+        return GLASS_PANELS.clone();
+    }
+
+    /** QA：这块面板存在且真的会被看到（换页后别的页面里的同名面板不算）。 */
+    public boolean liquidGlassPanelVisibleForTests(String selector) {
+        return resolveGlassPanel(selector) != null;
+    }
+
+    /** QA：面板实际生效的背景填充层数（液态玻璃至少 2 层：高光层 + 本体层）。 */
+    public int liquidGlassPanelLayersForTests(String selector) {
+        Background background = backgroundOf(selector);
+        if (background == null || background.getFills() == null) {
+            return 0;
+        }
+        return background.getFills().size();
+    }
+
+    /** QA：本体层（最后一层填充）的最大不透明度；越小越通透，壁纸透出来越明显。 */
+    public double liquidGlassPanelBodyAlphaForTests(String selector) {
+        return fillAlphaForTests(selector, -1);
+    }
+
+    /** QA：高光层（第一层填充）的最大不透明度；越大边缘越亮、厚度感越强。 */
+    public double liquidGlassPanelHighlightAlphaForTests(String selector) {
+        return fillAlphaForTests(selector, 0);
+    }
+
+    /**
+     * QA：四边描边宽度 {@code [上, 右, 下, 左]}（发丝边 = 1px，且刻意非对称）。
+     *
+     * <p>返回全 0 表示这块面板没有描边；百分比宽度也按 0 处理（本项目的 CSS 全用像素宽度，
+     * 出现百分比就说明样式被人改坏了，探针应当报 FAIL）。
+     */
+    public double[] liquidGlassPanelBorderWidthsForTests(String selector) {
+        BorderStroke stroke = firstStroke(resolveGlassPanel(selector));
+        if (stroke == null) {
+            return new double[] {0, 0, 0, 0};
+        }
+        BorderWidths widths = stroke.getWidths();
+        if (widths == null || widths.isTopAsPercentage() || widths.isRightAsPercentage()
+                || widths.isBottomAsPercentage() || widths.isLeftAsPercentage()) {
+            return new double[] {0, 0, 0, 0};
+        }
+        return new double[] {widths.getTop(), widths.getRight(), widths.getBottom(), widths.getLeft()};
+    }
+
+    /** QA：四边描边颜色的不透明度 {@code [上, 右, 下, 左]}（上亮下暗 = 有厚度）。 */
+    public double[] liquidGlassPanelBorderEdgesForTests(String selector) {
+        BorderStroke stroke = firstStroke(resolveGlassPanel(selector));
+        if (stroke == null) {
+            return new double[] {0, 0, 0, 0};
+        }
+        return new double[] {
+            paintAlpha(stroke.getTopStroke()),
+            paintAlpha(stroke.getRightStroke()),
+            paintAlpha(stroke.getBottomStroke()),
+            paintAlpha(stroke.getLeftStroke()),
+        };
+    }
+
+    /** QA：面板实际生效的外阴影类型（{@code DropShadow} 才算"浮起来"）；没有则 {@code none}。 */
+    public String liquidGlassPanelEffectForTests(String selector) {
+        Region panel = resolveGlassPanel(selector);
+        Effect effect = panel == null ? null : panel.getEffect();
+        return effect == null ? "none" : effect.getClass().getSimpleName();
+    }
+
+    /**
+     * 取某块面板实际生效的 {@link Background}。
+     *
+     * <p>必须走 {@code Region.getBackground()}：它读的是 JavaFX <b>CSS 解析并应用后</b>的结果，
+     * 而不是 theme.css 里的文本。这正是"液态玻璃写了但没生效"的唯一可信判据。
+     */
+    private Background backgroundOf(String selector) {
+        Region panel = resolveGlassPanel(selector);
+        return panel == null ? null : panel.getBackground();
+    }
+
+    /**
+     * 第 {@code index} 层填充的最大颜色不透明度；{@code index < 0} 表示最后一层（本体层）。
+     *
+     * <p>渐变填充取所有色标里最不透明的那个——它决定这一层最"实"的地方有多实。
+     */
+    private double fillAlphaForTests(String selector, int index) {
+        Background background = backgroundOf(selector);
+        if (background == null || background.getFills() == null || background.getFills().isEmpty()) {
+            return 0;
+        }
+        List<BackgroundFill> fills = background.getFills();
+        int i = index < 0 ? fills.size() + index : index;
+        if (i < 0 || i >= fills.size()) {
+            return 0;
+        }
+        return paintAlpha(fills.get(i).getFill());
+    }
+
+    /** 第一条描边（四块面板都只写一条非对称描边）。 */
+    private static BorderStroke firstStroke(Region panel) {
+        if (panel == null || panel.getBorder() == null || panel.getBorder().getStrokes().isEmpty()) {
+            return null;
+        }
+        return panel.getBorder().getStrokes().get(0);
+    }
+
+    /**
+     * 一个 {@link Paint} 的"最大不透明度"：纯色取自身，渐变取所有色标的最大值。
+     *
+     * <p>为什么不用平均：高光层是一条 0.60 → 0 的竖向渐变，平均下来只剩 0.3，
+     * 但那道亮边实际上就在面板顶沿——按平均判"太淡"会误杀真正有效的液态玻璃高光。
+     */
+    private static double paintAlpha(Paint paint) {
+        if (paint instanceof Color) {
+            return ((Color) paint).getOpacity();
+        }
+        if (paint instanceof LinearGradient) {
+            return maxStopAlpha(((LinearGradient) paint).getStops());
+        }
+        if (paint instanceof RadialGradient) {
+            return maxStopAlpha(((RadialGradient) paint).getStops());
+        }
+        return 0;
+    }
+
+    /** 一组色标里最大的颜色不透明度。 */
+    private static double maxStopAlpha(List<Stop> stops) {
+        if (stops == null) {
+            return 0;
+        }
+        double best = 0;
+        for (Stop stop : stops) {
+            if (stop == null || stop.getColor() == null) {
+                continue;
+            }
+            best = Math.max(best, stop.getColor().getOpacity());
+        }
+        return best;
+    }
+
+    /**
+     * 取一块面板节点：只认<b>真的会被看到</b>的那一个。
+     *
+     * <p>同一个选择器可能同时存在于多个页面（首页与联机页都有 {@code .hero-actionbar}），
+     * {@code lookup()} 取的是"文档顺序第一个"，那个可能正躺在一个隐藏页里，于是量到的
+     * 是一块没人看得见的节点。这里先 {@code lookupAll}，再逐层判 {@link Node#isVisible()}。
+     */
+    private Region resolveGlassPanel(String selector) {
+        if (selector == null || shell == null) {
+            return null;
+        }
+        for (Node candidate : shell.lookupAll(selector)) {
+            if (candidate instanceof Region && visiblyAttached(candidate)) {
+                return (Region) candidate;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 节点"真的会被看到"吗：挂在 Scene 上，且一路往上看 {@code isVisible()} 都是 true。
+     *
+     * <p>★ 这里刻意<b>不</b>看 {@code opacity}：ShellView 的切页淡入是 opacity 0 → 1 的动画，
+     * 用 opacity 判可见会让每次换页都误判"面板不在"，真机踩过。隐藏页用的是 {@code visible}，
+     * 这条链足够把"别的页面里的同名面板"排除掉。
+     */
+    private static boolean visiblyAttached(Node node) {
+        if (node == null || node.getScene() == null) {
+            return false;
+        }
+        Node cur = node;
+        while (cur != null) {
+            if (!cur.isVisible()) {
+                return false;
+            }
+            cur = cur.getParent();
+        }
+        return true;
+    }
 
     /**
      * QA：三种格式共用的解码入口（静态纯函数，不碰界面）。
