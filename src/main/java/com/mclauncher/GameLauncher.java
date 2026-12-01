@@ -248,8 +248,13 @@ public final class GameLauncher {
         // 宝可梦这类整合包的前置按 Java 21 字节码发布，而 MC 1.20.1 本身只要 17；
         // 只看 MC 就会用 Java 17 去起它们 → UnsupportedClassVersionError → 被误报成「Java 版本不对」。
         Integer mcMajor = meta.javaMajor() != null ? meta.javaMajor() : inferJavaMajor(id);
-        Integer modMajor = scanModsMaxJavaMajor(modsDirFor(id));   // 只读小元数据，失败静默跳过
+        Path modsDir = modsDirFor(id);
+        Integer modMajor = scanModsMaxJavaMajor(modsDir);   // 只读小元数据，失败静默跳过
         Integer effectiveMajor = maxMajor(mcMajor, modMajor);
+        // 1.3.8：这个包是不是"整合包"（有 mod / 已装 loader）。兜底挑 Java 时它决定主版本上限：
+        // 整合包不许拿远高于要求主版本的 Java（fabric-loader 0.15.11 的 ASM 9.6 不认 JDK 27
+        // 字节码，Mixin 连 java.lang.Float 都加载不了），纯原版才可以放宽一个大版本。
+        boolean modded = isModdedPack(modsDir, modMajor);
         // 1.1.1 P1：javaFor 逐个探测候选 JDK 要 440~612ms，是校验段最慢点，单给一句文字。
         if (onProgress != null) {
             onProgress.accept("正在选择合适的 Java…");
@@ -279,12 +284,16 @@ public final class GameLauncher {
         boolean fallbackTried = false;
         if (javaExe == null && triedDownload && downloadFallbackAllowed(effectiveMajor)) {
             fallbackTried = true;
-            javaExe = javaForDownloadFallback(effectiveMajor);
+            javaExe = javaForDownloadFallback(effectiveMajor, modded);
         }
         if (javaExe == null) {
-            // 自动下载也失败、本机也没有更高的可用 Java：说清「什么失败 + 为什么 + 下一步」
+            // 自动下载也失败、本机也没有能用的 Java：说清「什么失败 + 为什么 + 下一步」。
+            // 1.3.8：本机只装着"版本过高"的 Java 时（整合包 + JDK 27）单独说清，别让人
+            // 看着「本机有 Java 27 却说没有可用 Java」一脸问号。
+            Integer tooHighMajor = fallbackTried
+                    ? highestMajorAboveCap(effectiveMajor, modded) : null;
             throw new Blocked(javaMissingReason(effectiveMajor, mcMajor, triedDownload,
-                    fallbackTried));
+                    fallbackTried, tooHighMajor));
         }
 
         // natives 落点跟着这个版本的 jvm 参数走：26.3 这类新版写死
@@ -1748,32 +1757,53 @@ public final class GameLauncher {
     }
 
     /**
-     * 1.3.3：**自动下载失败后的最后一条活路**——用本机已有的、主版本 &ge; 要求的 Java 起。
+     * 自动下载失败后的最后一条活路：用本机已有的、**最接近要求**的 Java 起。
      *
      * <p>为什么要有它：1.3.0 起 {@link #javaFor} 对「要求 &ge; 17」的版本走精确主版本匹配，
      * 本机没有精确那一份时返回 {@code null} 交给 {@link JavaInstaller#ensureJava} 自动下载。
      * 这个策略本身是对的（Cobblemon 要 Java 21 时不能被 Java 25 顶包，否则
-     * UnsupportedClassVersionError），但它把「下载失败」也退化成了「不能玩」：
-     * 实测那份 1.20.1 + Fabric 59 mod 的整合包在本机 Java 27 上完整跑通（世界、存档、
-     * 正常退出、零报错），却因为下不到精确的 Java 17 被直接 Blocked。
+     * UnsupportedClassVersionError），但它把「下载失败」也退化成了「不能玩」。
      * 精确的拿不到，就用能顶上的——这就是本方法。
      *
-     * <p>判据只有一条：候选的 {@code major >= effectiveMajor}（自然满足「Cobblemon 要 21、
-     * 本机只有 17 就仍然拦」这条 1.3.0 的老防护）。此外还有两道闸：
+     * <p><b>1.3.8 改口径（宝可梦整合包崩溃确诊后的结论）</b>：1.3.3 曾经在合格的候选里
+     * <i>取主版本最高</i>的那份，假设"高版本向下兼容更稳"。这个假设对现代整合包<b>不成立</b>：
+     * 诊断包 {@code latest.log} 554~665 行是 {@code Could not execute entrypoint stage
+     * 'preLaunch' provided by 'sodium'} → {@code Mixin transformation of
+     * net.minecraft.class_3532 failed} → {@code ClassNotFoundException: java.lang.Float}。
+     * 原因是 fabric-loader 0.15.11 自带 ASM 9.6，认不了 JDK 27 的字节码，连
+     * {@code java.lang.Float} 都加载不了。HMCL 的口径正好相反：
+     * <ul>
+     *   <li>{@code JavaManager#chooseJava} 注释逐字 "Prefer the Java version that is closer to
+     *       the game's recommended Java version"，实现是取 parsedVersion 较小者；</li>
+     *   <li>{@code JavaVersionConstraint} 里 {@code MODDED_JAVA_17(false, 1.18~1.20.4,
+     *       17~17.999)}、{@code MODLAUNCHER_8} 直接「parsedJavaVersion &gt; 17 → 不通过」——
+     *       整合包<b>不允许</b>远高于要求主版本的 Java。</li>
+     * </ul>
+     *
+     * <p>所以现在三条闸：
      * <ol>
      *   <li>只在 {@code effectiveMajor >= 17} 时启用——老 MC（1.16 要 Java 8）用 Java 25
      *       会因反射 / ASM 变化崩，那条仍然走 {@link #javaMissingReason} 的明确提示；</li>
-     *   <li>候选数量大于一且都合格时取**主版本最高**的那份——高版本向下兼容更稳，
-     *       本机同时有 25 和 27 时用 27。</li>
+     *   <li>候选的 {@code major} 必须落在 {@code [effectiveMajor, 上限]} 里：整合包上限就是
+     *       {@code effectiveMajor}（17.x 只能 17，21.x 只能 21），纯原版放宽一个主版本
+     *       （保住"Java 25 跑 1.20.1 原版"这条老兜底），见
+     *       {@link #majorUpperBoundForDownloadFallback(Integer, boolean)}；</li>
+     *   <li>合格的候选取<b>主版本最小</b>（= 最接近要求）的那份。同主版本保留先出现的：
+     *       候选顺序是「用户手动指定 → PATH → JAVA_HOME → 安装目录 → 便携包」，
+     *       越靠前越是用户自己的选择。</li>
      * </ol>
+     * 本机只有"版本过高"的 Java 时<b>不硬选</b>，返回 {@code null} 走
+     * {@link #javaMissingReason(Integer, Integer, boolean, boolean, Integer)} 说清
+     * 「需要 Java 17，本机 Java 27 版本过高，与整合包 Mixin 不兼容」。
      *
      * <p>这个兜底**只在自动下载失败后**触发：{@link #javaFor} 的精确优先不变，自动下载成功
      * 时仍用下载的精确版本，用户关掉自动下载时仍走 {@link #javaForLoose} 的老路径。
      *
      * @param effectiveMajor 本版本真正需要的主版本（MC 要求与已装 mod 声明的最大值）
-     * @return 可直接启动的 java 可执行文件；本机确实没有能顶上的返回 {@code null}
+     * @param modded         这个实例是不是整合包（有 mod / 已装 loader）：决定主版本上限
+     * @return 可直接启动的 java 可执行文件；本机没有落在可用区间里的返回 {@code null}
      */
-    private static Path javaForDownloadFallback(Integer effectiveMajor) {
+    private static Path javaForDownloadFallback(Integer effectiveMajor, boolean modded) {
         if (!downloadFallbackAllowed(effectiveMajor)) {
             // 老版本不兜底：Java 25/27 跑 1.16 会崩在反射 / ASM 上，宁可给明确提示
             return null;
@@ -1781,47 +1811,89 @@ public final class GameLauncher {
         List<Path> candidates = new ArrayList<>(collectSystemCandidates());
         // 便携包自带的完整 JRE（Java 25）也是候选之一：本机既没装别的、下载又失败时它常常
         // 是唯一能给的东西。这里直接用 findBundledJre() 而不是 bundledJavaFor(...)：后者会打印
-        // 「系统 Java 没匹配到」这种此刻未必成立的话，且它内部还带着 +1 上限的旧口径，
-        // 本兜底恰恰要放开那个上限（诊断已证明 Java 27 能跑 1.20.1）。
+        // 「系统 Java 没匹配到」这种此刻未必成立的话，且它内部带的是 +1 上限的旧口径。
         Path bundled = findBundledJre();
         if (bundled != null) {
             candidates.add(bundled);
         }
-        JavaPick pick = selectDownloadFallback(candidates, effectiveMajor, GameLauncher::majorOf);
+        JavaPick pick = selectDownloadFallback(candidates, effectiveMajor, modded,
+                GameLauncher::majorOf);
         if (pick == null) {
-            System.out.println("[launch] 精确版 Java " + effectiveMajor
-                    + " 没装上（自动下载失败），本机也没有 " + effectiveMajor + " 及以上的可用 Java");
+            Integer tooHigh = highestMajorAboveCap(candidates, effectiveMajor, modded);
+            if (tooHigh != null) {
+                System.out.println("[launch] 精确版 Java " + effectiveMajor
+                        + " 没装上（自动下载失败）；本机最高的 Java " + tooHigh
+                        + " 超出兜底上限" + upperBoundLog(effectiveMajor, modded)
+                        + "，不硬选");
+            } else {
+                System.out.println("[launch] 精确版 Java " + effectiveMajor
+                        + " 没装上（自动下载失败），本机也没有 " + effectiveMajor
+                        + " 及以上的可用 Java");
+            }
             return null;
         }
         // 日志写清用的是「本机装的」还是「便携包自带的」，方便看日志定位（诊断包里就靠这几行）
         boolean fromBundled = bundled != null && bundled.equals(pick.exe());
-        if (fromBundled) {
-            System.out.println("[launch] 精确版 Java " + effectiveMajor
-                    + " 下载失败，改用便携包自带 JRE（Java " + pick.major()
-                    + "）启动（该版本已能运行本游戏）: " + pick.exe());
-        } else {
-            System.out.println("[launch] 精确版 Java " + effectiveMajor + " 下载失败，改用本机 Java "
-                    + pick.major() + " 启动（该版本已能运行本游戏）: " + pick.exe());
-        }
+        String where = fromBundled ? "便携包自带 JRE" : "本机 Java";
+        System.out.println("[launch] 精确版 Java " + effectiveMajor + " 下载失败，改用" + where
+                + "（Java " + pick.major() + "）启动"
+                + (pick.major() == effectiveMajor ? "（主版本正好匹配）"
+                        : "（最接近要求的可用版本）")
+                + ": " + pick.exe());
         return pick.exe();
     }
 
-    /** 兜底开关：只有现代版本（{@code effectiveMajor >= 17}）才允许用「更高的 Java」顶上。 */
+    /** 兜底开关：只有现代版本（{@code effectiveMajor >= 17}）才允许用「别的 Java」顶上。 */
     private static boolean downloadFallbackAllowed(Integer effectiveMajor) {
         return effectiveMajor != null && effectiveMajor >= 17;
     }
 
     /**
+     * 兜底允许的主版本上限（含）。
+     *
+     * <p>整合包：上限就是 {@code effectiveMajor} 本身（要 17 就只认 17，要 21 就只认 21）。
+     * 依据是对齐 HMCL 的 {@code JavaVersionConstraint}：{@code MODDED_JAVA_17} 锁
+     * {@code 17~17.999}、{@code MODLAUNCHER_8} 直接拒绝 {@code parsedJavaVersion > 17}。
+     * 现实里就是这样崩的：1.20.1 + Fabric 整合包在 JDK 27 上，fabric-loader 0.15.11 的
+     * ASM 9.6 认不了高版本字节码，Mixin 连 {@code java.lang.Float} 都加载不了。
+     *
+     * <p>纯原版：放宽一个主版本，保住 1.3.3 的老兜底能力（Java 25 跑 1.20.1 原版是通的）。
+     *
+     * <p>{@code effectiveMajor} 未知（{@code null}）时返回 {@code null} 表示"无上限"——
+     * 但那种情况 {@link #downloadFallbackAllowed(Integer)} 已经拦掉了，走不到这里。
+     */
+    private static Integer majorUpperBoundForDownloadFallback(Integer effectiveMajor, boolean modded) {
+        if (effectiveMajor == null) {
+            return null;
+        }
+        return modded ? effectiveMajor : effectiveMajor + 1;
+    }
+
+    /** 日志用的上限文字，如 {@code "（Java 17，整合包只认 17）"}。 */
+    private static String upperBoundLog(Integer effectiveMajor, boolean modded) {
+        Integer upper = majorUpperBoundForDownloadFallback(effectiveMajor, modded);
+        if (upper == null) {
+            return "";
+        }
+        return modded
+                ? "（Java " + upper + "，整合包只认这一代）"
+                : "（Java " + upper + "，纯原版放宽一个大版本）";
+    }
+
+    /**
      * 兜底选择的核心（纯函数，major 探测可注入，QA 直接调）。
      *
-     * <p>规则：跳过不存在的、跳过裁剪 runtime（缺 {@code java.logging}），跳过主版本低于
-     * {@code effectiveMajor} 的；在剩下的里挑主版本最高的那份。
+     * <p>规则：跳过不存在的、跳过裁剪 runtime（缺 {@code java.logging}）、跳过主版本低于
+     * {@code effectiveMajor} 的、跳过高于上限的；在剩下的里挑主版本<b>最小</b>的那份
+     * （= 最接近游戏要求的，与 HMCL 的 {@code chooseJava} 同口径）。
      */
     private static JavaPick selectDownloadFallback(List<Path> candidates, Integer effectiveMajor,
+                                                   boolean modded,
                                                    Function<Path, Integer> majorResolver) {
         if (!downloadFallbackAllowed(effectiveMajor) || candidates == null) {
             return null;
         }
+        Integer upper = majorUpperBoundForDownloadFallback(effectiveMajor, modded);
         JavaPick best = null;
         for (Path candidate : candidates) {
             if (candidate == null) {
@@ -1842,36 +1914,130 @@ public final class GameLauncher {
                 // 低于要求的一律不选：Cobblemon 要 Java 21 而本机只有 17 时，必须仍然拦
                 continue;
             }
-            if (best == null || major > best.major()) {
-                best = new JavaPick(candidate, major);   // 高版本向下兼容更稳，取最高的
+            if (upper != null && major > upper) {
+                // 1.3.8：高得太多也不选。整合包里这不是"向下兼容更稳"，而是 Mixin / ASM 崩。
+                continue;
+            }
+            if (best == null || major < best.major()) {
+                best = new JavaPick(candidate, major);   // 取最接近要求的（主版本最小）
             }
         }
         return best;
     }
 
     /**
-     * QA 钩子：候选可注入，按真实机器上的 {@code release} / {@code -version} 探主版本。
+     * 候选里"高过上限"的最大主版本；没有这种候选返回 {@code null}。
+     *
+     * <p>只用于失败文案：本机明明装着 Java 27 却说"没有可用 Java"会让人一头雾水，
+     * 得说清"有，但是太高了，与整合包 Mixin 不兼容"。
+     */
+    private static Integer highestMajorAboveCap(List<Path> candidates, Integer effectiveMajor,
+                                                boolean modded) {
+        Integer upper = majorUpperBoundForDownloadFallback(effectiveMajor, modded);
+        if (upper == null || candidates == null) {
+            return null;
+        }
+        Integer highest = null;
+        for (Path candidate : candidates) {
+            if (candidate == null) {
+                continue;
+            }
+            Integer major;
+            try {
+                if (!Files.isRegularFile(candidate)) {
+                    continue;
+                }
+                major = majorOf(candidate);
+            } catch (RuntimeException ex) {
+                continue;
+            }
+            if (major != null && major > upper && (highest == null || major > highest)) {
+                highest = major;
+            }
+        }
+        return highest;
+    }
+
+    /** 失败文案用：直接扫一遍本机能看到的候选 + 便携包，找"高过上限"的最大主版本。 */
+    private static Integer highestMajorAboveCap(Integer effectiveMajor, boolean modded) {
+        List<Path> candidates = new ArrayList<>(collectSystemCandidates());
+        Path bundled = findBundledJre();
+        if (bundled != null) {
+            candidates.add(bundled);
+        }
+        return highestMajorAboveCap(candidates, effectiveMajor, modded);
+    }
+
+    /**
+     * 这个实例算不算"整合包"：有 mod 声明了 Java 要求，或者 mods 目录里真有启用的 jar。
+     *
+     * <p>口径与 {@code ModStore.scan} 一致（mods 根 + 一级子目录，跳过 {@code .disabled}），
+     * 只读文件名、不解压，失败一律当"不是整合包"——绝不因为探测失败阻断启动。
+     * loader 已装的情况必然伴随 mods 目录里有东西（fabric-api 之类），所以不单独探 libraries。
+     */
+    private static boolean isModdedPack(Path modsDir, Integer modMajor) {
+        if (modMajor != null) {
+            return true;   // 有 mod 明确声明了 Java 要求，必然是整合包
+        }
+        if (modsDir == null) {
+            return false;
+        }
+        try {
+            Path dir = modsDir.toAbsolutePath().normalize();
+            if (!Files.isDirectory(dir)) {
+                return false;
+            }
+            List<Path> jars = new ArrayList<>();
+            collectModJars(dir, jars);
+            return !jars.isEmpty();
+        } catch (IOException | RuntimeException ex) {
+            return false;
+        }
+    }
+
+    /**
+     * QA 钩子（造真实候选目录版）：候选可注入，按真实机器上的 {@code release} / {@code -version}
+     * 探主版本。
      *
      * <p>用法：造几个假候选（目录里放一个空的 {@code bin/java}，同目录 {@code release} 写
-     * {@code JAVA_VERSION="27"}），断言返回的是主版本够高的那一份。传入
-     * {@code effectiveMajor = 8}（老 MC）应恒为 {@code null}。
+     * {@code JAVA_VERSION="27"}），断言返回的是<b>最接近</b> {@code effectiveMajor} 的那一份。
+     * 传入 {@code effectiveMajor = 8}（老 MC）应恒为 {@code null}。
+     *
+     * @param modded 是否按整合包口径加上限（true = 只认 {@code effectiveMajor} 这一代）
      */
     public static Path javaForDownloadFallbackForTests(List<Path> candidates,
-                                                       Integer effectiveMajor) {
-        JavaPick pick = selectDownloadFallback(candidates, effectiveMajor, GameLauncher::majorOf);
+                                                       Integer effectiveMajor, boolean modded) {
+        JavaPick pick = selectDownloadFallback(candidates, effectiveMajor, modded,
+                GameLauncher::majorOf);
         return pick == null ? null : pick.exe();
     }
 
     /**
-     * QA 钩子：连主版本探测也能注入（不想造 {@code release} 文件、也不想真跑 {@code -version}
-     * 拖慢测试时用）。{@code majorResolver} 返回 {@code null} 表示「这份探不出主版本」，
-     * 按不可用处理。
+     * QA 钩子（免造文件版）：连主版本探测也能注入（不想造 {@code release} 文件、也不想真跑
+     * {@code -version} 拖慢测试时用）。{@code majorResolver} 返回 {@code null} 表示
+     * 「这份探不出主版本」，按不可用处理。
      */
     public static Path javaForDownloadFallbackForTests(List<Path> candidates,
-                                                       Integer effectiveMajor,
+                                                       Integer effectiveMajor, boolean modded,
                                                        Function<Path, Integer> majorResolver) {
-        JavaPick pick = selectDownloadFallback(candidates, effectiveMajor, majorResolver);
+        JavaPick pick = selectDownloadFallback(candidates, effectiveMajor, modded, majorResolver);
         return pick == null ? null : pick.exe();
+    }
+
+    /** QA 钩子：兜底允许的主版本上限（整合包 = effectiveMajor，原版 = +1）。 */
+    public static Integer majorUpperBoundForTests(Integer effectiveMajor, boolean modded) {
+        return majorUpperBoundForDownloadFallback(effectiveMajor, modded);
+    }
+
+    /**
+     * QA 钩子：失败文案。断言点（1.3.8）——整合包 + 本机只有过高的 Java 时，文案必须同时出现
+     * 「需要 Java 17」「版本过高」「Mixin 不兼容」「下一步：装一份 Java 17」四层信息，
+     * 不能只说一句"找不到可用 Java"。
+     */
+    public static String javaMissingReasonForTests(Integer requiredMajor, Integer mcMajor,
+                                                   boolean autoFailed, boolean fallbackTried,
+                                                   Integer tooHighMajor) {
+        return javaMissingReason(requiredMajor, mcMajor, autoFailed, fallbackTried, tooHighMajor);
     }
 
     /** 系统 Java 候选：手动 javaPath → 真 PATH → JAVA_HOME → 常见安装目录 → 系统目录。 */
@@ -2229,6 +2395,33 @@ public final class GameLauncher {
      */
     private static String javaMissingReason(Integer requiredMajor, Integer mcMajor,
                                             boolean autoFailed, boolean fallbackTried) {
+        return javaMissingReason(requiredMajor, mcMajor, autoFailed, fallbackTried, null);
+    }
+
+    /**
+     * 1.3.8：「本机明明装着 Java，启动器却说没有可用 Java」这种情况要单独说清。
+     *
+     * <p>{@code tooHighMajor} 是本机装着、但主版本高过兜底上限的那个 Java（整理包场景下
+     * 常见：要求 17，本机只有 25 / 27）。此时文案必须回答三件事：要哪个版本、为什么你现在
+     * 这个不行、下一步做什么（装 17，装好之后 GBL 会自动精确匹配，不用手改配置）。
+     *
+     * <p>{@code tooHighMajor == null} 时逐字沿用 1.3.3 的原文案，不动老口径。
+     */
+    private static String javaMissingReason(Integer requiredMajor, Integer mcMajor,
+                                            boolean autoFailed, boolean fallbackTried,
+                                            Integer tooHighMajor) {
+        if (tooHighMajor != null && requiredMajor != null) {
+            return "这个整合包需要 Java " + requiredMajor + "，本机的 Java " + tooHighMajor
+                    + " 版本过高，与整合包里的 Mixin 不兼容"
+                    + "（fabric-loader 自带的 ASM 认不了新版本字节码，会在 preLaunch 阶段崩在 "
+                    + "ClassNotFoundException: java.lang.Float）。"
+                    + "下一步：装一份 Java " + requiredMajor
+                    + "（Adoptium Temurin " + requiredMajor + " 或 Microsoft OpenJDK " + requiredMajor
+                    + " 都行），装好之后回到这里再点一次启动——GBL 会自动精确匹配，"
+                    + "不需要手动改配置。"
+                    + (autoFailed ? "刚才自动下载 Java " + requiredMajor
+                            + " 也没成功，可以换个网络再试一次。" : "");
+        }
         String need = requiredMajor == null ? "更高版本的 Java" : ("Java " + requiredMajor);
         String why = (mcMajor != null && requiredMajor != null && requiredMajor > mcMajor)
                 ? "这个整合包的模组需要 " + need + "（Minecraft 本身只要 Java " + mcMajor + "）"
