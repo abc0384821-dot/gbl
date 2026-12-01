@@ -3892,6 +3892,11 @@
 .gbl-wallpaper-layer {
     -fx-background-color: transparent;
 }
+/* 1.3.8：这一层已经没有对应的 CSS 规则了。
+   1.3.8 早期的「毛玻璃」是在壁纸之上插一层 .gbl-glass-layer、里面垫壁纸的模糊副本 ——
+   用户最终口径是「效果是只带液态玻璃」，所以模糊副本 / clip 切片 / 额外 ImageView 全部撤掉，
+   液态玻璃完全由下面四块面板自己的多层渐变 + 高光边 + 发丝边 + 外阴影画出来。
+   ★ 别再往壁纸和面板之间插任何带模糊的图层：那既不是用户要的，也会把壁纸改成"糊图"。 */
 .gbl-wallpaper-scrim {
     -fx-background-color: transparent;
 }
@@ -3899,69 +3904,120 @@
     -fx-background-color: transparent;
 }
 
-/* 壁纸模式：整窗底色让给壁纸，顶栏 / 侧栏 / 状态栏改成液态玻璃。
-   1.3.7（用户原话「这些朦胧的布可不可以改成稍微有些液态玻璃，深浅模式都要改」）：
-   1.3.6 是单层平涂 rgba 白（0.60~0.62），看着像糊了一层白雾。现在改成多层叠加：
-     ① 一层自上而下的高光渐变（顶部亮、中部回落到半透明、底部略回升）做玻璃厚度感；
-     ② 一层主体半透明底（alpha 仍然够，文字压上去必须清楚）；
-     ③ 1px 发丝描边（浅色＝白色亮边 + 暗色收边，深色＝更淡的白边），把玻璃边缘勾出来；
-     ④ 一层柔和 dropshadow（浅色偏灰蓝、深色偏黑），让面板浮在壁纸之上而不是贴在图上。
+/* ------------------------------------------------- 1.3.8 根因修复：壁纸得真的看得见
+   1.3.3 起壁纸层一直插在 shell 的第 0 层，而它上面那层 .frame（root 的 BorderPane）
+   带着实色底 #f5f7fa / #10151c —— 整块把壁纸盖死了。于是 1.3.7 之前的实测现象是：
+   ThemeStore 状态全对、.gbl-wallpaper 类挂上、图解码成功、fit 尺寸也算出来了，
+   但屏幕上一片 #f5f7fa 纯色（用户报的「自定义壁纸开启了没用」「液态玻璃效果没有」都是它）。
+   壁纸模式下把 .frame 的实色底让给壁纸，圆角描边（-fx-border-*）保留，窗口轮廓不变。
+   ★ 这一条不许删：删了壁纸就又被盖住。
+   ★ 也别顺手把 .card 一起透明：卡片是内容，要实底才看得清字。 */
+.gbl-wallpaper .frame {
+    -fx-background-color: transparent;
+}
+.dark.gbl-wallpaper .frame {
+    -fx-background-color: transparent;
+}
+
+/* ------------------------------------------------- 1.3.8 液态玻璃：四块面板（浅色一套）
+   用户口径（逐字）：「效果是只带液态玻璃」「液态玻璃可以再清晰一点点，可以参考 iOS，
+   但不要太有苹果味，再液态玻璃一点」。
+   落点只有两件事，都只改 CSS 参数，不动 Java 结构、不加新控件：
+     ① 更清晰：主体半透明底的不透明度往 0x6B~0x75（0.42~0.46）收（1.3.7 是 0.50~0.58 的单层），
+        壁纸纹理透出来更明显。面板本身的文字**不靠这句注释担保**：正文主文字由
+        tools/QaAppearance138 的 18/18b 两条闸真机实测（四块面板主文字在壁纸最坏底色上 >= 3.0），
+        面板里的次要文字（chip / 导航字 / 分组小标 / 状态绿）另有 21/22 两条闸，见文件后半段
+        「液态玻璃上的文字：壁纸模式加深两档」那一段，那里写了两种口径的实测值与取舍理由；
+        「文字极淡外描边」只做观感补强，不作为对比度依据（描边不改 WCAG 计算的字形色）；
+     ② 更"液态玻璃"：一块面板叠四层做厚度 ——
+        顶部 1px 纯白高光边 → 一段 0.86 起、中段衰减到 0.10、末端回抬到 0.30 的四色标高光渐变
+        （不是平涂一层白）→ 主体淡底 → 底部 1px 深色收边，
+        再配一圈更大的柔和外阴影（radius 22 / offset 7）让它"浮"在壁纸上。
+   边界（「参考 iOS 但不要太有苹果味」）：只借「通透 + 边缘高光 + 有厚度」这套质感逻辑；
+   不做折射扭曲、不做药丸、圆角仍是 GBL 的方形圆角、颜色仍是现有绿白 token。
    ★ 浅色默认 + .dark 覆盖紧挨着成对写，禁止只写深色。
-   ★ 不要动下面 .gbl-wallpaper .hero.card 的整块透明（1.3.6 去盖布的成果），
-     也不要往 .gbl-wallpaper-scrim 加调色 / 模糊（用户要求壁纸原图）。 */
+   ★ 这一整段只负责"面板长什么样"，一个像素都不改壁纸本体（1.3.5 铁律）。
+   ★ 别往 .gbl-wallpaper-scrim 加调色 / 变暗 / 模糊：那等于替用户改图。 */
 .gbl-wallpaper .app-bar {
     -fx-background-color:
-        linear-gradient(to bottom, rgba(255, 255, 255, 0.80) 0%, rgba(255, 255, 255, 0.43) 55%, rgba(255, 255, 255, 0.58) 100%),
-        rgba(255, 255, 255, 0.50);
+        linear-gradient(to bottom,
+            rgba(255, 255, 255, 0.86) 0%,
+            rgba(255, 255, 255, 0.34) 14%,
+            rgba(255, 255, 255, 0.10) 62%,
+            rgba(255, 255, 255, 0.30) 100%),
+        rgba(255, 255, 255, 0.42);
     -fx-background-insets: 0, 0;
-    -fx-border-color: transparent transparent rgba(15, 23, 42, 0.12) transparent;
-    -fx-border-width: 0 0 1 0;
-    -fx-effect: dropshadow(gaussian, rgba(15, 23, 42, 0.16), 16, 0.10, 0, 4);
+    /* 顶部 1px 纯白 = 玻璃上沿的高光边；底部 1px 深色发丝 = 玻璃下沿的收边，两者一起才有"厚度" */
+    -fx-border-color: rgba(255, 255, 255, 1) transparent rgba(15, 23, 42, 0.20) transparent;
+    -fx-border-width: 1 0 1 0;
+    -fx-effect: dropshadow(gaussian, rgba(15, 23, 42, 0.22), 22, 0.16, 0, 7);
 }
 .dark.gbl-wallpaper .app-bar {
     -fx-background-color:
-        linear-gradient(to bottom, rgba(255, 255, 255, 0.18) 0%, rgba(255, 255, 255, 0.04) 55%, rgba(255, 255, 255, 0.09) 100%),
-        rgba(16, 21, 28, 0.58);
+        linear-gradient(to bottom,
+            rgba(255, 255, 255, 0.34) 0%,
+            rgba(255, 255, 255, 0.07) 14%,
+            rgba(255, 255, 255, 0.02) 62%,
+            rgba(255, 255, 255, 0.14) 100%),
+        rgba(16, 21, 28, 0.56);
     -fx-background-insets: 0, 0;
-    -fx-border-color: transparent transparent rgba(255, 255, 255, 0.14) transparent;
-    -fx-border-width: 0 0 1 0;
-    -fx-effect: dropshadow(gaussian, rgba(0, 0, 0, 0.46), 16, 0.10, 0, 4);
+    -fx-border-color: rgba(255, 255, 255, 0.30) transparent rgba(255, 255, 255, 0.10) transparent;
+    -fx-border-width: 1 0 1 0;
+    -fx-effect: dropshadow(gaussian, rgba(0, 0, 0, 0.52), 22, 0.16, 0, 7);
 }
 .gbl-wallpaper .status-bar {
     -fx-background-color:
-        linear-gradient(to bottom, rgba(255, 255, 255, 0.72) 0%, rgba(255, 255, 255, 0.40) 60%, rgba(255, 255, 255, 0.54) 100%),
-        rgba(255, 255, 255, 0.50);
+        linear-gradient(to bottom,
+            rgba(255, 255, 255, 0.10) 0%,
+            rgba(255, 255, 255, 0.16) 38%,
+            rgba(255, 255, 255, 0.54) 88%,
+            rgba(255, 255, 255, 0.30) 100%),
+        rgba(255, 255, 255, 0.42);
     -fx-background-insets: 0, 0;
-    -fx-border-color: rgba(15, 23, 42, 0.10) transparent transparent transparent;
-    -fx-border-width: 1 0 0 0;
-    -fx-effect: dropshadow(gaussian, rgba(15, 23, 42, 0.14), 14, 0.08, 0, -3);
+    /* 状态栏贴窗口下沿：高光边在下方，上方留深色发丝与内容区分开 */
+    -fx-border-color: rgba(15, 23, 42, 0.16) transparent rgba(255, 255, 255, 1) transparent;
+    -fx-border-width: 1 0 1 0;
+    -fx-effect: dropshadow(gaussian, rgba(15, 23, 42, 0.20), 20, 0.14, 0, -5);
 }
 .dark.gbl-wallpaper .status-bar {
     -fx-background-color:
-        linear-gradient(to bottom, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0.04) 60%, rgba(255, 255, 255, 0.08) 100%),
-        rgba(16, 21, 28, 0.58);
+        linear-gradient(to bottom,
+            rgba(255, 255, 255, 0.04) 0%,
+            rgba(255, 255, 255, 0.08) 38%,
+            rgba(255, 255, 255, 0.32) 88%,
+            rgba(255, 255, 255, 0.14) 100%),
+        rgba(16, 21, 28, 0.56);
     -fx-background-insets: 0, 0;
-    -fx-border-color: rgba(255, 255, 255, 0.12) transparent transparent transparent;
-    -fx-border-width: 1 0 0 0;
-    -fx-effect: dropshadow(gaussian, rgba(0, 0, 0, 0.44), 14, 0.08, 0, -3);
+    -fx-border-color: rgba(255, 255, 255, 0.10) transparent rgba(255, 255, 255, 0.28) transparent;
+    -fx-border-width: 1 0 1 0;
+    -fx-effect: dropshadow(gaussian, rgba(0, 0, 0, 0.50), 20, 0.14, 0, -5);
 }
 .gbl-wallpaper .side-bar {
     -fx-background-color:
-        linear-gradient(to right, rgba(255, 255, 255, 0.82) 0%, rgba(255, 255, 255, 0.44) 45%, rgba(255, 255, 255, 0.56) 100%),
-        rgba(255, 255, 255, 0.46);
+        linear-gradient(to right,
+            rgba(255, 255, 255, 0.88) 0%,
+            rgba(255, 255, 255, 0.32) 11%,
+            rgba(255, 255, 255, 0.10) 70%,
+            rgba(255, 255, 255, 0.28) 100%),
+        rgba(255, 255, 255, 0.42);
     -fx-background-insets: 0, 0;
-    -fx-border-color: transparent rgba(15, 23, 42, 0.12) transparent transparent;
-    -fx-border-width: 0 1 0 0;
-    -fx-effect: dropshadow(gaussian, rgba(15, 23, 42, 0.16), 18, 0.10, 4, 0);
+    /* 左侧 1px 白边 = 玻璃边缘高光；右侧 1px 深色发丝 = 与内容区的分界 */
+    -fx-border-color: transparent rgba(15, 23, 42, 0.16) transparent rgba(255, 255, 255, 1);
+    -fx-border-width: 0 1 0 1;
+    -fx-effect: dropshadow(gaussian, rgba(15, 23, 42, 0.22), 24, 0.16, 6, 0);
 }
 .dark.gbl-wallpaper .side-bar {
     -fx-background-color:
-        linear-gradient(to right, rgba(255, 255, 255, 0.18) 0%, rgba(255, 255, 255, 0.04) 45%, rgba(255, 255, 255, 0.08) 100%),
-        rgba(16, 21, 28, 0.56);
+        linear-gradient(to right,
+            rgba(255, 255, 255, 0.34) 0%,
+            rgba(255, 255, 255, 0.07) 11%,
+            rgba(255, 255, 255, 0.02) 70%,
+            rgba(255, 255, 255, 0.14) 100%),
+        rgba(16, 21, 28, 0.54);
     -fx-background-insets: 0, 0;
-    -fx-border-color: transparent rgba(255, 255, 255, 0.14) transparent transparent;
-    -fx-border-width: 0 1 0 0;
-    -fx-effect: dropshadow(gaussian, rgba(0, 0, 0, 0.46), 18, 0.10, 4, 0);
+    -fx-border-color: transparent rgba(255, 255, 255, 0.10) transparent rgba(255, 255, 255, 0.30);
+    -fx-border-width: 0 1 0 1;
+    -fx-effect: dropshadow(gaussian, rgba(0, 0, 0, 0.52), 24, 0.16, 6, 0);
 }
 /* 壁纸模式下卡片也跟着透一点（HMCL 的 .card 是 80% 底）：图从面板背后透出来，
    字仍有底可依，壁纸像素本身没被改。出厂（没有 theme.json）不会命中 .gbl-wallpaper，
@@ -3993,32 +4049,43 @@
     -fx-effect: null;
 }
 
-/* 底部操作条自己成为一条液态玻璃条：只有「标题 + 说明 + 两颗按钮」这一条有底，
-   面积不到整窗的 1/5，看着是刻意的操作条，不是盖布。1.3.7 与顶栏/侧栏同一套玻璃口径：
-   高光渐变 + 半透明主体 + 1px 发丝边 + 柔和外阴影，圆角 16 保持 GBL 方形圆角风格。浅/深成对写。 */
+/* 底部操作条自己成为一块液态玻璃：只有「标题 + 说明 + 两颗按钮」这一条有底，
+   面积不到整窗的 1/5，看着是刻意的操作条，不是盖布。与顶栏/侧栏/状态栏同一套口径：
+   四色标高光渐变 + 更透的主体 + 1px 四边非对称发丝边 + 更明显的柔和外阴影，
+   圆角 16 保持 GBL 方形圆角风格。
+   ★ 它是一块"浮起来的玻璃"，所以外阴影比另外三块更重（radius 28 / offset 12）。 */
 .gbl-wallpaper .hero-actionbar {
     -fx-background-color:
-        linear-gradient(to bottom, rgba(255, 255, 255, 0.86) 0%, rgba(255, 255, 255, 0.52) 52%, rgba(255, 255, 255, 0.66) 100%),
-        rgba(255, 255, 255, 0.58);
+        linear-gradient(to bottom,
+            rgba(255, 255, 255, 0.92) 0%,
+            rgba(255, 255, 255, 0.34) 16%,
+            rgba(255, 255, 255, 0.12) 58%,
+            rgba(255, 255, 255, 0.34) 100%),
+        rgba(255, 255, 255, 0.46);
     -fx-background-insets: 0, 0;
     -fx-background-radius: 16, 16;
-    -fx-border-color: rgba(255, 255, 255, 0.80) rgba(15, 23, 42, 0.12) rgba(15, 23, 42, 0.12) rgba(255, 255, 255, 0.34);
+    /* 上/左纯白 = 高光边，下/右深色 = 收边：圆角玻璃块靠这圈不对称描边立起来 */
+    -fx-border-color: rgba(255, 255, 255, 0.98) rgba(15, 23, 42, 0.16) rgba(15, 23, 42, 0.20) rgba(255, 255, 255, 0.90);
     -fx-border-radius: 16;
     -fx-border-width: 1;
     -fx-padding: 16 18 16 18;
-    -fx-effect: dropshadow(gaussian, rgba(15, 23, 42, 0.20), 20, 0.12, 0, 8);
+    -fx-effect: dropshadow(gaussian, rgba(15, 23, 42, 0.28), 28, 0.18, 0, 12);
 }
 .dark.gbl-wallpaper .hero-actionbar {
     -fx-background-color:
-        linear-gradient(to bottom, rgba(255, 255, 255, 0.20) 0%, rgba(255, 255, 255, 0.05) 52%, rgba(255, 255, 255, 0.10) 100%),
-        rgba(16, 21, 28, 0.62);
+        linear-gradient(to bottom,
+            rgba(255, 255, 255, 0.38) 0%,
+            rgba(255, 255, 255, 0.08) 16%,
+            rgba(255, 255, 255, 0.03) 58%,
+            rgba(255, 255, 255, 0.16) 100%),
+        rgba(16, 21, 28, 0.58);
     -fx-background-insets: 0, 0;
     -fx-background-radius: 16, 16;
-    -fx-border-color: rgba(255, 255, 255, 0.18) rgba(0, 0, 0, 0.30) rgba(0, 0, 0, 0.30) rgba(255, 255, 255, 0.10);
+    -fx-border-color: rgba(255, 255, 255, 0.34) rgba(0, 0, 0, 0.36) rgba(0, 0, 0, 0.36) rgba(255, 255, 255, 0.22);
     -fx-border-radius: 16;
     -fx-border-width: 1;
     -fx-padding: 16 18 16 18;
-    -fx-effect: dropshadow(gaussian, rgba(0, 0, 0, 0.52), 20, 0.12, 0, 8);
+    -fx-effect: dropshadow(gaussian, rgba(0, 0, 0, 0.58), 28, 0.18, 0, 12);
 }
 /* ------------------------------------------------- 1.3.6：下载页版本行实底
    用户原话：「为什么游戏的这些项是透明的」——版本行底色是 transparent，
@@ -4084,6 +4151,63 @@
 .dark.gbl-wallpaper .hero-title,
 .dark.gbl-wallpaper .status-text {
     -fx-effect: dropshadow(gaussian, rgba(0, 0, 0, 0.55), 2.5, 0.15, 0, 0);
+}
+
+/* ------------------------------------------------- 1.3.8 液态玻璃上的文字：壁纸模式加深两档
+   1.3.8 把四块面板的主体底从 0.46~0.58 收到 0.42~0.46（用户要「再清晰一点点」），代价是
+   玻璃后面透上来的壁纸更"抢眼"，面板里那批本来就偏浅的次要文字（版本号 chip #667085、
+   导航字 #667085、状态绿 #237a44、分组小标 #98a2b3）在深色壁纸上会掉到 1.4:1 上下。
+   所以这批字必须跟着加深，让「通透」和「看得清」同时成立。第一轮只加深一档（#344054 等），
+   真机探针在 40px 高对比条纹的最坏底色上实测仍有 6 个值 < 3.0（最低 #56637a = 1.63），
+   于是 1.3.8 定稿再深一档，把最坏底拉到 WCAG 3:1 以上：
+     浅色：#667085 → #2a3340（chip / 导航字）
+           #237a44 → #0a3d1e（强调 chip）/ #0d3a1f（状态绿、选中导航字）
+           #98a2b3 → #2f3845（分组小标，仍比导航字浅一档，层次不塌）
+     深色：整体提亮一档（#a7b2c0 → #c3cdd9，#7ee2a0 → #9fe8bb），深色本来就有 11.5~14.2，不动。
+   实测口径（tools/QaAppearance138 的 21/22 两条闸）：
+     · 21) 深色条纹（#222c40）最坏底、不算面板高光层的保守口径 >= 3.0；
+     · 22) 纯黑（#000000）最坏底、含面板自带高光层的实际渲染口径 >= 3.0。
+   为什么不把「纯黑 + 不算高光」也压到 3.0：0.42 白玻璃压在纯黑上合成亮度只有 0.147，
+   3:1 要求文字亮度 <= 0.0157（约 #161d28），那就等于把次要字做成主文字色，层次全塌。
+   面板高光层是玻璃本体的一部分、永远存在，所以纯黑这一档按实际渲染口径守 3.0。
+   ★ 只在 .gbl-wallpaper 下生效：纯色模式（出厂状态）一个像素都不动。
+   ★ 浅色 + .dark 紧挨着成对写，禁止只写深色。
+   ★ .nav-item.selected 那条必须比 .nav-item 那条多一级选择器，否则会被后写的通用规则吃掉。 */
+.gbl-wallpaper .chip {
+    -fx-text-fill: #2a3340;
+}
+.gbl-wallpaper .chip-accent {
+    -fx-text-fill: #0a3d1e;
+}
+.gbl-wallpaper .nav-item .nav-label {
+    -fx-text-fill: #2a3340;
+}
+.gbl-wallpaper .nav-item.selected .nav-label {
+    -fx-text-fill: #0d3a1f;
+}
+.gbl-wallpaper .nav-section {
+    -fx-text-fill: #2f3845;
+}
+.gbl-wallpaper .status-text {
+    -fx-text-fill: #0d3a1f;
+}
+.dark.gbl-wallpaper .chip {
+    -fx-text-fill: #d3dae3;
+}
+.dark.gbl-wallpaper .chip-accent {
+    -fx-text-fill: #9fe8bb;
+}
+.dark.gbl-wallpaper .nav-item .nav-label {
+    -fx-text-fill: #c3cdd9;
+}
+.dark.gbl-wallpaper .nav-item.selected .nav-label {
+    -fx-text-fill: #9fe8bb;
+}
+.dark.gbl-wallpaper .nav-section {
+    -fx-text-fill: #a3aec0;
+}
+.dark.gbl-wallpaper .status-text {
+    -fx-text-fill: #9fe8bb;
 }
 
 /* ------------------------------------------------- 设置页·外观：壁纸行控件
