@@ -75,14 +75,31 @@ public final class JavaInstaller {
     private static final String USER_AGENT = "GBL-Launcher/1.1.3";
 
     /**
+     * 1.3.9：启动过程补 Java 最多重试几轮。一轮 = 重新解析文件名 + 重新竞速选源 + 逐个源下载。
+     * 镜像/网络抖动导致某一轮全失败时，退避后再来一轮，尽量在"启动过程"里闭环补上；
+     * 每轮每次尝试都用唯一时间戳命名临时文件/中转目录，失败原样留档，绝不删除。
+     */
+    private static final int MAX_ROUNDS = 3;
+
+    /** 最近一次 ensureJava 实际跑了几轮（QA 钩子：验证"失败也重试"确实发生）。 */
+    private static volatile int lastAttemptRounds = 0;
+
+    /** 同一 major 正在补的记录：启动补 与 空闲预补 并发时串行化，避免重复下载。 */
+    private static final Set<Integer> IN_FLIGHT =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /**
      * 源模板：国内镜像在前、官方 API 兜底；|major| / |arch| / |os| 运行时替换。
      * 名字与 URL 用 '|' 分隔，纯字符串、不发网络请求，便于 QA 直接断言首个源不是官方接口。
      */
     private static final String[] SOURCE_TEMPLATES = {
-            "华为云|https://mirrors.huaweicloud.com/adoptium/|major|/jre/|arch|/|os|/latest/",
-            "阿里云|https://mirrors.aliyun.com/adoptium/|major|/jre/|arch|/|os|/latest/",
-            "清华镜像|https://mirrors.tuna.tsinghua.edu.cn/Adoptium/|major|/jre/|arch|/|os|/latest/",
-            "中科大镜像|https://mirrors.ustc.edu.cn/adoptium/|major|/jre/|arch|/|os|/latest/",
+            // 1.3.9 实测修正：Adoptium 国内镜像的 zip 就放在 |os|/ 目录里，没有 latest/ 这一层。
+            // 旧模板拼 latest/<文件名> 会 404（清华/阿里/中科大）或返回华为云 SPA 的 HTML 页面，
+            // 结果三轮全失败——正是朋友机器只有 JDK27 时补不到 Java17 的根因。
+            "华为云|https://mirrors.huaweicloud.com/adoptium/|major|/jre/|arch|/|os|/",
+            "阿里云|https://mirrors.aliyun.com/adoptium/|major|/jre/|arch|/|os|/",
+            "清华镜像|https://mirrors.tuna.tsinghua.edu.cn/Adoptium/|major|/jre/|arch|/|os|/",
+            "中科大镜像|https://mirrors.ustc.edu.cn/adoptium/|major|/jre/|arch|/|os|/",
             "官方接口(兜底)|https://api.adoptium.net/v3/binary/latest/|major|/ga/|os|/|arch|/jre/hotspot/normal/eclipse",
     };
 
@@ -110,30 +127,94 @@ public final class JavaInstaller {
             report(progress, "已装好 Java " + major, 100);
             return expected;
         }
+        // 1.3.9 并发去重：空闲预补和启动过程补可能撞上同一个 major。同一时刻只让一个线程
+        // 真去下载，另一个等它完成后直接复用已装好的那份，绝不重复耗流量。
+        if (!IN_FLIGHT.add(major)) {
+            long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(12);
+            while (IN_FLIGHT.contains(major) && System.nanoTime() < deadline) {
+                if (isValid(expected, major)) {
+                    report(progress, "已装好 Java " + major, 100);
+                    return expected;
+                }
+                try {
+                    Thread.sleep(200L);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    return null;
+                }
+            }
+        }
+        try {
+            return ensureJavaLocked(major, progress, dir, expected);
+        } finally {
+            IN_FLIGHT.remove(major);
+        }
+    }
+
+    /** 真正干活：调用前已确认没装好、已拿到 IN_FLIGHT 锁。 */
+    private static Path ensureJavaLocked(int major, Progress progress, Path dir, Path expected) {
         // 1.1.3：日志里明写源顺序，QA 可据此反向鉴别「首个源已不是官方 API」
         System.out.println("[java-install] 1.1.3 数据源顺序（国内优先）: "
                 + String.join(" -> ", sourceNames()));
-        List<Ranked> ranked = rankSources(major);
-        for (Ranked candidate : ranked) {
-            String url = candidate.url();
-            long stamp = System.nanoTime();
-            try {
-                report(progress, "正在下载 Java " + major + "…", -1);
-                Path zip = download(url, major, stamp, progress);
-                report(progress, "正在解压 Java " + major + "…", 100);
-                Path staged = extract(zip, major, stamp);
-                Path installed = install(staged, dir, major);
-                if (installed != null) {
-                    report(progress, "Java " + major + " 下载完成", 100);
-                    return installed;
+        // 1.3.9：多轮换源重试。一轮里所有镜像都失败（网络抖动 / 某个 CDN 暂时抽风）时，
+        // 退避一下重新解析文件名 + 重新竞速选源，再逐个尝试；尽力在"启动过程"里闭环补上，
+        // 不把"装 Java"丢回用户。零删除铁律不变：每次尝试 stamp 唯一，失败产物原样留档。
+        lastAttemptRounds = 0;
+        for (int round = 1; round <= MAX_ROUNDS; round++) {
+            lastAttemptRounds = round;
+            if (round > 1) {
+                report(progress, "Java " + major + " 这次没下成，正在换源重试（第 "
+                        + round + "/" + MAX_ROUNDS + " 次）…", -1);
+                System.out.println("[java-install] 1.3.9 补 Java " + major + " 第 "
+                        + round + "/" + MAX_ROUNDS + " 轮（重新选源）");
+                try {
+                    Thread.sleep(400L * (round - 1));
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    break;
                 }
-                System.err.println("[java-install] 解压产物校验不过（要求 Java " + major + "）: " + url);
-            } catch (Exception ex) {
-                // 一个源失败就试下一个；临时文件按铁律留着，方便事后排查
-                System.err.println("[java-install] 这个下载源没成功（" + candidate.name() + " " + url + "）: " + ex);
+            }
+            List<Ranked> ranked = rankSources(major);
+            for (Ranked candidate : ranked) {
+                // 每轮 + 每源都用全新时间戳，撞名也绝不覆盖已有留档
+                long stamp = System.nanoTime() + round;
+                String url = candidate.url();
+                try {
+                    report(progress, "正在下载 Java " + major + "…", -1);
+                    Path zip = download(url, major, stamp, progress);
+                    report(progress, "正在解压 Java " + major + "…", 100);
+                    Path staged = extract(zip, major, stamp);
+                    Path installed = install(staged, dir, major);
+                    if (installed != null) {
+                        report(progress, "Java " + major + " 下载完成", 100);
+                        return installed;
+                    }
+                    System.err.println("[java-install] 解压产物校验不过（要求 Java "
+                            + major + "）: " + url);
+                } catch (Exception ex) {
+                    // 一个源失败就试下一个；临时文件按铁律留着，方便事后排查
+                    System.err.println("[java-install] 这个下载源没成功（"
+                            + candidate.name() + " " + url + "）: " + ex);
+                }
             }
         }
         return null;
+    }
+
+    /** 本机（GBL 私有运行时目录）是否已装好并校验通过某个主版本的 Java。 */
+    public static boolean hasJava(int major) {
+        Path expected = RUNTIME_ROOT.resolve("jre-" + major).resolve("bin").resolve(exe("java"));
+        return isValid(expected, major);
+    }
+
+    /** QA 钩子：最近一次 ensureJava 实际跑了几轮（已装好直接复用时为 0）。 */
+    public static int lastAttemptRoundsForTests() {
+        return lastAttemptRounds;
+    }
+
+    /** QA 钩子：补 Java 的最大重试轮数（1.3.9 = 3）。 */
+    public static int maxRoundsForTests() {
+        return MAX_ROUNDS;
     }
 
     // ---------------------------------------------------------------- 下载
