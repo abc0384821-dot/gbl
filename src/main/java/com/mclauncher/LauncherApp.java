@@ -13,10 +13,10 @@ import java.nio.file.Path;
 public class LauncherApp extends Application {
 
     /** 版本号。界面状态栏与打包脚本的 APP_VERSION 都以此为准，改版本只改这一处。 */
-    public static final String VERSION = "1.3.8";
+    public static final String VERSION = "1.3.9";
 
     /** 构建批次号。用于自动更新判断新旧，用户无需关心。 */
-    public static final String BUILD = "1.3.8";
+    public static final String BUILD = "1.3.9";
 
     /** 界面展示版本号：带 v 前缀的完整版本号（如 v1.0.1），窗口标题与状态栏都用它。 */
     public static final String DISPLAY_VERSION = "v" + VERSION;
@@ -382,6 +382,16 @@ public class LauncherApp extends Application {
             "GBL 1.3.8 壁纸渲染修复·液态玻璃加厚·整合包Java主版本上限";
     static { System.err.println("[app] " + FP_1_3_8); }
 
+    /**
+     * 1.3.9 指纹：启动过程中自动选择并补齐 Java —— 本机缺某个主版本时走国内镜像下载，
+     * 补齐后直接用它接着启动；补不到仍按 1.3.8 的「最接近 + 整合包主版本上限 + 明确文案」
+     * 拦下来，绝不拿版本过高的 Java 硬跑整合包。独立真实字符串常量（进 class 常量池），
+     * 历史指纹一条不删。勿改这串字。
+     */
+    public static final String FP_1_3_9 =
+            "GBL 1.3.9 启动过程自动补 Java·镜像优先·整合包免手动装";
+    static { System.err.println("[app] " + FP_1_3_9); }
+
     private static final double MIN_WIDTH = 680;
     private static final double MIN_HEIGHT = 460;
 
@@ -491,6 +501,9 @@ public class LauncherApp extends Application {
         if (SettingsStore.get().isAutoUpdate()) {
             UpdateController.startAsyncCheck(shell);
         }
+        // 1.3.9：启动后空闲时按需预补已装游戏的 Java（锦上添花，让点启动时通常已就绪）。
+        // 真正保证仍在 GameLauncher.prepare 的"启动过程中补"闭环；这里只是提前下好省等待。
+        JavaPreparer.prewarmOnce();
     }
 
     /**
