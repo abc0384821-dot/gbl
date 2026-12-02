@@ -108,6 +108,12 @@ public final class GameLauncher {
     private static volatile String lastPrepareId = "(未知)";
     private static volatile Plan lastPlan = null;
     private static volatile String lastBlockedReason = "(无)";
+    /**
+     * 1.3.9 诊断/QA：最近一次 prepare 的「启动过程中自动补 Java」结果。
+     * 值形如 {@code 未尝试} / {@code 已装好复用} / {@code 补齐成功:17} / {@code 补齐失败:17}。
+     * 只在 prepare 里整体赋值一次，供导出诊断与 QA 钩子读取，不参与启动决策。
+     */
+    private static volatile String lastJavaAutoFill = "未尝试";
 
     /** {@code java --list-modules} 的结果缓存：同一个可执行文件一轮启动只探一次。 */
     private static final Map<Path, Boolean> JAVA_MODULE_CHECK =
@@ -177,6 +183,7 @@ public final class GameLauncher {
         lastPrepareId = id == null ? "(未知)" : id;
         lastPlan = null;
         lastBlockedReason = "(无)";
+        lastJavaAutoFill = "未尝试";
         // HMCL ③：上次异常退出（解压后少文件 / 半截 jar）时，本局强制全量校验
         boolean forceFullVerify = abnormalExitPending();
         if (forceFullVerify) {
@@ -262,13 +269,11 @@ public final class GameLauncher {
         Path javaExe = javaFor(effectiveMajor);
         boolean triedDownload = false;
         if (javaExe == null && effectiveMajor != null && SettingsStore.autoDownloadEnabled()) {
-            // 本机没有精确主版本的 Java（比如只有 25 但 Cobblemon 要 21）→ 自动装一份精确的
+            // 1.3.9：本机没有精确主版本的 Java（比如只有 JDK 27 但宝可梦整合包要 Java 17），
+            // 在"启动过程中"自动走镜像补一份精确的，补到就直接拿它接着启动，全程不用用户动手。
+            // 这一步是用户明确要的闭环；自动下载关掉时走下面的 javaForLoose 老行为，不强塞。
             triedDownload = true;
-            javaExe = JavaInstaller.ensureJava(effectiveMajor, (stage, percent) -> {
-                if (onProgress != null) {
-                    onProgress.accept(stage + (percent >= 0 ? "（" + percent + "%）" : "…"));
-                }
-            });
+            javaExe = autoFillJavaDuringLaunch(effectiveMajor, onProgress);
         }
         if (javaExe == null && !triedDownload) {
             // 没尝试自动下载（用户关掉了 / 版本未知）：退回 1.1.1 老行为兜底
@@ -518,6 +523,43 @@ public final class GameLauncher {
             clearAbnormalExitFlag();
         }
         return plan;
+    }
+
+    /**
+     * 1.3.9：启动过程中自动补 Java 的闭环落点。
+     *
+     * <p>只在 {@link #prepare} 里、{@code javaFor} 没找到精确主版本且用户开着自动下载时调用。
+     * 走国内镜像（华为云→阿里云→清华→中科大→官方兜底）下载并校验，最多重试 3 轮换源；
+     * 补到就返回它的 {@code bin/java(.exe)}，prepare 直接拿这份接着启动——全程不让用户手动装。
+     * 进度经 {@code onProgress} 推到加载层（右下角提示区），失败留档不删、返回 null 交回
+     * prepare 走 1.3.8 已验证的「最接近 + 整合包上限 + 明确文案」兜底。
+     *
+     * @param requiredMajor 本游戏真正需要的主版本（MC 要求与已装 mod 声明的最大值）
+     * @param onProgress 进度文案回调，可传 null
+     * @return 补到的 java 可执行文件；没补到返回 null
+     */
+    private static Path autoFillJavaDuringLaunch(int requiredMajor, Consumer<String> onProgress) {
+        // 并发去重：空闲预补可能已把这份下好，先看一眼已装就直接用，不重复下。
+        if (JavaInstaller.hasJava(requiredMajor)) {
+            lastJavaAutoFill = "已装好复用:" + requiredMajor;
+            return JavaInstaller.ensureJava(requiredMajor, null);
+        }
+        if (onProgress != null) {
+            onProgress.accept("本机缺 Java " + requiredMajor + "，正在自动下载（走国内镜像，请稍候）…");
+        }
+        System.out.println("[launch] 1.3.9 启动过程自动补 Java " + requiredMajor + "（镜像优先）");
+        Path filled = JavaInstaller.ensureJava(requiredMajor, (stage, percent) -> {
+            if (onProgress != null) {
+                onProgress.accept(stage + (percent >= 0 ? "（" + percent + "%）" : "…"));
+            }
+        });
+        lastJavaAutoFill = (filled != null ? "补齐成功:" : "补齐失败:") + requiredMajor;
+        return filled;
+    }
+
+    /** QA/诊断钩子：最近一次 prepare 的自动补 Java 结果（形如「补齐成功:17」）。 */
+    public static String lastJavaAutoFillForTests() {
+        return lastJavaAutoFill;
     }
 
     /**
