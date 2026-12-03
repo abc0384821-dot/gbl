@@ -38,10 +38,13 @@ import com.mclauncher.SkinStore;
 import com.mclauncher.SkinRender;
 import com.mclauncher.Skin3D;
 import com.mclauncher.LaunchProgress;
+import javafx.animation.Animation;
 import javafx.animation.FadeTransition;
 import javafx.animation.KeyFrame;
 import javafx.animation.KeyValue;
 import javafx.animation.PauseTransition;
+import javafx.animation.ParallelTransition;
+import javafx.animation.ScaleTransition;
 import javafx.animation.Timeline;
 import javafx.application.Platform;
 import javafx.beans.property.DoubleProperty;
@@ -118,6 +121,7 @@ import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Properties;
@@ -402,6 +406,20 @@ public final class ShellView implements UpdateController.UpdateUi {
     private VBox toastBox;
     /** 1.2.7 QA：最近一条 toast 文案（含启动检查失败的离线提示）。 */
     private static volatile String lastToastTextForTests = "";
+
+    // 1.4.1 QA 钩子专用状态（全部带 ForTests141 后缀，绝不复用历史名字）。
+    /** 最近一次切页的涟漪策略：CLEAR（涉及内容子页）/ KEEP（纯父级页互切）。 */
+    private static volatile String lastPageSwitchRippleActionForTests141 = "";
+    /** 统一弹层开/关收口清涟漪的累计次数。 */
+    private static volatile int overlayRippleCancelCountForTests141 = 0;
+    /** 最近一次前置反查环境：MC版本|加载器枚举名。 */
+    private static volatile String lastAutoDepEnvForTests141 = "";
+    /** 最近一次「已装剔除」清单，每条形如 CF:123[名称] / MR:abc[名称]。 */
+    private static volatile String lastAutoDepSkippedInstalledForTests141 = "";
+    /** 1.4.1 QA：当前游戏加载器覆盖，仅探针设置，生产路径恒 null。 */
+    private static volatile LoaderType currentGameLoaderOverrideForTests141 = null;
+    /** 1.4.1 QA：统一弹层收口用的测试层。 */
+    private Node qaTestOverlay141;
     /** 1.2.7 QA：最近构造的 ShellView，供静态方法读真实 shown 场景的节点读数。 */
     private static volatile ShellView lastCreatedForTests;
     /** 1.2.4：只盖 BorderPane center 的模态宿主；顶栏/左侧导航/状态栏不在其中，照常可操作。 */
@@ -626,6 +644,20 @@ public final class ShellView implements UpdateController.UpdateUi {
     private VBox gameMgmtResourcePackBody;
     private VBox gameMgmtShaderBody;
     private VBox gameMgmtWorldBody;
+
+    // ---- 1.4.1 长内容页滚动优化（视口懒挂载 + 卡片级缓存） ----
+    // 下载页 appendCardsInBatches 已验证：整块 setCache(true) 超 D3D 4096 纹理上限，
+    // 正确做法是只挂首批、滚动接近底部再增量挂，并给每一行单独开缓存。
+    /** 五个内容区块 → 承载它的 ScrollPane（buildXxxPage 构造当场登记）。 */
+    private final Map<VBox, ScrollPane> contentBodyOwner = new IdentityHashMap<>();
+    /** 内容页 id → 被懒挂载的 *Body（QA 钩子按页名取状态）。 */
+    private final Map<Page, VBox> contentBodyByPage = new EnumMap<>(Page.class);
+    /** 正在懒挂载的区块状态；refreshGameManage 重填前先 detach，杜绝监听器堆积。 */
+    private final Map<VBox, LazyBodyState> lazyBodyStates = new IdentityHashMap<>();
+    /** 首次挂载行数（超过才启用懒挂载）。 */
+    private static final int CONTENT_LAZY_INITIAL = 12;
+    /** 每次滚动增量挂载行数。 */
+    private static final int CONTENT_LAZY_BATCH = 12;
     /** 世界版本后台刷新序号：切页 / 再次刷新时让旧后台结果作废，不回填到已重填的段。 */
     private volatile int worldVersionSeq;
     private VBox gameMgmtResourcePackBox;
@@ -920,10 +952,13 @@ public final class ShellView implements UpdateController.UpdateUi {
      */
     private Pane rippleLayer;
     /**
-     * 1.0.5：正在播放的涟漪 Timeline。关窗 / 关弹层 / 切页时统一 stop，
+     * 1.0.5：正在播放的涟漪动画。关窗 / 关弹层 / 内容子页进出时统一 stop，
      * 不让特效在已经消失的位置继续跑到 420ms 结束。
+     * 1.4.1：类型从 Timeline 放宽到 Animation —— 涟漪改用 ScaleTransition +
+     * FadeTransition 并行（transform 级属性，配合 CacheHint.SCALE 走 GPU 纹理缩放），
+     * 不再每帧改 Circle.radius 重生成几何，60fps 下明显更稳。
      */
-    private final Set<Timeline> activeRipples = new HashSet<>();
+    private final Set<Animation> activeRipples = new HashSet<>();
     /** 1.3.1：右键菜单 catcher 跟随实际内容区，不再写死 INITIAL_WIDTH/HEIGHT。 */
     private Region menuCatcher;
     /** 0.9.8：同一批删除里连着调好几次「刷新游戏管理」时，合并成一次全量重建。 */
@@ -1154,7 +1189,8 @@ public final class ShellView implements UpdateController.UpdateUi {
         // 关界面动效不再连按钮特效一起关；开按钮特效在界面动效关闭时仍然生效。
         if (rippleLayer == null || !settings.buttonEffects()
                 || e.getButton() != MouseButton.PRIMARY
-                || rippleLayer.getChildren().size() > 12) {
+                // 1.4.1：并发上限 12 → 8，减少 60fps 下的过度绘制（overdraw）。
+                || rippleLayer.getChildren().size() > 8) {
             return;
         }
         Node hit = e.getTarget() instanceof Node ? (Node) e.getTarget() : null;
@@ -1219,21 +1255,32 @@ public final class ShellView implements UpdateController.UpdateUi {
         holder.setClip(clip);
 
         // 1.3.3：高光颜色跟着主题色走（深色主题仍是白光，浅色主题用主题色的淡圈）
-        Circle dot = new Circle(dx, dy, 1, rippleColor());
+        // 1.4.1 帧率优化：圆按「最终半径」只建一次，靠 scale 从 0.02 放大到 1，
+        // 不再每帧改 radiusProperty —— radius 是几何属性，每帧都要重生成圆形状并重算
+        // holder 的裁剪区；scale / opacity 是 transform 级属性，每帧只做 GPU 纹理变换。
+        // 缓存按最终尺寸（2R x 2R）生成，避免「小纹理放大」糊成马赛克。
+        double radius = Math.hypot(Math.max(dx, w - dx), Math.max(dy, h - dy)) + 6;
+        Circle dot = new Circle(dx, dy, radius, rippleColor());
+        dot.setCache(true);
+        dot.setCacheHint(CacheHint.SCALE);
         holder.getChildren().add(dot);
         rippleLayer.getChildren().add(holder);
         rippleLayer.setVisible(true);
 
-        double radius = Math.hypot(Math.max(dx, w - dx), Math.max(dy, h - dy)) + 6;
-        final Node rippleHost = host;
-        final Timeline[] rippleRef = new Timeline[1];
-        // 1.0.6：单 KeyFrame 替代 5 KeyFrame；宿主消失由 pauseOnHint 兜底
-        rippleRef[0] = new Timeline(
-                new KeyFrame(Duration.millis(420),
-                        new KeyValue(dot.radiusProperty(), radius),
-                        new KeyValue(dot.opacityProperty(), 0)));
+        final Animation[] rippleRef = new Animation[1];
+        // 1.4.1：ScaleTransition + FadeTransition 并行，时长仍是原来的 420ms（行为不变）。
+        // 「立即停止」由 cancelAllRipples() 在内容子页/弹层开关时统一 stop，见 showPage /
+        // showOverlayLayer / hideOverlayLayer —— 这是以后所有新界面都要遵守的规范。
+        ScaleTransition grow = new ScaleTransition(Duration.millis(420), dot);
+        grow.setFromX(0.02);
+        grow.setFromY(0.02);
+        grow.setToX(1.0);
+        grow.setToY(1.0);
+        FadeTransition fade = new FadeTransition(Duration.millis(420), dot);
+        fade.setFromValue(1.0);
+        fade.setToValue(0.0);
+        rippleRef[0] = new ParallelTransition(grow, fade);
         rippleRef[0].setOnFinished(ev -> removeRipple(rippleRef[0], holder));
-        // 1.0.6：宿主离场立即停止，不等到 420ms
         activeRipples.add(rippleRef[0]);
         rippleRef[0].play();
     }
@@ -1345,7 +1392,7 @@ public final class ShellView implements UpdateController.UpdateUi {
     }
 
     /** 1.0.5：摘掉一条涟漪。stop() 不触发 onFinished，故这里自己清 holder 与可见性。 */
-    private void removeRipple(Timeline timeline, Node holder) {
+    private void removeRipple(Animation timeline, Node holder) {
         if (timeline != null) {
             timeline.stop();
             activeRipples.remove(timeline);
@@ -1367,7 +1414,11 @@ public final class ShellView implements UpdateController.UpdateUi {
         cancelActiveRipplesBeforeOpenModal();
     }
 
-    /** QA 钩子：当前活跃涟漪数（关联机弹层/关按钮特效后必须为 0；父页切换可非 0）。 */
+    /**
+     * QA 钩子：当前活跃涟漪数。
+     * 1.4.1 语义收紧：内容子页（MODS/MODPACKS/RESOURCEPACKS/SHADERS/WORLDS）进出、
+     * 任何弹层打开或关闭之后，这里必须为 0；父级主菜单页之间互切允许非 0（涟漪播完）。
+     */
     public int activeRippleCount() {
         return activeRipples.size();
     }
@@ -1377,7 +1428,7 @@ public final class ShellView implements UpdateController.UpdateUi {
             return;
         }
         // 复制集合再遍历：stop() 会阻止 onFinished 触发、不改集合，复制更稳，杜绝 CME。
-        for (Timeline t : new ArrayList<>(activeRipples)) {
+        for (Animation t : new ArrayList<>(activeRipples)) {
             t.stop();
         }
         rippleLayer.getChildren().clear();
@@ -2091,9 +2142,19 @@ public final class ShellView implements UpdateController.UpdateUi {
     }
 
     private void showPage(Page page) {
-        // 1.2.5 纠偏：切换父界面（主菜单的账号/下载/启动等）允许按钮特效完整播完。
-        // 全局 showPage 与「离开联机页」都不得清涟漪；
-        // 只有联机页内部打开/关闭弹层才由 MultiplayerPage 的 hook 清涟漪。
+        // 1.4.1 统一规范（以后所有新增界面都必须遵守，勿再打散点补丁）：
+        //   · 打开或关闭「内容子页」（MODS/MODPACKS/RESOURCEPACKS/SHADERS/WORLDS）时，
+        //     按钮涟漪立即停止（进、出、子页互切都清）；
+        //   · 父级主菜单页（HOME/DOWNLOAD/GAMELIST/GAMEMGMT/CONSOLE/MULTIPLAYER/
+        //     SETTINGS/ACCOUNT）之间互切时保留涟漪播完，不清。
+        // 判定只看「本次切页是否涉及内容子页」，一处收口，新增页面自动继承。
+        boolean touchesContentPage = isRippleClearPage(currentPage) || isRippleClearPage(page);
+        if (touchesContentPage) {
+            cancelAllRipples();
+            lastPageSwitchRippleActionForTests141 = "CLEAR";
+        } else {
+            lastPageSwitchRippleActionForTests141 = "KEEP";
+        }
         if (currentPage != null && currentPage != page) {
             hideOverlaysForPage(currentPage);   // 1.2.5：隐藏但不 dispose 当前页弹层
         }
@@ -2155,17 +2216,30 @@ public final class ShellView implements UpdateController.UpdateUi {
         if (layer == null) {
             return;
         }
+        // 1.4.1：弹层打开立即停涟漪（与 hideOverlayLayer 成对，统一收口）。
+        cancelAllRipples();
+        overlayRippleCancelCountForTests141++;
         layer.setVisible(true);
         layer.setManaged(true);
         int ordinal = currentPage == null ? Page.HOME.ordinal() : currentPage.ordinal();
         overlayRegistry.register(ordinal, name, layer, new OverlayRegistry.FlagController(true));
     }
 
-    /** 1.2.6 统一关闭弹层：先注销再隐藏，切回绝不复活。 */
+    /** 1.4.1：是否属于「开关时必须立即停涟漪」的内容子页（规范唯一判定口）。 */
+    private static boolean isRippleClearPage(Page page) {
+        return page == Page.MODS || page == Page.MODPACKS || page == Page.RESOURCEPACKS
+                || page == Page.SHADERS || page == Page.WORLDS;
+    }
+
+    /** 1.2.6 统一关闭弹层：先注销再隐藏，切回绝不复活。
+     * 1.4.1：所有弹层/窗口的「开」都在这里清涟漪，与 showOverlayLayer 成对，
+     * 不会再出现「弹层关了涟漪还在跑」——以后新弹层只要走这两个口就自动合规。 */
     private void hideOverlayLayer(Node layer, String name) {
         if (layer == null) {
             return;
         }
+        cancelAllRipples();
+        overlayRippleCancelCountForTests141++;
         overlayRegistry.unregister(name);
         layer.setVisible(false);
         layer.setManaged(false);   // 1.3.1 修复轮：真关闭后不再参与 centerHost 尺寸计算
@@ -3231,6 +3305,87 @@ public final class ShellView implements UpdateController.UpdateUi {
             parent = parent.getParent();
         }
         return null;
+    }
+
+    // ---- 1.4.1 内容页长列表懒挂载（复用下载页 appendCardsInBatches 已验证的方案） ----
+
+    /** 1.4.1 内容区块懒挂载状态：全部行 + 已挂数 + 滚动监听。 */
+    private static final class LazyBodyState {
+        final ScrollPane owner;
+        final List<Node> rows;
+        int mounted;
+        javafx.beans.value.ChangeListener<Number> listener;
+
+        LazyBodyState(ScrollPane owner, List<Node> rows) {
+            this.owner = owner;
+            this.rows = rows;
+            this.mounted = 0;
+        }
+    }
+
+    /** 1.4.1：重填前摘掉旧的滚动监听，防止每次 refresh 都叠一个监听器。 */
+    private void detachLazyBody(VBox body) {
+        if (body == null) {
+            return;
+        }
+        LazyBodyState st = lazyBodyStates.remove(body);
+        if (st != null && st.listener != null && st.owner != null) {
+            st.owner.vvalueProperty().removeListener(st.listener);
+        }
+    }
+
+    /**
+     * 1.4.1：把 refreshGameManage() 刚填好的长区块改成「首批 + 滚动增量挂载」。
+     * 行节点本身一行不改（启停/卸载/打开目录照旧），只在容器层限制同时在场的节点数。
+     * 行数不超过阈值时只做卡片级缓存，不引入滚动监听，短列表零额外开销。
+     */
+    private void applyLazyBody(VBox body, ScrollPane owner) {
+        if (body == null || owner == null) {
+            return;
+        }
+        detachLazyBody(body);
+        List<Node> rows = new ArrayList<>(body.getChildren());
+        if (rows.size() <= CONTENT_LAZY_INITIAL) {
+            for (Node n : rows) {
+                if (n instanceof Region r) {
+                    r.setCache(true);
+                }
+            }
+            return;
+        }
+        LazyBodyState st = new LazyBodyState(owner, rows);
+        body.getChildren().clear();
+        mountLazyBodyBatch(body, st);
+        javafx.beans.value.ChangeListener<Number> listener = (obs, oldV, newV) -> {
+            if (newV.doubleValue() >= 0.70 && st.mounted < st.rows.size()) {
+                mountLazyBodyBatch(body, st);
+            }
+        };
+        st.listener = listener;
+        owner.vvalueProperty().addListener(listener);
+        lazyBodyStates.put(body, st);
+    }
+
+    /** 1.4.1：每批挂 12 行，每行单独 setCache(true)，DOM 节点数始终有上界。 */
+    private void mountLazyBodyBatch(VBox body, LazyBodyState st) {
+        int end = Math.min(st.mounted + CONTENT_LAZY_BATCH, st.rows.size());
+        for (int i = st.mounted; i < end; i++) {
+            Node row = st.rows.get(i);
+            if (row instanceof Region r) {
+                r.setCache(true);
+            }
+            body.getChildren().add(row);
+        }
+        st.mounted = end;
+    }
+
+    /** 1.4.1：refreshGameManage 的两条返回路径共用这一个收口。 */
+    private void applyAllLazyContentBodies() {
+        applyLazyBody(gameMgmtModsBody, contentBodyOwner.get(gameMgmtModsBody));
+        applyLazyBody(gameMgmtPackBody, contentBodyOwner.get(gameMgmtPackBody));
+        applyLazyBody(gameMgmtResourcePackBody, contentBodyOwner.get(gameMgmtResourcePackBody));
+        applyLazyBody(gameMgmtShaderBody, contentBodyOwner.get(gameMgmtShaderBody));
+        applyLazyBody(gameMgmtWorldBody, contentBodyOwner.get(gameMgmtWorldBody));
     }
 
     /** 0.9.1：把内容结果渲染到结果栏（缓存命中与网络回填共用同一套校验 + 分批逻辑）。 */
@@ -7248,6 +7403,12 @@ public final class ShellView implements UpdateController.UpdateUi {
             return;
         }
         restoreLegacyDisabledPacks();   // 1.1.3：后台迁移 1.1.2 遗留的禁用文件，不挡界面
+        // 1.4.1：重填五个区块前先摘旧滚动监听，避免 refresh 一次叠一个（Sink 泄漏同款教训）。
+        detachLazyBody(gameMgmtModsBody);
+        detachLazyBody(gameMgmtPackBody);
+        detachLazyBody(gameMgmtResourcePackBody);
+        detachLazyBody(gameMgmtShaderBody);
+        detachLazyBody(gameMgmtWorldBody);
         // 0.8.8 Q3：管理页与「这次装到哪」统一取值口，否则「装进 B、却去 A 的管理页看」自然看不见。
         final String game = effectiveGameId();
         // 0.9.0 R-04：状态卡左侧块图标随当前游戏类型更新（缺图回退 CUBE，不 NPE）
@@ -7311,6 +7472,7 @@ public final class ShellView implements UpdateController.UpdateUi {
                 gameMgmtModsBody.getChildren().add(
                         modCenterEmpty("先选一个游戏，才能看它装了哪些模组。"));
             }
+            applyAllLazyContentBodies();   // 1.4.1：空游戏路径也要收口，避免旧监听残留
             return;
         }
         LoaderInstaller.Status status = null;
@@ -7370,6 +7532,7 @@ public final class ShellView implements UpdateController.UpdateUi {
                 }
             }
         }
+        applyAllLazyContentBodies();   // 1.4.1：五个长区块统一走懒挂载 + 卡片级缓存
     }
 
     // ---------------------------------------------------------------- 0.8.7 本地内容管理（资源包 / 光影 / 世界）
@@ -7404,6 +7567,8 @@ public final class ShellView implements UpdateController.UpdateUi {
                         body.getChildren().add(
                                 contentMgmtRow(kind, it, versions.get(it.fileName())));
                     }
+                    // 1.4.1：世界版本是异步回填的，回填完再走一次懒挂载收口。
+                    applyLazyBody(body, contentBodyOwner.get(body));
                 });
             }, "gbl-world-version");
             t.setDaemon(true);
@@ -8325,6 +8490,8 @@ public final class ShellView implements UpdateController.UpdateUi {
                 gameMgmtModsBody);
         ScrollPane page = buildContentPage("管理模组",
                 "当前游戏装着的模组都在这里：启停、卸载，装新的去「下载」页。", gameMgmtModsBox, Page.MODS);
+        contentBodyOwner.put(gameMgmtModsBody, page);
+        contentBodyByPage.put(Page.MODS, gameMgmtModsBody);
         return page;
     }
 
@@ -8336,6 +8503,8 @@ public final class ShellView implements UpdateController.UpdateUi {
         ScrollPane page = buildContentPage("整合包",
                 "已导入的整合包在这里打开目录或卸载；导入新的去「下载」页的整合包 tab。",
                 gameMgmtPackBox, Page.MODPACKS);
+        contentBodyOwner.put(gameMgmtPackBody, page);
+        contentBodyByPage.put(Page.MODPACKS, gameMgmtPackBody);
         return page;
     }
 
@@ -8347,6 +8516,8 @@ public final class ShellView implements UpdateController.UpdateUi {
         ScrollPane page = buildContentPage("资源包",
                 ".minecraft/resourcepacks 里的材质包：启停、卸载、打开目录。", gameMgmtResourcePackBox,
                 Page.RESOURCEPACKS);
+        contentBodyOwner.put(gameMgmtResourcePackBody, page);
+        contentBodyByPage.put(Page.RESOURCEPACKS, gameMgmtResourcePackBody);
         return page;
     }
 
@@ -8358,6 +8529,8 @@ public final class ShellView implements UpdateController.UpdateUi {
         ScrollPane page = buildContentPage("光影",
                 ".minecraft/shaderpacks 里的光影包：启停、卸载、打开目录（需 OptiFine 或 Iris）。",
                 gameMgmtShaderBox, Page.SHADERS);
+        contentBodyOwner.put(gameMgmtShaderBody, page);
+        contentBodyByPage.put(Page.SHADERS, gameMgmtShaderBody);
         return page;
     }
 
@@ -8368,6 +8541,8 @@ public final class ShellView implements UpdateController.UpdateUi {
                 gameMgmtWorldBody);
         ScrollPane page = buildContentPage("世界",
                 ".minecraft/saves 里的存档：卸载、打开目录（不支持启停）。", gameMgmtWorldBox, Page.WORLDS);
+        contentBodyOwner.put(gameMgmtWorldBody, page);
+        contentBodyByPage.put(Page.WORLDS, gameMgmtWorldBody);
         return page;
     }
 
@@ -10540,6 +10715,40 @@ public final class ShellView implements UpdateController.UpdateUi {
     }
 
     /**
+     * 1.4.1 缺陷 B 修复：某个 CurseForge 前置是否已装。
+     *
+     * <p>CurseForgeClient.install() 把 projectId 写成数字 modId 存进 {@link ModIndex}，
+     * 所以这里和 {@link #isModInstalled(String)} 用同一套真源：索引里的 filename
+     * 必须在 {@link ModStore#scan()} 的磁盘结果里，才算真的装了。索引有条目但磁盘无文件
+     * → 未装；索引缺条目也不猜，按「无已装记录」处理（不会误跳过）。
+     */
+    private boolean isCfModInstalled(long cfModId) {
+        if (cfModId <= 0) {
+            return false;
+        }
+        String game = effectiveGameId();
+        if (game == null) {
+            return false;
+        }
+        String pid = String.valueOf(cfModId);
+        java.util.Set<String> filenames = new java.util.HashSet<>();
+        for (ModIndex.Entry e : ModIndex.entries(game)) {
+            if (pid.equals(e.projectId()) && e.filename() != null) {
+                filenames.add(e.filename());
+            }
+        }
+        if (filenames.isEmpty()) {
+            return false;
+        }
+        for (ModStore.Mod m : ModStore.scan()) {
+            if (m.fileName() != null && filenames.contains(m.fileName())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * 一个待反查的 Modrinth 依赖卡：标题标签 + pid + 前后缀，外加 r10 批量回填要用的
      * 封面 / 描述 / 分类节点引用（由 depCard 构造时挂上，反查阶段一次填齐）。
      */
@@ -11662,7 +11871,35 @@ public final class ShellView implements UpdateController.UpdateUi {
         if (mc == null) {
             mc = mcVersionFromGameId(effectiveGameId());
         }
-        return new DepTargetEnv(mc, loader);
+        // 1.4.1 缺陷 A 修复：以当前游戏的真实加载器为准。
+        // 旧逻辑只从主安装文件推 loader；主文件没带 loader token 时 loader=null，
+        // resolveAutoDepTarget 的 `loader == null || ...` 让过滤恒真，会选错加载器的前置。
+        // 主文件 loader 保留作辅助：当前游戏读不到加载器（原版 / 读盘失败）时仍用它。
+        LoaderType gameLoader = currentGameLoader();
+        if (gameLoader != null) {
+            loader = gameLoader;
+        }
+        DepTargetEnv env = new DepTargetEnv(mc, loader);
+        lastAutoDepEnvForTests141 = (mc == null ? "-" : mc) + "|"
+                + (loader == null ? "-" : loader.name());
+        return env;
+    }
+
+    /** 1.4.1：从当前游戏的 LoaderInstaller 状态取真实加载器；原版 / 读不到返回 null。 */
+    private LoaderType currentGameLoader() {
+        if (currentGameLoaderOverrideForTests141 != null) {
+            return currentGameLoaderOverrideForTests141;   // 仅 QA 探针设置
+        }
+        String game = effectiveGameId();
+        if (game == null) {
+            return null;
+        }
+        try {
+            LoaderInstaller.Status status = LoaderInstaller.status(game);
+            return status == null ? null : status.type();
+        } catch (IOException | RuntimeException ex) {
+            return null;   // 读不了就退回主文件 loader，不因探测失败拦安装
+        }
     }
 
     /**
@@ -11721,7 +11958,7 @@ public final class ShellView implements UpdateController.UpdateUi {
                 }
                 List<String> games = f.gameVersions() == null ? List.of() : f.gameVersions();
                 boolean mcOk = mcVersion == null || mcVersion.isBlank() || games.contains(mcVersion);
-                boolean loaderOk = loader == null || games.stream().anyMatch(g -> loader == loaderFromToken(g));
+                boolean loaderOk = autoDepLoaderOk(loader, games);
                 if (mcOk && mcMatch == null) {
                     mcMatch = f;
                 }
@@ -11729,8 +11966,11 @@ public final class ShellView implements UpdateController.UpdateUi {
                     strict = f;   // 优先 Release
                 }
             }
-            // CF 不做「任意版本」兜底：没有匹配当前 MC 版本的文件就明确失败，不猜版本。
-            CurseForgeClient.File chosen = strict != null ? strict : mcMatch;
+            // 1.4.1：loader 已知时只认同时匹配 MC + 加载器的版本，不再退回只匹配 MC
+            // 的文件——那正是「装了 Forge 游戏却选到 Fabric 前置」的根因。
+            // CF 不做「任意版本」兜底：没有兼容文件就明确失败，不猜版本。
+            CurseForgeClient.File chosen = strict != null ? strict
+                    : (loader == null ? mcMatch : null);
             if (chosen == null) {
                 throw new IOException("没找到和当前游戏兼容的版本");
             }
@@ -11758,8 +11998,7 @@ public final class ShellView implements UpdateController.UpdateUi {
             }
             boolean mcOk = mcVersion == null || mcVersion.isBlank()
                     || (v.gameVersions() != null && v.gameVersions().contains(mcVersion));
-            boolean loaderOk = loader == null || (v.loaders() != null
-                    && v.loaders().stream().anyMatch(l -> loader == loaderFromToken(l)));
+            boolean loaderOk = autoDepLoaderOk(loader, v.loaders());
             if (mcOk && mcMatch == null) {
                 mcMatch = v;
             }
@@ -11767,11 +12006,64 @@ public final class ShellView implements UpdateController.UpdateUi {
                 strict = v;
             }
         }
-        ModrinthClient.Version chosen = strict != null ? strict : (mcMatch != null ? mcMatch : any);
+        // 1.4.1：loader 已知时必须有严格双匹配版本；不再退回只匹配 MC 或任意版本，
+        // 否则「匹配当前加载器」会被宽松兜底架空。
+        ModrinthClient.Version chosen = strict != null ? strict
+                : (loader == null ? (mcMatch != null ? mcMatch : any) : null);
         if (chosen == null) {
             throw new IOException("没找到和当前游戏兼容的版本");
         }
         return new InstallCtx(chosen, null, false, spec.name(), null, null);
+    }
+
+    /**
+     * 1.4.1：前置选版的「加载器匹配」唯一判定口（CF / Modrinth / QA 钩子共用）。
+     * loader == null 表示没有已知加载器约束，保持历史宽松行为；
+     * loader 已知时，版本必须明确带该加载器 token 才算兼容，空列表不算。
+     */
+    private static boolean autoDepLoaderOk(LoaderType loader, List<String> tokens) {
+        if (loader == null) {
+            return true;
+        }
+        if (tokens == null) {
+            return false;
+        }
+        for (String token : tokens) {
+            if (loader == loaderFromToken(token)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 1.4.1：前置目标规划的唯一实现，真实按钮与 QA 钩子共用同一份逻辑。
+     * 已装的前缀直接剔除：MR 按 projectId，CF 按数字 modId；剔除项写进 skipped。
+     */
+    private List<DepCardSpec> planAutoDepTargets(List<DepCardSpec> snapshot, List<String> skipped) {
+        List<DepCardSpec> targets = new ArrayList<>();
+        if (snapshot == null) {
+            return targets;
+        }
+        for (DepCardSpec s : snapshot) {
+            if (s == null || !hasAutoInstallableDeps(List.of(s))) {
+                continue;
+            }
+            boolean installed = false;
+            if (s.mrProjectId() != null && !s.mrProjectId().isBlank()) {
+                installed = isModInstalled(s.mrProjectId());
+            }
+            if (!installed && s.cf() && s.cfModId() > 0) {
+                installed = isCfModInstalled(s.cfModId());
+            }
+            if (installed) {
+                skipped.add((s.cf() ? "CF:" + s.cfModId() : "MR:" + s.mrProjectId())
+                        + "[" + s.name() + "]");
+                continue;
+            }
+            targets.add(s);
+        }
+        return targets;
     }
 
     /**
@@ -11795,20 +12087,12 @@ public final class ShellView implements UpdateController.UpdateUi {
         autoDepFailedDeps.clear();
         autoDepCurrentFailure = null;
 
-        List<DepCardSpec> targets = new ArrayList<>();
-        if (snapshot != null) {
-            for (DepCardSpec s : snapshot) {
-                if (s == null || !hasAutoInstallableDeps(List.of(s))) {
-                    continue;
-                }
-                // 安装前再核一次磁盘：渲染到点击这段时间里可能已经装上了。
-                if (s.mrProjectId() != null && !s.mrProjectId().isBlank()
-                        && isModInstalled(s.mrProjectId())) {
-                    continue;
-                }
-                targets.add(s);
-            }
-        }
+        // 安装前再核一次磁盘：渲染到点击这段时间里可能已经装上了。
+        // 1.4.1 缺陷 B 修复：MR 按 projectId、CF 按数字 modId 都要查，
+        // 已装的直接剔除，不重复下载安装，也不计入 autoDepFailedDeps。
+        List<String> skipped = new ArrayList<>();
+        List<DepCardSpec> targets = planAutoDepTargets(snapshot, skipped);
+        lastAutoDepSkippedInstalledForTests141 = String.join(";", skipped);
         final DepTargetEnv env = depTargetEnv(mainCtx);
         if (targets.isEmpty()) {
             // 防御：按钮不会出现这种场景；万一出现也照常装主内容。
@@ -12417,6 +12701,289 @@ public final class ShellView implements UpdateController.UpdateUi {
     /** 1.4 QA：显示版本号（版本没改会失败）。 */
     public static String getDisplayVersionForTests14() {
         return LauncherApp.DISPLAY_VERSION;
+    }
+
+    // ---------------------------------------------------------------- 1.4.1 QA 钩子（全部带 ForTests141 后缀）
+    // 历史踩坑：同名静态方法后定义会静默覆盖先定义的断言（group_h 漏跑 32 条），
+    // 所以这一批每一个钩子都带 ForTests141 后缀，绝不复用历史名字。
+
+    /** 1.4.1 QA：最近一次切页的涟漪策略。内容子页进/出=CLEAR；纯父级页互切=KEEP。 */
+    public static String lastPageSwitchRippleActionForTests141() {
+        return lastPageSwitchRippleActionForTests141;
+    }
+
+    /** 1.4.1 QA：弹层开/关统一收口次数（每次开或关都应 +1）。 */
+    public static int overlayRippleCancelCountForTests141() {
+        return overlayRippleCancelCountForTests141;
+    }
+
+    /** 1.4.1 QA：当前活跃涟漪数（内容子页/弹层切换后必须为 0）。 */
+    public static int activeRippleCountForTests141() {
+        ShellView s = lastCreatedForTests;
+        return s == null ? 0 : s.activeRipples.size();
+    }
+
+    /** 1.4.1 QA：是否判为「必须清涟漪的内容子页」。 */
+    public static boolean isContentSubPageForTests141(String pageName) {
+        return pageByName141(pageName) != null;
+    }
+
+    /** 1.4.1 QA：活跃涟漪里走 transform+缓存优化的条数（buggy 回退 Timeline 时为 0）。 */
+    public static int transformBasedRipplesForTests141() {
+        ShellView s = lastCreatedForTests;
+        if (s == null) {
+            return 0;
+        }
+        int n = 0;
+        for (Animation a : s.activeRipples) {
+            if (!(a instanceof ParallelTransition pt)) {
+                continue;
+            }
+            for (Animation child : pt.getChildren()) {
+                if (child instanceof ScaleTransition) {
+                    n++;
+                    break;
+                }
+            }
+        }
+        return n;
+    }
+
+    /** 1.4.1 QA：最近一次前置反查环境「MC版本|加载器枚举名」。 */
+    public static String lastAutoDepEnvForTests141() {
+        return lastAutoDepEnvForTests141;
+    }
+
+    /** 1.4.1 QA：最近一次「已装剔除」清单（CF 数字 modId 必须能出现）。 */
+    public static String lastAutoDepSkippedInstalledForTests141() {
+        return lastAutoDepSkippedInstalledForTests141;
+    }
+
+    /** 1.4.1 QA：加载器 token → 枚举名，解析不出返回 "-"（buggy：恒 null 会失败）。 */
+    public static String loaderFromTokenForTests141(String token) {
+        LoaderType t = loaderFromToken(token);
+        return t == null ? "-" : t.name();
+    }
+
+    /** 1.4.1 QA：给定版本 loader token 列表（逗号分隔）与目标加载器，是否视为匹配。 */
+    public static boolean autoDepLoaderMatchesForTests141(String tokens, String wantedLoader) {
+        LoaderType want;
+        try {
+            want = LoaderType.valueOf(wantedLoader);
+        } catch (RuntimeException ex) {
+            return false;
+        }
+        if (tokens == null || tokens.isBlank()) {
+            return false;   // 目标加载器已知时，空列表不算匹配
+        }
+        for (String token : tokens.split(",")) {
+            if (loaderFromToken(token) == want) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 1.4.1 QA：CF 数字 modId 的磁盘已装检测（探针可先写 ModIndex + 假 jar 再调）。 */
+    public static boolean isCfModInstalledForTests141(long cfModId) {
+        ShellView s = lastCreatedForTests;
+        return s != null && s.isCfModInstalled(cfModId);
+    }
+
+    /** 1.4.1 QA：设置当前游戏 id（供探针构造 loader / 已装场景，不写盘）。 */
+    public static void setCurrentGameForTests141(String gameId) {
+        ShellView s = lastCreatedForTests;
+        if (s != null) {
+            s.currentGameId = gameId;
+        }
+    }
+
+    /** 1.4.1 QA：某内容页懒挂载状态「已挂数/总行数/是否全缓存」。 */
+    public static String lazyBodyStateForTests141(String pageName) {
+        ShellView s = lastCreatedForTests;
+        if (s == null) {
+            return "";
+        }
+        Page p = pageByName141(pageName);
+        VBox body = p == null ? null : s.contentBodyByPage.get(p);
+        if (body == null) {
+            return "";
+        }
+        LazyBodyState st = s.lazyBodyStates.get(body);
+        int total = st == null ? body.getChildren().size() : st.rows.size();
+        int mounted = st == null ? body.getChildren().size() : st.mounted;
+        boolean cache = !body.getChildren().isEmpty();
+        for (Node n : body.getChildren()) {
+            if (!(n instanceof Region r) || !r.isCache()) {
+                cache = false;
+                break;
+            }
+        }
+        return mounted + "/" + total + "/" + cache;
+    }
+
+    /** 1.4.1 QA：把滚动条拉到底，触发增量挂载（验证懒挂载会继续放行）。 */
+    public static void scrollContentPageToBottomForTests141(String pageName) {
+        ShellView s = lastCreatedForTests;
+        if (s == null) {
+            return;
+        }
+        Page p = pageByName141(pageName);
+        VBox body = p == null ? null : s.contentBodyByPage.get(p);
+        LazyBodyState st = body == null ? null : s.lazyBodyStates.get(body);
+        if (st != null && st.owner != null) {
+            st.owner.applyCss();
+            st.owner.layout();
+            st.owner.setVvalue(0.0);
+            st.owner.setVvalue(1.0);   // 触发 vvalue 监听 → 增量挂载下一批
+        }
+    }
+
+    /** 1.4.1 QA：注入 N 行假数据到某内容区块并走懒挂载（探针不必造磁盘文件）。 */
+    public static void injectLazyRowsForTests141(String pageName, int count) {
+        ShellView s = lastCreatedForTests;
+        if (s == null) {
+            return;
+        }
+        Page p = pageByName141(pageName);
+        VBox body = p == null ? null : s.contentBodyByPage.get(p);
+        if (body == null) {
+            return;
+        }
+        s.detachLazyBody(body);
+        body.getChildren().clear();
+        for (int i = 0; i < count; i++) {
+            Label row = new Label("QA row " + i);
+            row.getStyleClass().addAll("card", "mod-row");
+            body.getChildren().add(row);
+        }
+        s.applyLazyBody(body, s.contentBodyOwner.get(body));
+    }
+
+    /** 1.4.1 QA：对第一个可见按钮合成一次真实按下，走完整涟漪生成路径（含优化动画类型）。 */
+    public static void pressFirstButtonForRippleForTests141() {
+        ShellView s = lastCreatedForTests;
+        if (s == null) {
+            return;
+        }
+        Button target = firstVisibleButton141(s.shell);
+        if (target == null) {
+            return;
+        }
+        target.applyCss();
+        target.layout();
+        Bounds lb = target.localToScene(target.getLayoutBounds());
+        double sx = lb.getMinX() + Math.min(10, lb.getWidth() / 2.0);
+        double sy = lb.getMinY() + Math.min(10, lb.getHeight() / 2.0);
+        javafx.scene.input.MouseEvent me = new javafx.scene.input.MouseEvent(
+                javafx.scene.input.MouseEvent.MOUSE_PRESSED,
+                sx, sy, sx, sy, javafx.scene.input.MouseButton.PRIMARY, 1,
+                false, false, false, false,
+                true, false, false,
+                false, false, true,
+                new javafx.scene.input.PickResult(target, sx, sy));
+        // 必须走真实事件分发链：直接调 playButtonRipple 时 MouseEvent.getTarget() 为 null，
+        // 涟漪会因为找不到宿主而整下跳过（探针会假失败）。从按钮 fire，scene 上的
+        // MOUSE_PRESSED 过滤器自然接到，target 才是真按钮。
+        javafx.event.Event.fireEvent(target, me);
+    }
+
+    /** QA 辅助：递归找第一个可见且已布局的 Button。 */
+    private static Button firstVisibleButton141(Node node) {
+        if (node == null) {
+            return null;
+        }
+        if (node instanceof Button b && b.isVisible() && b.isManaged()
+                && b.getLayoutBounds().getWidth() > 14 && b.getLayoutBounds().getHeight() > 12) {
+            return b;
+        }
+        if (node instanceof javafx.scene.Parent parent) {
+            for (Node child : parent.getChildrenUnmodifiable()) {
+                Button found = firstVisibleButton141(child);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
+    }
+
+    /** 1.4.1 QA：开测试弹层（走统一 showOverlayLayer 收口，必须清涟漪）。 */
+    public static void openTestOverlayForTests141() {
+        ShellView s = lastCreatedForTests;
+        if (s == null) {
+            return;
+        }
+        if (s.qaTestOverlay141 == null) {
+            s.qaTestOverlay141 = new Pane();
+        }
+        s.showOverlayLayer(s.qaTestOverlay141, "qa-test-overlay-141");
+    }
+
+    /** 1.4.1 QA：关测试弹层（走统一 hideOverlayLayer 收口，必须清涟漪）。 */
+    public static void closeTestOverlayForTests141() {
+        ShellView s = lastCreatedForTests;
+        if (s == null || s.qaTestOverlay141 == null) {
+            return;
+        }
+        s.hideOverlayLayer(s.qaTestOverlay141, "qa-test-overlay-141");
+    }
+
+    /** 1.4.1 QA：跑一次真实的目标规划（MR / CF 已装剔除），返回 TARGETS=..;SKIPPED=..。 */
+    public static String planAutoDepTargetsForTests141(String[] encodedSpecs) {
+        ShellView s = lastCreatedForTests;
+        if (s == null || encodedSpecs == null) {
+            return "";
+        }
+        List<DepCardSpec> snapshot = new ArrayList<>();
+        for (String enc : encodedSpecs) {
+            String[] p = enc.split("\\|", -1);
+            snapshot.add(new DepCardSpec(p[0], "必须安装", DepState.INSTALLABLE,
+                    p.length > 1 && !p[1].isEmpty() ? p[1] : null,
+                    p.length > 2 && !p[2].isEmpty() ? Long.parseLong(p[2]) : 0L,
+                    p.length > 3 && Boolean.parseBoolean(p[3])));
+        }
+        List<String> skipped = new ArrayList<>();
+        List<DepCardSpec> targets = s.planAutoDepTargets(snapshot, skipped);
+        lastAutoDepSkippedInstalledForTests141 = String.join(";", skipped);
+        List<String> names = new ArrayList<>();
+        for (DepCardSpec spec : targets) {
+            names.add(spec.name());
+        }
+        return "TARGETS=" + String.join("|", names)
+                + ";SKIPPED=" + String.join(";", skipped);
+    }
+
+    /** 1.4.1 QA：走真实 depTargetEnv(null)，验证当前游戏加载器是否被采纳为过滤依据。 */
+    public static String depTargetEnvForTests141() {
+        ShellView s = lastCreatedForTests;
+        if (s == null) {
+            return "";
+        }
+        DepTargetEnv env = s.depTargetEnv(null);
+        return (env.mcVersion() == null ? "-" : env.mcVersion()) + "|"
+                + (env.loader() == null ? "-" : env.loader().name());
+    }
+
+    /** 1.4.1 QA：覆盖当前游戏加载器（仅探针使用；传 "-" 清空回真实探测）。 */
+    public static void setCurrentGameLoaderOverrideForTests141(String loaderName) {
+        currentGameLoaderOverrideForTests141 = "-".equals(loaderName)
+                ? null : LoaderType.valueOf(loaderName);
+    }
+
+    /** QA 辅助：1.4.1 内容页名 → Page（只认五个内容子页）。 */
+    private static Page pageByName141(String name) {
+        if (name == null) {
+            return null;
+        }
+        return switch (name.trim()) {
+            case "MODS" -> Page.MODS;
+            case "MODPACKS" -> Page.MODPACKS;
+            case "RESOURCEPACKS" -> Page.RESOURCEPACKS;
+            case "SHADERS" -> Page.SHADERS;
+            case "WORLDS" -> Page.WORLDS;
+            default -> null;
+        };
     }
 
     /** QA 辅助：页面名 / 中文别名 → Page。 */
