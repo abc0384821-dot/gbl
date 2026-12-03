@@ -13,10 +13,10 @@ import java.nio.file.Path;
 public class LauncherApp extends Application {
 
     /** 版本号。界面状态栏与打包脚本的 APP_VERSION 都以此为准，改版本只改这一处。 */
-    public static final String VERSION = "1.3.9";
+    public static final String VERSION = "1.4";
 
     /** 构建批次号。用于自动更新判断新旧，用户无需关心。 */
-    public static final String BUILD = "1.3.9";
+    public static final String BUILD = "1.4";
 
     /** 界面展示版本号：带 v 前缀的完整版本号（如 v1.0.1），窗口标题与状态栏都用它。 */
     public static final String DISPLAY_VERSION = "v" + VERSION;
@@ -391,6 +391,15 @@ public class LauncherApp extends Application {
     public static final String FP_1_3_9 =
             "GBL 1.3.9 启动过程自动补 Java·镜像优先·整合包免手动装";
     static { System.err.println("[app] " + FP_1_3_9); }
+
+    /**
+     * 1.4 指纹：下载确认框在取消与安装之间加「自动安装前置模组」——点一下把必装和选装前置
+     * 全部自动装上并直接开装主内容；游戏管理页把模组 / 整合包 / 资源包 / 光影 / 世界拆成
+     * 五个独立页面。独立真实字符串常量（进 class 常量池），历史指纹一条不删。勿改这串字。
+     */
+    public static final String FP_1_4 =
+            "GBL 1.4 前置一键装·内容分五页·一步到位自动装";
+    static { System.err.println("[app] " + FP_1_4); }
 
     private static final double MIN_WIDTH = 680;
     private static final double MIN_HEIGHT = 460;
