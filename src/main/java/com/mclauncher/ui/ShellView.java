@@ -426,6 +426,16 @@ public final class ShellView implements UpdateController.UpdateUi {
     private ScrollPane gameListPage;
     /** 「游戏管理」v0.7.0 起是「Mod 中心」（三 tab：加载器 / Mod / 整合包）。 */
     private ScrollPane gameManagePage;
+    // 1.4：五个内容独立页，追加在旧 8 页之后；Page 枚举 / buildPages / showPage 三处同序。
+    private ScrollPane modsPage;
+    private ScrollPane modpacksPage;
+    private ScrollPane resourcePacksPage;
+    private ScrollPane shadersPage;
+    private ScrollPane worldsPage;
+    /** 1.4：上方快捷按钮 / 各新页返回按钮的真实节点，供 QA 走 fire() 与可见性断言。 */
+    private final List<Button> gameMgmtShortcutButtons = new ArrayList<>();
+    private final Map<Page, Button> contentBackButtons = new EnumMap<>(Page.class);
+    private final Map<Page, Node> contentPageNodes = new EnumMap<>(Page.class);
     private ScrollPane consolePage;
     /** 多人联机页与其实体：切页钩子经 multiplayerView 回调，lastShownPage 记录上一页。
      *  1.2.5：页面节点改为 StackPane（遮罩与 center 同边界，不受 ScrollPane viewport 内缩）。 */
@@ -508,13 +518,27 @@ public final class ShellView implements UpdateController.UpdateUi {
     private ScrollPane installConfirmScroll;
     private Button installConfirmOk;
     private Button installConfirmCancel;
+    /** 1.4：取消与安装之间的「自动安装前置模组」；默认隐藏 + 不占位。 */
+    private Button installConfirmAuto;
     /** 待确认的请求：点「安装」才交给原 dispatchInstall 安装链。 */
     private InstallCtx installConfirmCtx;
     private Button installConfirmBtn;
-    /** 一次性放行令牌：确认框「安装」回调二次进入 dispatchInstall 时跳过弹框。 */
+    /** 一次性放行令牌：只属于原「安装」按钮；1.4 新按钮绝不读写它。 */
     private boolean installConfirmApproved;
     /** 每次弹框自增；在飞的反查回填过期整份丢弃，不串卡。 */
     private int installConfirmSeq;
+    /** 1.4：renderInstallConfirmDeps 产出的唯一一份 specs，显隐与点击都读它。 */
+    private List<DepCardSpec> installConfirmDepsSpecs = List.of();
+    /** 1.4：每次弹框/关框自增，旧批次的后台结果与 onDone 整份作废。 */
+    private volatile int autoDepBatchSeq;
+    /** 1.4：点一次只跑一批；新按钮 handler 第一行 CAS。 */
+    private final AtomicBoolean autoDepBatchInFlight = new AtomicBoolean(false);
+    /** 1.4：QA 可观测的批次状态与结果（只在 FX 线程读写）。 */
+    private String autoDepBatchState = "IDLE";
+    private final List<String> autoDepProcessedDeps = new ArrayList<>();
+    private final List<String> autoDepFailedDeps = new ArrayList<>();
+    /** 前置下载终态失败原因（仅 btn==null 的新路径写），由 onDone 汇总进失败列表。 */
+    private String autoDepCurrentFailure;
     private ImageView modDetailCover;
     private Label modDetailTitle;
     private Label modDetailSource;
@@ -1854,7 +1878,11 @@ public final class ShellView implements UpdateController.UpdateUi {
 
     /** 侧边栏里能真正切页的项；null 表示这个入口还没接功能（点了只高亮，内容区不动）。 */
     // v0.4.7 起「控制台」不再是个点不动的入口（游戏能真跑起来了，输出得有地方看）
-    private enum Page { HOME, DOWNLOAD, GAMELIST, GAMEMGMT, CONSOLE, MULTIPLAYER, SETTINGS, ACCOUNT }   // 顺序必须和 buildPages 的添加顺序一致
+    // 1.4：五个内容页追加在末尾，旧 8 项 ordinal 完全不变（overlayRegistry / QA 按数字断言）。
+    private enum Page {
+        HOME, DOWNLOAD, GAMELIST, GAMEMGMT, CONSOLE, MULTIPLAYER, SETTINGS, ACCOUNT,
+        MODS, MODPACKS, RESOURCEPACKS, SHADERS, WORLDS
+    }   // 顺序必须和 buildPages 的添加顺序一致
 
     /** 侧边栏一项：文案 + 图标 + 要跳的页（page 为 null 表示暂未接功能）。 */
     private record NavItem(String text, String icon, Page page) {
@@ -1865,6 +1893,18 @@ public final class ShellView implements UpdateController.UpdateUi {
         downloadPage = buildDownloadPage();
         gameListPage = buildGameListPage();
         gameManagePage = buildGameManagePage();
+        // 1.4：五个内容页在这里构建，必须晚于 buildGameManagePage —— 那里面先把五个
+        // gameMgmtXxxBox 节点 new 出来，新页只是把同一批节点「搬」进自己的容器。
+        modsPage = buildModsPage();
+        modpacksPage = buildModpacksPage();
+        resourcePacksPage = buildResourcePacksPage();
+        shadersPage = buildShadersPage();
+        worldsPage = buildWorldsPage();
+        contentPageNodes.put(Page.MODS, modsPage);
+        contentPageNodes.put(Page.MODPACKS, modpacksPage);
+        contentPageNodes.put(Page.RESOURCEPACKS, resourcePacksPage);
+        contentPageNodes.put(Page.SHADERS, shadersPage);
+        contentPageNodes.put(Page.WORLDS, worldsPage);
         consolePage = buildConsolePage();
         multiplayerView = new MultiplayerPage();
         multiplayerView.setToastSink(ShellView.this::toast);   // 1.2.5：统一窗口右下角
@@ -1877,7 +1917,8 @@ public final class ShellView implements UpdateController.UpdateUi {
         accountPage = buildAccountPage();
         pages.getChildren().addAll(
                 homePage, downloadPage, gameListPage, gameManagePage, consolePage, multiplayerPage, settingsPage,
-                accountPage);
+                accountPage,
+                modsPage, modpacksPage, resourcePacksPage, shadersPage, worldsPage);
         // 进度出口必须在这些页面都建好之后再挂：回调会去刷新游戏列表和版本列表，
         // 挂早了第一次回调就可能打在还没建起来的容器上
         GameDownloader.DEFAULT.setSink(item -> javafx.application.Platform.runLater(
@@ -2064,14 +2105,16 @@ public final class ShellView implements UpdateController.UpdateUi {
         }
         // 顺序与 Page 枚举一一对应，下标直接取 ordinal
         Node[] all = {homePage, downloadPage, gameListPage, gameManagePage, consolePage, multiplayerPage, settingsPage,
-                accountPage};
+                accountPage,
+                modsPage, modpacksPage, resourcePacksPage, shadersPage, worldsPage};
         for (int i = 0; i < all.length; i++) {
             boolean on = page.ordinal() == i;
             all[i].setVisible(on);
             all[i].setManaged(on);
         }
-        // 进游戏管理页刷新状态卡
-        if (page == Page.GAMEMGMT) {
+        // 进游戏管理页 / 五个内容页都刷新同一批 *Body（区块已搬到新页里，方法自带守卫）。
+        if (page == Page.GAMEMGMT || page == Page.MODS || page == Page.MODPACKS
+                || page == Page.RESOURCEPACKS || page == Page.SHADERS || page == Page.WORLDS) {
             refreshGameManage();
         }
         // 首次切到多人页时后台拉起联机引擎（非阻塞），构造期绝不下发 / 下载
@@ -8134,6 +8177,18 @@ public final class ShellView implements UpdateController.UpdateUi {
         desc.setWrapText(true);
         desc.setMaxWidth(720);
 
+        // 1.4：上方五个内容入口。FlowPane 窄窗自动换行，按钮文字不 ellipsis。
+        FlowPane shortcuts = new FlowPane();
+        shortcuts.getStyleClass().add("mgmt-shortcuts");
+        shortcuts.setHgap(8);
+        shortcuts.setVgap(8);
+        shortcuts.prefWrapLengthProperty().bind(page.widthProperty().subtract(40));
+        addMgmtShortcut(shortcuts, "管理模组", Page.MODS);
+        addMgmtShortcut(shortcuts, "整合包", Page.MODPACKS);
+        addMgmtShortcut(shortcuts, "资源包", Page.RESOURCEPACKS);
+        addMgmtShortcut(shortcuts, "光影", Page.SHADERS);
+        addMgmtShortcut(shortcuts, "世界", Page.WORLDS);
+
         // 当前游戏状态卡：显示当前选中的游戏 + 加载器状态，顺手给个开文件夹入口
         gameMgmtStatus = new Label();
         gameMgmtStatus.getStyleClass().add("page-desc");
@@ -8164,7 +8219,7 @@ public final class ShellView implements UpdateController.UpdateUi {
         installNew.getStyleClass().add("btn-download");
         installNew.setMinHeight(38);
         installNew.setOnAction(e -> showPage(Page.DOWNLOAD));
-        Label guide = new Label("装加载器去「下载」页，管模组去「模组」页，导整合包去「整合包」页。");
+        Label guide = new Label("装加载器去「下载」页，管模组去「管理模组」页，导整合包去「整合包」页；资源包、光影、世界在上方按钮对应的页面。");
         guide.getStyleClass().add("page-desc");
         guide.setWrapText(true);
         VBox entryCard = new VBox(10, installNew, guide);
@@ -8176,34 +8231,10 @@ public final class ShellView implements UpdateController.UpdateUi {
         gameMgmtLoaderBox = buildMgmtSection("已安装加载器",
                 "当前游戏装着的加载器（Fabric / Forge / Quilt 等）。要换一种先卸载、再装新的。",
                 gameMgmtLoaderBody);
-        // 已安装模组段：带封面 + 启停 + 卸载，复用 modRow
-        gameMgmtModsBody = new VBox(10);
-        gameMgmtModsBox = buildMgmtSection("已安装模组",
-                "装进这个游戏的模组都在这里管——启停、卸载都不用去「模组」页。",
-                gameMgmtModsBody);
-        // 管理整合包段：列出已导入的 Modrinth 整合包，支持卸载（0.8.5 新增）
-        gameMgmtPackBody = new VBox(10);
-        gameMgmtPackBox = buildMgmtSection("管理整合包",
-                "导入过的 Modrinth 整合包都在这里——可一键打开游戏目录或卸载它带来的文件。",
-                gameMgmtPackBody);
+        // 1.4：五个内容区块已经搬到各自的 buildXxxPage()（同一个节点，只有一个父节点），
+        // 游戏管理页只保留加载器区块 + 状态卡 + 入口卡 + 五个快捷按钮。
 
-        // 0.8.7：资源包 / 光影 / 世界 三个本地内容管理段（全局可管，与当前游戏无关）
-        gameMgmtResourcePackBody = new VBox(10);
-        gameMgmtResourcePackBox = buildMgmtSection("资源包",
-                "装进 .minecraft/resourcepacks 的材质包都在这里：启停、卸载、打开目录。",
-                gameMgmtResourcePackBody);
-        gameMgmtShaderBody = new VBox(10);
-        gameMgmtShaderBox = buildMgmtSection("光影",
-                "装进 .minecraft/shaderpacks 的光影包都在这里。光影需要 OptiFine 或 Iris 才生效。",
-                gameMgmtShaderBody);
-        gameMgmtWorldBody = new VBox(10);
-        gameMgmtWorldBox = buildMgmtSection("世界",
-                "导入到 .minecraft/saves 的存档都在这里：卸载、打开目录（不支持启停）。",
-                gameMgmtWorldBody);
-
-        page.getChildren().addAll(title, desc, statusRow, entryCard,
-                gameMgmtLoaderBox, gameMgmtModsBox, gameMgmtPackBox,
-                gameMgmtResourcePackBox, gameMgmtShaderBox, gameMgmtWorldBox);
+        page.getChildren().addAll(title, desc, shortcuts, statusRow, entryCard, gameMgmtLoaderBox);
         refreshGameManage();
 
 
@@ -8214,6 +8245,130 @@ public final class ShellView implements UpdateController.UpdateUi {
         scroll.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
         scroll.setVbarPolicy(ScrollPane.ScrollBarPolicy.AS_NEEDED);
         return scroll;
+    }
+
+    // ---------------------------------------------------------------- 1.4：五个内容独立页
+
+    /**
+     * 1.4 内容页统一骨架：返回入口 + 标题 + 说明 + 一个搬来的区块。
+     *
+     * <p>{@code section} 就是原游戏管理页里那个 {@code gameMgmtXxxBox} 节点本身——JavaFX
+     * 节点只能有一个父节点，所以这里天然是「搬迁」而不是复制，刷新仍然是
+     * {@link #refreshGameManage()} 往同一个 {@code *Body} 里填。
+     */
+    private ScrollPane buildContentPage(String titleText, String descText, VBox section) {
+        return buildContentPage(titleText, descText, section, null);
+    }
+
+    /** 带页标识的重载：构造当场登记返回按钮，不等 skin 建起来后再遍历场景图。 */
+    private ScrollPane buildContentPage(String titleText, String descText, VBox section, Page pageId) {
+        VBox page = new VBox(14);
+        page.getStyleClass().addAll("game-manage-page", "content-subpage");
+        page.setPadding(new Insets(20));
+        page.setMaxWidth(1180);
+
+        Button back = new Button("← 返回游戏管理");
+        back.getStyleClass().addAll("btn-ghost", "back-to-gamemgmt");
+        back.setMinHeight(34);
+        back.setMinWidth(Region.USE_PREF_SIZE);
+        back.setOnAction(e -> navigateFromGameMgmt(Page.GAMEMGMT));
+        if (pageId != null) {
+            contentBackButtons.put(pageId, back);
+        }
+
+        Label title = new Label(titleText);
+        title.getStyleClass().add("page-title");
+        Label desc = new Label(descText);
+        desc.getStyleClass().add("setting-desc");
+        desc.setWrapText(true);
+        desc.setMaxWidth(760);
+
+        page.getChildren().addAll(back, title, desc, section);
+
+        StackPage wrap = new StackPage(page);
+        ScrollPane scroll = new ScrollPane(wrap);
+        scroll.getStyleClass().add("content-scroll");
+        scroll.setFitToWidth(true);
+        scroll.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
+        scroll.setVbarPolicy(ScrollPane.ScrollBarPolicy.AS_NEEDED);
+        return scroll;
+    }
+
+    /** 上方快捷按钮单一构造器：文案逐字、不截字，并记录真实节点供 QA 点击。 */
+    private void addMgmtShortcut(FlowPane bar, String label, Page target) {
+        Button button = new Button(label);
+        button.getStyleClass().addAll("btn-ghost", "mgmt-shortcut");
+        button.setMinHeight(34);
+        button.setMinWidth(Region.USE_PREF_SIZE);
+        button.setTextOverrun(OverrunStyle.CLIP);
+        button.setOnAction(e -> navigateFromGameMgmt(target));
+        gameMgmtShortcutButtons.add(button);
+        bar.getChildren().add(button);
+    }
+
+    /** 五个快捷按钮与四个页面返回入口共用的切页口；左导航仍高亮「游戏管理」。 */
+    private void navigateFromGameMgmt(Page target) {
+        for (HBox item : navItems) {
+            item.getStyleClass().remove("selected");
+        }
+        HBox parent = navItemByPage.get(Page.GAMEMGMT);
+        if (parent != null) {
+            parent.getStyleClass().add("selected");
+        }
+        showPage(target);   // showPage 内部负责 hideOverlaysForPage / refresh / fadeIn
+    }
+
+    private ScrollPane buildModsPage() {
+        gameMgmtModsBody = new VBox(10);
+        gameMgmtModsBox = buildMgmtSection("已安装模组",
+                "装进这个游戏的模组都在这里管——启停、卸载都不用去「模组」页。",
+                gameMgmtModsBody);
+        ScrollPane page = buildContentPage("管理模组",
+                "当前游戏装着的模组都在这里：启停、卸载，装新的去「下载」页。", gameMgmtModsBox, Page.MODS);
+        return page;
+    }
+
+    private ScrollPane buildModpacksPage() {
+        gameMgmtPackBody = new VBox(10);
+        gameMgmtPackBox = buildMgmtSection("管理整合包",
+                "导入过的 Modrinth 整合包都在这里——可一键打开游戏目录或卸载它带来的文件。",
+                gameMgmtPackBody);
+        ScrollPane page = buildContentPage("整合包",
+                "已导入的整合包在这里打开目录或卸载；导入新的去「下载」页的整合包 tab。",
+                gameMgmtPackBox, Page.MODPACKS);
+        return page;
+    }
+
+    private ScrollPane buildResourcePacksPage() {
+        gameMgmtResourcePackBody = new VBox(10);
+        gameMgmtResourcePackBox = buildMgmtSection("资源包",
+                "装进 .minecraft/resourcepacks 的材质包都在这里：启停、卸载、打开目录。",
+                gameMgmtResourcePackBody);
+        ScrollPane page = buildContentPage("资源包",
+                ".minecraft/resourcepacks 里的材质包：启停、卸载、打开目录。", gameMgmtResourcePackBox,
+                Page.RESOURCEPACKS);
+        return page;
+    }
+
+    private ScrollPane buildShadersPage() {
+        gameMgmtShaderBody = new VBox(10);
+        gameMgmtShaderBox = buildMgmtSection("光影",
+                "装进 .minecraft/shaderpacks 的光影包都在这里。光影需要 OptiFine 或 Iris 才生效。",
+                gameMgmtShaderBody);
+        ScrollPane page = buildContentPage("光影",
+                ".minecraft/shaderpacks 里的光影包：启停、卸载、打开目录（需 OptiFine 或 Iris）。",
+                gameMgmtShaderBox, Page.SHADERS);
+        return page;
+    }
+
+    private ScrollPane buildWorldsPage() {
+        gameMgmtWorldBody = new VBox(10);
+        gameMgmtWorldBox = buildMgmtSection("世界",
+                "导入到 .minecraft/saves 的存档都在这里：卸载、打开目录（不支持启停）。",
+                gameMgmtWorldBody);
+        ScrollPane page = buildContentPage("世界",
+                ".minecraft/saves 里的存档：卸载、打开目录（不支持启停）。", gameMgmtWorldBox, Page.WORLDS);
+        return page;
     }
 
     // ---------------------------------------------------------------- Mod 中心：切 tab
@@ -11181,21 +11336,45 @@ public final class ShellView implements UpdateController.UpdateUi {
             showInstallConfirm(ctx, btn);
             return;
         }
-        installConfirmApproved = false;   // 一次性令牌，放行后立即复位
+        installConfirmApproved = false;   // 一次性令牌，放行后立即复位（仍只在这里复位）
+
+        dispatchInstallConfirmed(ctx, btn, null);
+    }
+
+    /**
+     * 1.4：{@link #dispatchInstall} 的免确认同体，原逻辑一行不改地搬到这里。
+     *
+     * <p>两点可控差异：① 每个终态（成功 / 取消 / 失败 / 冲突拒绝 / 早退）通过 {@code done}
+     * 恰好回调一次 onDone，供前置串行编排推进；② btn 可为 null（前置安装不碰详情弹窗状态条），
+     * 所有 {@code btn.setDisable} / {@code modDetailStatus} 写入都加 null 保护，toast 保留。
+     * <b>契约：只能在 FX 线程调用</b>——confirmConflictInstall 内部用 showAndWait()。
+     */
+    private void dispatchInstallConfirmed(InstallCtx ctx, Button btn, Runnable onDone) {
+        final AtomicBoolean doneOnce = new AtomicBoolean(false);
+        final Runnable done = () -> {
+            if (doneOnce.compareAndSet(false, true) && onDone != null) {
+                onDone.run();
+            }
+        };
+        final ContentStore.Kind kind = ctx.kind();
 
         // —— 内容页（资源包 / 光影 / 世界）：一律走 ContentStore，不要求「当前游戏」——
         if (kind != null) {
             if (ctx.modpack()) {
                 toast("内容弹窗不含整合包，已取消安装");
+                done.run();
                 return;
             }
             if (kind != ContentStore.Kind.RESOURCEPACK
                     && kind != ContentStore.Kind.SHADER
                     && kind != ContentStore.Kind.WORLD) {
                 toast("未知内容类型，已取消安装");
+                done.run();
                 return;
             }
             dispatchContentInstall(ctx, btn, kind);
+            // 内容链本身没有完成回调；自动前置不会走这一支（depCtx.kind() 恒为 null）。
+            done.run();
             return;
         }
 
@@ -11203,9 +11382,17 @@ public final class ShellView implements UpdateController.UpdateUi {
         if (ctx.modpack()) {
             if (ctx.mrVersion() == null) {
                 toast("整合包只能从 Modrinth 安装");
+                done.run();
+                return;
+            }
+            if (btn == null) {
+                // 自动前置只装普通模组；整合包前置不递归，给可见提示后跳过。
+                toast("整合包前置暂不支持自动安装，已跳过");
+                done.run();
                 return;
             }
             installModpackVersion(ctx.mrVersion(), btn, ctx.coverUrl());
+            done.run();
             return;
         }
         // 0.8.8 Q3：去掉「全局当前游戏为空就静默 return」的硬拒绝，统一走单一取值口；
@@ -11213,6 +11400,7 @@ public final class ShellView implements UpdateController.UpdateUi {
         String game = effectiveGameId();
         if (game == null) {
             toast("还没有可安装的游戏：去「游戏列表」选一个当前游戏，或去「下载」装一个，再点安装");
+            done.run();
             return;
         }
 
@@ -11222,15 +11410,27 @@ public final class ShellView implements UpdateController.UpdateUi {
             // 版本实时判断，命中本地已装的 incompatible 项才弹框，不静默阻断。
             ModrinthClient.Version v = ctx.mrVersion();
             if (!confirmConflictInstall(v)) {
+                // 用户拒绝了冲突确认：按 1.4 定案记入失败并继续后续前置。
+                if (btn == null) {
+                    autoDepCurrentFailure = autoDepFailure(v.name(),
+                            "检测到与已装模组冲突，已按你的选择跳过",
+                            "其余前置和主内容继续安装，稍后可到「管理模组」页手动装");
+                }
+                done.run();
                 return;
             }
             ModrinthClient.File f = v.primaryFile();
             if (f == null || f.url() == null || f.url().isBlank()) {
                 toast("这个版本没有可下载的文件");
+                done.run();
                 return;
             }
-            btn.setDisable(true);
-            modDetailStatus.setText("正在安装 " + v.name() + " …");
+            if (btn != null) {
+                btn.setDisable(true);
+            }
+            if (btn != null && modDetailStatus != null) {
+                modDetailStatus.setText("正在安装 " + v.name() + " …");
+            }
             final String modTitle = v.name();
             // 0.9.0 R-01/R-02：装进 DownloadCenter 统一队列，Sodium 之类任何异常都收敛成 FAILED，
             // 不再卡在「正在安装…」。进度经 ModrinthClient.ProgressListener 回传。
@@ -11239,31 +11439,59 @@ public final class ShellView implements UpdateController.UpdateUi {
                     try {
                         Path installed = ModrinthClient.install(f, v, game,
                                 new java.util.concurrent.atomic.AtomicBoolean(),
-                                (done, total) -> p.onProgress(done, total));
-                        javafx.application.Platform.runLater(() -> {
-                            btn.setDisable(false);
-                            if (installed == null) {
-                                modDetailStatus.setText("已取消安装 " + modTitle);
-                                return;
+                                (doneBytes, total) -> p.onProgress(doneBytes, total));
+                        if (!runOnFx(() -> {
+                            if (btn != null) {
+                                btn.setDisable(false);
                             }
-                            modDetailStatus.setText(modTitle + " 装好了（" + f.filename() + "）");
-                            toast(modTitle + " 装好了");
-                            // 0.9.4：记下安装时所选的适配 MC 版本，供管理页版本胶囊回退。
-                            AdaptedMc.remember(f.filename(), game);
-                            refreshGameManage();   // 0.8.8 ③：装完无条件刷新（方法自带守卫）
-                        });
+                            if (installed == null) {
+                                if (btn != null && modDetailStatus != null) {
+                                    modDetailStatus.setText("已取消安装 " + modTitle);
+                                }
+                            } else {
+                                if (btn != null && modDetailStatus != null) {
+                                    modDetailStatus.setText(modTitle + " 装好了（" + f.filename() + "）");
+                                }
+                                toast(modTitle + " 装好了");
+                                // 0.9.4：记下安装时所选的适配 MC 版本，供管理页版本胶囊回退。
+                                AdaptedMc.remember(f.filename(), game);
+                                refreshGameManage();   // 0.8.8 ③：装完无条件刷新（方法自带守卫）
+                            }
+                            done.run();
+                        })) {
+                            done.run();   // toolkit 已停：别让串行编排卡住
+                        }
                         return installed;
                     } catch (Exception ex) {
                         if (ex instanceof java.util.concurrent.CancellationException) {
-                            javafx.application.Platform.runLater(() -> {
-                                btn.setDisable(false);
-                                modDetailStatus.setText("已取消安装 " + modTitle);
-                            });
+                            if (!runOnFx(() -> {
+                                if (btn != null) {
+                                    btn.setDisable(false);
+                                }
+                                if (btn != null && modDetailStatus != null) {
+                                    modDetailStatus.setText("已取消安装 " + modTitle);
+                                }
+                                done.run();
+                            })) {
+                                done.run();
+                            }
                         } else {
-                            javafx.application.Platform.runLater(() -> {
-                                btn.setDisable(false);
-                                modDetailStatus.setText("没装上：" + ex.getMessage());
-                            });
+                            if (btn == null) {
+                                autoDepCurrentFailure = autoDepFailure(modTitle,
+                                        "下载失败（网络异常或文件不可用）",
+                                        "其余前置和主内容继续安装，稍后重试或到「管理模组」页手动装");
+                            }
+                            if (!runOnFx(() -> {
+                                if (btn != null) {
+                                    btn.setDisable(false);
+                                }
+                                if (btn != null && modDetailStatus != null) {
+                                    modDetailStatus.setText("没装上：" + ex.getMessage());
+                                }
+                                done.run();
+                            })) {
+                                done.run();
+                            }
                         }
                         throw ex;
                     }
@@ -11272,8 +11500,12 @@ public final class ShellView implements UpdateController.UpdateUi {
             // CurseForge 模组：换临时直链 → 下到 mods 目录 → 写索引（0.8.6 原逻辑）。
             CurseForgeClient.File f = ctx.cfRef().file();
             long modId = ctx.cfRef().modId();
-            btn.setDisable(true);
-            modDetailStatus.setText("正在安装 " + f.displayName() + " …");
+            if (btn != null) {
+                btn.setDisable(true);
+            }
+            if (btn != null && modDetailStatus != null) {
+                modDetailStatus.setText("正在安装 " + f.displayName() + " …");
+            }
             final String cfName = f.displayName();
             // 0.9.0 R-01/R-02：统一进 DownloadCenter，任何异常都收敛成 FAILED（修掉卡死）。
             DownloadCenter.DEFAULT.submit(cfName, DownloadCenter.Category.MOD, ctx.coverUrl(),
@@ -11281,39 +11513,415 @@ public final class ShellView implements UpdateController.UpdateUi {
                     try {
                         Path installed = CurseForgeClient.install(modId, f, game,
                                 new java.util.concurrent.atomic.AtomicBoolean(),
-                                (done, total) -> p.onProgress(done, total));
-                        javafx.application.Platform.runLater(() -> {
-                            btn.setDisable(false);
-                            if (installed == null) {
-                                modDetailStatus.setText("已取消安装 " + cfName);
-                                return;
+                                (doneBytes, total) -> p.onProgress(doneBytes, total));
+                        if (!runOnFx(() -> {
+                            if (btn != null) {
+                                btn.setDisable(false);
                             }
-                            modDetailStatus.setText(cfName + " 装好了（" + f.fileName() + "）");
-                            toast(cfName + " 装好了");
-                            // 0.9.4：记下安装时所选的适配 MC 版本，供管理页版本胶囊回退。
-                            AdaptedMc.remember(f.fileName(), game);
-                            refreshGameManage();   // 0.8.8 ③：装完无条件刷新（方法自带守卫）
-                        });
+                            if (installed == null) {
+                                if (btn != null && modDetailStatus != null) {
+                                    modDetailStatus.setText("已取消安装 " + cfName);
+                                }
+                            } else {
+                                if (btn != null && modDetailStatus != null) {
+                                    modDetailStatus.setText(cfName + " 装好了（" + f.fileName() + "）");
+                                }
+                                toast(cfName + " 装好了");
+                                // 0.9.4：记下安装时所选的适配 MC 版本，供管理页版本胶囊回退。
+                                AdaptedMc.remember(f.fileName(), game);
+                                refreshGameManage();   // 0.8.8 ③：装完无条件刷新（方法自带守卫）
+                            }
+                            done.run();
+                        })) {
+                            done.run();
+                        }
                         return installed;
                     } catch (Exception ex) {
                         if (ex instanceof java.util.concurrent.CancellationException) {
-                            javafx.application.Platform.runLater(() -> {
-                                btn.setDisable(false);
-                                modDetailStatus.setText("已取消安装 " + cfName);
-                            });
+                            if (!runOnFx(() -> {
+                                if (btn != null) {
+                                    btn.setDisable(false);
+                                }
+                                if (btn != null && modDetailStatus != null) {
+                                    modDetailStatus.setText("已取消安装 " + cfName);
+                                }
+                                done.run();
+                            })) {
+                                done.run();
+                            }
                         } else {
-                            javafx.application.Platform.runLater(() -> {
-                                btn.setDisable(false);
-                                modDetailStatus.setText("没装上：" + ex.getMessage());
-                            });
+                            if (btn == null) {
+                                autoDepCurrentFailure = autoDepFailure(cfName,
+                                        "下载失败（网络异常或文件不可用）",
+                                        "其余前置和主内容继续安装，稍后重试或到「管理模组」页手动装");
+                            }
+                            if (!runOnFx(() -> {
+                                if (btn != null) {
+                                    btn.setDisable(false);
+                                }
+                                if (btn != null && modDetailStatus != null) {
+                                    modDetailStatus.setText("没装上：" + ex.getMessage());
+                                }
+                                done.run();
+                            })) {
+                                done.run();
+                            }
                         }
                         throw ex;
                     }
                 });
         } else {
             toast("没有可安装的文件");
+            done.run();
         }
     }
+
+    /**
+     * 1.4：后台向 FX 投递的统一出口。关窗后 toolkit 可能已停，按既有
+     * {@code prefetchLittleSkinHead} 写法丢弃回调并打印，不把 IllegalStateException 甩给用户。
+     *
+     * @return true 表示已投递；false 表示界面已关闭，调用方需自行收尾（如推进 done）
+     */
+    private static boolean runOnFx(Runnable task) {
+        try {
+            Platform.runLater(task);
+            return true;
+        } catch (IllegalStateException ex) {
+            System.out.println("[ui] 界面已关闭，丢弃后台回调");
+            return false;
+        }
+    }
+
+    /** 1.4：三段式中文提示「什么失败 + 为什么 + 下一步」，不甩异常类名与堆栈。 */
+    private static String autoDepFailure(String name, String why, String next) {
+        return "「" + (name == null ? "未知前置" : name) + "」前置没装上：" + why + "；" + next;
+    }
+
+    /**
+     * 1.4 新按钮 handler：只走免确认安装链，<b>完全不读写 installConfirmApproved</b>。
+     * 必须在 closeInstallConfirm() 之前快照 ctx / btn / specs —— 关框会把它们清成 null。
+     */
+    private void onAutoInstallDepsClicked() {
+        if (installConfirmCtx == null) {
+            return;
+        }
+        InstallCtx mainCtx = installConfirmCtx;
+        Button mainBtn = installConfirmBtn;
+        List<DepCardSpec> snapshot = installConfirmDepsSpecs == null
+                ? List.of() : List.copyOf(installConfirmDepsSpecs);
+        startAutoDepsThenMain(mainCtx, mainBtn, snapshot);
+    }
+
+    /** 1.4：前置反查目标版本时的游戏环境（本次安装版本自带，优先于全局当前游戏）。 */
+    private record DepTargetEnv(String mcVersion, LoaderType loader) {}
+
+    /**
+     * 取本次主内容的 MC 版本 + 加载器。Mr 走版本对象；CF 走 file.gameVersions()；
+     * 都拿不到时才用 effectiveGameId() 兜底抽版本号，绝不把全局当前游戏当第一依据。
+     */
+    private DepTargetEnv depTargetEnv(InstallCtx mainCtx) {
+        String mc = null;
+        LoaderType loader = null;
+        if (mainCtx != null && mainCtx.mrVersion() != null) {
+            ModrinthClient.Version v = mainCtx.mrVersion();
+            if (v.gameVersions() != null) {
+                for (String g : v.gameVersions()) {
+                    if (g != null && !g.isBlank() && !isLoaderToken(g)) {
+                        mc = g;
+                        break;
+                    }
+                }
+            }
+            if (v.loaders() != null) {
+                for (String l : v.loaders()) {
+                    LoaderType t = loaderFromToken(l);
+                    if (t != null) {
+                        loader = t;
+                        break;
+                    }
+                }
+            }
+        } else if (mainCtx != null && mainCtx.cfRef() != null && mainCtx.cfRef().file() != null) {
+            List<String> games = mainCtx.cfRef().file().gameVersions();
+            if (games != null) {
+                for (String g : games) {
+                    if (g != null && !g.isBlank() && !isLoaderToken(g)) {
+                        mc = g;
+                        break;
+                    }
+                }
+                for (String l : loadersFromGameVersions(games)) {
+                    LoaderType t = loaderFromToken(l);
+                    if (t != null) {
+                        loader = t;
+                        break;
+                    }
+                }
+            }
+        }
+        if (mc == null) {
+            mc = mcVersionFromGameId(effectiveGameId());
+        }
+        return new DepTargetEnv(mc, loader);
+    }
+
+    /**
+     * 加载器 token → 枚举。先用架构约定的 {@link LoaderType#fromDepKey}，再兼容 Modrinth
+     * version.loaders 实际使用的 category 名（"fabric" 不等于 depKey "fabric-loader"）。
+     */
+    private static LoaderType loaderFromToken(String token) {
+        LoaderType direct = LoaderType.fromDepKey(token);
+        if (direct != null) {
+            return direct;
+        }
+        if (token == null || token.isBlank()) {
+            return null;
+        }
+        String want = token.trim().toLowerCase(java.util.Locale.ROOT);
+        for (LoaderType type : LoaderType.values()) {
+            if (type.category().equalsIgnoreCase(want) || type.id().equalsIgnoreCase(want)) {
+                return type;
+            }
+        }
+        return null;
+    }
+
+    private static boolean isLoaderToken(String token) {
+        return loaderFromToken(token) != null;
+    }
+
+    /** 从游戏目录名（如 1.20.1-fabric）里抽 MC 版本号；抽不到返回 null，不猜。 */
+    private static String mcVersionFromGameId(String gameId) {
+        if (gameId == null) {
+            return null;
+        }
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("(\\d+\\.\\d+(?:\\.\\d+)?)").matcher(gameId);
+        return m.find() ? m.group(1) : null;
+    }
+
+    /**
+     * DepCardSpec → 可直接交给 {@link #dispatchInstallConfirmed} 的 InstallCtx。
+     * 只反查一层版本，不递归二级依赖；严格按 MC 版本 + 加载器双过滤，宽松兜底只在严格无果时启用。
+     *
+     * @throws IOException 中文原因，交给编排层转成三段式提示
+     */
+    private InstallCtx resolveAutoDepTarget(DepCardSpec spec, String mcVersion, LoaderType loader)
+            throws IOException {
+        if (spec == null) {
+            throw new IOException("前置信息不完整");
+        }
+        if (spec.cf() && spec.cfModId() > 0) {
+            List<CurseForgeClient.File> files = CurseForgeClient.files(spec.cfModId());
+            CurseForgeClient.File strict = null;
+            CurseForgeClient.File mcMatch = null;
+            for (CurseForgeClient.File f : files == null ? List.<CurseForgeClient.File>of() : files) {
+                if (f == null || f.fileId() <= 0) {
+                    continue;
+                }
+                List<String> games = f.gameVersions() == null ? List.of() : f.gameVersions();
+                boolean mcOk = mcVersion == null || mcVersion.isBlank() || games.contains(mcVersion);
+                boolean loaderOk = loader == null || games.stream().anyMatch(g -> loader == loaderFromToken(g));
+                if (mcOk && mcMatch == null) {
+                    mcMatch = f;
+                }
+                if (mcOk && loaderOk && f.releaseType() == 1 && strict == null) {
+                    strict = f;   // 优先 Release
+                }
+            }
+            // CF 不做「任意版本」兜底：没有匹配当前 MC 版本的文件就明确失败，不猜版本。
+            CurseForgeClient.File chosen = strict != null ? strict : mcMatch;
+            if (chosen == null) {
+                throw new IOException("没找到和当前游戏兼容的版本");
+            }
+            return new InstallCtx(null, new CfRef(spec.cfModId(), chosen), false, spec.name(), null, null);
+        }
+        String pid = spec.mrProjectId();
+        if (pid == null || pid.isBlank()) {
+            throw new IOException("前置信息不完整，没有可解析的项目编号");
+        }
+        // allVersions 已按时间倒序，首个匹配即最新推荐版。
+        List<ModrinthClient.Version> versions = ModrinthClient.allVersions(pid);
+        ModrinthClient.Version strict = null;
+        ModrinthClient.Version mcMatch = null;
+        ModrinthClient.Version any = null;
+        for (ModrinthClient.Version v : versions == null ? List.<ModrinthClient.Version>of() : versions) {
+            if (v == null) {
+                continue;
+            }
+            ModrinthClient.File primary = v.primaryFile();
+            if (primary == null || primary.url() == null || primary.url().isBlank()) {
+                continue;
+            }
+            if (any == null) {
+                any = v;
+            }
+            boolean mcOk = mcVersion == null || mcVersion.isBlank()
+                    || (v.gameVersions() != null && v.gameVersions().contains(mcVersion));
+            boolean loaderOk = loader == null || (v.loaders() != null
+                    && v.loaders().stream().anyMatch(l -> loader == loaderFromToken(l)));
+            if (mcOk && mcMatch == null) {
+                mcMatch = v;
+            }
+            if (mcOk && loaderOk && strict == null) {
+                strict = v;
+            }
+        }
+        ModrinthClient.Version chosen = strict != null ? strict : (mcMatch != null ? mcMatch : any);
+        if (chosen == null) {
+            throw new IOException("没找到和当前游戏兼容的版本");
+        }
+        return new InstallCtx(chosen, null, false, spec.name(), null, null);
+    }
+
+    /**
+     * 一键装前置的编排入口（FX 线程）。顺序不可换：先 CAS 防重 / 快照，再关框，
+     * 因为 closeInstallConfirm() 会把 installConfirmCtx / installConfirmBtn / specs 清成 null。
+     */
+    private void startAutoDepsThenMain(InstallCtx mainCtx, Button mainBtn, List<DepCardSpec> snapshot) {
+        if (mainCtx == null) {
+            return;
+        }
+        if (!autoDepBatchInFlight.compareAndSet(false, true)) {
+            return;   // 连点只跑一批
+        }
+        if (installConfirmAuto != null) {
+            installConfirmAuto.setDisable(true);
+        }
+        final int mySeq = autoDepBatchSeq + 1;   // 预判 closeInstallConfirm 的自增结果
+        closeInstallConfirm();                   // 内含 autoDepBatchSeq++ → mySeq 即本批次令牌
+        autoDepBatchState = "RUNNING";
+        autoDepProcessedDeps.clear();
+        autoDepFailedDeps.clear();
+        autoDepCurrentFailure = null;
+
+        List<DepCardSpec> targets = new ArrayList<>();
+        if (snapshot != null) {
+            for (DepCardSpec s : snapshot) {
+                if (s == null || !hasAutoInstallableDeps(List.of(s))) {
+                    continue;
+                }
+                // 安装前再核一次磁盘：渲染到点击这段时间里可能已经装上了。
+                if (s.mrProjectId() != null && !s.mrProjectId().isBlank()
+                        && isModInstalled(s.mrProjectId())) {
+                    continue;
+                }
+                targets.add(s);
+            }
+        }
+        final DepTargetEnv env = depTargetEnv(mainCtx);
+        if (targets.isEmpty()) {
+            // 防御：按钮不会出现这种场景；万一出现也照常装主内容。
+            if (!runOnFx(() -> {
+                if (mySeq != autoDepBatchSeq) {
+                    return;
+                }
+                dispatchInstallConfirmed(mainCtx, mainBtn, null);
+                autoDepBatchState = "LAST_DONE";
+                autoDepBatchInFlight.set(false);
+            })) {
+                autoDepBatchInFlight.set(false);
+            }
+            return;
+        }
+        Thread first = new Thread(
+                () -> runAutoDepChain(targets, env, mainCtx, mainBtn, mySeq, 0),
+                "gbl-autodep-seq" + mySeq);
+        first.setDaemon(true);
+        first.start();
+    }
+
+    /** 串行链的单步：后台只做版本反查，安装与推进都在 FX 线程的 runOnFx 里。 */
+    private void runAutoDepChain(List<DepCardSpec> targets, DepTargetEnv env, InstallCtx mainCtx,
+                                 Button mainBtn, int mySeq, int index) {
+        if (mySeq != autoDepBatchSeq) {
+            return;   // 旧批次整份作废
+        }
+        if (index >= targets.size()) {
+            if (!runOnFx(() -> {
+                if (mySeq != autoDepBatchSeq) {
+                    return;
+                }
+                // 主内容最后装：复用既有安装链，不新造第二套。
+                dispatchInstallConfirmed(mainCtx, mainBtn, null);
+                reportAutoDepFailures(autoDepFailedDeps);
+                autoDepBatchState = "LAST_DONE";
+                autoDepBatchInFlight.set(false);
+            })) {
+                autoDepBatchInFlight.set(false);
+            }
+            return;
+        }
+        DepCardSpec spec = targets.get(index);
+        InstallCtx depCtx = null;
+        String resolveFailure = null;
+        try {
+            depCtx = resolveAutoDepTarget(spec, env.mcVersion(), env.loader());
+        } catch (IOException | RuntimeException ex) {
+            resolveFailure = autoDepFailure(spec.name(),
+                    "没找到和当前游戏兼容的版本（网络或版本不匹配）",
+                    "其余前置和主内容继续安装，稍后可到「管理模组」页手动装。");
+        }
+        final int next = index + 1;
+        final InstallCtx ready = depCtx;
+        final String failure = resolveFailure;
+        runOnFx(() -> {
+            if (mySeq != autoDepBatchSeq) {
+                return;
+            }
+            if (failure != null) {
+                autoDepFailedDeps.add(failure);
+                autoDepProcessedDeps.add(spec.name());
+                startAutoDepStep(targets, env, mainCtx, mainBtn, mySeq, next);
+                return;
+            }
+            autoDepCurrentFailure = null;
+            dispatchInstallConfirmed(ready, null, () -> {
+                if (mySeq != autoDepBatchSeq) {
+                    return;
+                }
+                if (autoDepCurrentFailure != null) {
+                    autoDepFailedDeps.add(autoDepCurrentFailure);
+                    autoDepCurrentFailure = null;
+                }
+                autoDepProcessedDeps.add(spec.name());
+                // 上一个前置到达终态后才启动下一个 → 天然串行，无 8 槽位竞争。
+                startAutoDepStep(targets, env, mainCtx, mainBtn, mySeq, next);
+            });
+        });
+    }
+
+    /** 从完成回调里启动下一步（完成回调已在 FX 线程）。 */
+    private void startAutoDepStep(List<DepCardSpec> targets, DepTargetEnv env, InstallCtx mainCtx,
+                                  Button mainBtn, int mySeq, int index) {
+        if (mySeq != autoDepBatchSeq) {
+            return;
+        }
+        Thread step = new Thread(
+                () -> runAutoDepChain(targets, env, mainCtx, mainBtn, mySeq, index),
+                "gbl-autodep-seq" + mySeq + "-" + index);
+        step.setDaemon(true);
+        step.start();
+    }
+
+    /** 前置失败汇总：逐条三段式中文，最多 3 条，超出合并；不甩异常堆栈。 */
+    private void reportAutoDepFailures(List<String> failures) {
+        if (failures == null || failures.isEmpty()) {
+            return;
+        }
+        int shown = Math.min(3, failures.size());
+        for (int i = 0; i < shown; i++) {
+            String message = failures.get(i);
+            toast(message);
+            if (modDetailStatus != null) {
+                modDetailStatus.setText(message);
+            }
+        }
+        if (failures.size() > shown) {
+            toast("另有 " + (failures.size() - shown) + " 个前置失败，详见下载队列");
+        }
+    }
+
 
     // ---------------------------------------------------------------- 1.2.9 HMCL 式下载确认框
 
@@ -11365,6 +11973,15 @@ public final class ShellView implements UpdateController.UpdateUi {
         installConfirmCancel.setMinHeight(32);
         installConfirmCancel.setMinWidth(78);
         installConfirmCancel.setOnAction(e -> closeInstallConfirm());
+        // 1.4：取消 → 自动安装前置模组 → 安装。默认隐藏且不占位；USE_PREF_SIZE + CLIP 保证不省略号。
+        installConfirmAuto = new Button("自动安装前置模组");
+        installConfirmAuto.getStyleClass().addAll("btn-download", "auto-dep-install-btn");
+        installConfirmAuto.setMinHeight(32);
+        installConfirmAuto.setMinWidth(Region.USE_PREF_SIZE);
+        installConfirmAuto.setTextOverrun(OverrunStyle.CLIP);
+        installConfirmAuto.setVisible(false);
+        installConfirmAuto.setManaged(false);
+        installConfirmAuto.setOnAction(e -> onAutoInstallDepsClicked());
         installConfirmOk = new Button("安装");
         installConfirmOk.getStyleClass().add("btn-download");
         installConfirmOk.setMinHeight(32);
@@ -11379,7 +11996,7 @@ public final class ShellView implements UpdateController.UpdateUi {
             installConfirmApproved = true;   // 一次性放行，真正的安装仍走原 dispatchInstall
             dispatchInstall(pending, pendingBtn);
         });
-        actions.getChildren().addAll(installConfirmCancel, installConfirmOk);
+        actions.getChildren().addAll(installConfirmCancel, installConfirmAuto, installConfirmOk);
 
         card.getChildren().addAll(installConfirmTitle, installConfirmVersionBar,
                 sepLine(), installConfirmScroll, actions);
@@ -11413,6 +12030,12 @@ public final class ShellView implements UpdateController.UpdateUi {
                 btn.setDisable(false);
             }
             return;
+        }
+        // 1.4：新弹框作废上一批在飞编排，并复位新按钮禁用态（上次点过不能带进新框）。
+        autoDepBatchSeq++;
+        autoDepBatchInFlight.set(false);
+        if (installConfirmAuto != null) {
+            installConfirmAuto.setDisable(false);
         }
         installConfirmCtx = ctx;
         installConfirmBtn = btn;
@@ -11472,14 +12095,21 @@ public final class ShellView implements UpdateController.UpdateUi {
         installConfirmSeq++;
         installConfirmCtx = null;
         installConfirmBtn = null;
+        // 1.4：关框即作废旧批次；按钮复位、specs 清空，绝不残留半装状态。
+        autoDepBatchSeq++;
+        autoDepBatchInFlight.set(false);
+        if (installConfirmAuto != null) {
+            installConfirmAuto.setVisible(false);
+            installConfirmAuto.setManaged(false);
+        }
+        installConfirmDepsSpecs = List.of();
     }
 
     /**
-     * 渲染确认框自己的前置分区：必须 / 可选 / 内置 / 不兼容 / 工具。
-     * 复用 depCard 与 resolveDepCardNames（无状态渲染），但容器是独立的 installConfirmDeps。
+     * 1.4 确认框前置清单的<b>唯一数据源</b>：内容逐字搬自原 renderInstallConfirmDeps，
+     * 一行逻辑不改。显示判定与点击编排都读它的缓存，避免两处口径漂移。
      */
-    private void renderInstallConfirmDeps(InstallCtx ctx) {
-        installConfirmDeps.getChildren().clear();
+    private List<DepCardSpec> collectInstallConfirmDeps(InstallCtx ctx) {
         List<DepCardSpec> specs = new ArrayList<>();
         if (ctx.mrVersion() != null) {
             for (ModrinthClient.Dependency d : ModrinthClient.dependenciesOf(ctx.mrVersion())) {
@@ -11490,6 +12120,42 @@ public final class ShellView implements UpdateController.UpdateUi {
         } else if (ctx.cfRef() != null && ctx.cfRef().file() != null) {
             specs.addAll(cfDepSpecs(ctx.cfRef().file().dependencies()));
         }
+        return specs;
+    }
+
+    /**
+     * 1.4 显隐判定（主理人 R1 裁决）：只有「必须安装 / 可选安装 + INSTALLABLE + 身份可解析」
+     * 才显示；纯内置 / 不兼容 / 工具 / 无依赖 / 纯已装 / 纯外部都隐藏。
+     */
+    private static boolean hasAutoInstallableDeps(List<DepCardSpec> specs) {
+        if (specs == null || specs.isEmpty()) {
+            return false;
+        }
+        for (DepCardSpec s : specs) {
+            if (s == null || s.state() != DepState.INSTALLABLE) {
+                continue;
+            }
+            String category = s.category();
+            if (!"必须安装".equals(category) && !"可选安装".equals(category)) {
+                continue;
+            }
+            boolean identity = (s.cf() && s.cfModId() > 0)
+                    || (s.mrProjectId() != null && !s.mrProjectId().isBlank());
+            if (identity) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 渲染确认框自己的前置分区：必须 / 可选 / 内置 / 不兼容 / 工具。
+     * 复用 depCard 与 resolveDepCardNames（无状态渲染），但容器是独立的 installConfirmDeps。
+     */
+    private void renderInstallConfirmDeps(InstallCtx ctx) {
+        installConfirmDeps.getChildren().clear();
+        List<DepCardSpec> specs = collectInstallConfirmDeps(ctx);
+        installConfirmDepsSpecs = List.copyOf(specs);
         List<DepLabel> mrLabels = new ArrayList<>();
         Map<Label, Long> cfLabels = new LinkedHashMap<>();
         if (specs.isEmpty()) {
@@ -11517,6 +12183,13 @@ public final class ShellView implements UpdateController.UpdateUi {
         // 复用详情弹窗的反查令牌：关框 / 切版本后旧结果整份作废；失败保留 projectId 原名
         int token = ++depsRenderToken;
         resolveDepCardNames(mrLabels, cfLabels, token);
+        // 1.4：显隐与点击共用同一份 specs（FX 线程，renderInstallConfirmDeps 由 runLater 调用）。
+        boolean show = hasAutoInstallableDeps(installConfirmDepsSpecs);
+        if (installConfirmAuto != null) {
+            installConfirmAuto.setVisible(show);
+            installConfirmAuto.setManaged(show);
+            installConfirmAuto.setDisable(false);
+        }
     }
 
     /** 确认框分区：按 spec.category 取组，显示标题可与规格分类不同（内置用 HMCL 原文案）。 */
@@ -11619,6 +12292,174 @@ public final class ShellView implements UpdateController.UpdateUi {
         ShellView s = lastCreatedForTests;
         if (s != null && s.installConfirmCancel != null) {
             s.installConfirmCancel.fire();
+        }
+    }
+
+    // ---------------------------------------------------------------- 1.4 QA 钩子（全部带 14 后缀）
+    // 历史踩坑：同名静态方法后定义会静默覆盖先定义的断言（group_h 漏跑 32 条），
+    // 所以 1.4 每一个钩子都带 ForTests14 后缀，绝不复用历史名字。
+
+    /** 1.4 QA：新按钮真实节点的可见性（buggy：显隐恒 true/false 会被这里抓到）。 */
+    public static boolean isAutoDepButtonVisibleForTests14() {
+        ShellView s = lastCreatedForTests;
+        return s != null && s.installConfirmAuto != null && s.installConfirmAuto.isVisible();
+    }
+
+    /** 1.4 QA：新按钮逐字文案。 */
+    public static String getAutoDepButtonTextForTests14() {
+        ShellView s = lastCreatedForTests;
+        return s == null || s.installConfirmAuto == null ? "" : s.installConfirmAuto.getText();
+    }
+
+    /** 1.4 QA：actions 里三个真实按钮的水平顺序（| 分隔）。 */
+    public static String getAutoDepButtonIndexForTests14() {
+        ShellView s = lastCreatedForTests;
+        if (s == null || s.installConfirmAuto == null
+                || !(s.installConfirmAuto.getParent() instanceof javafx.scene.Parent parent)) {
+            return "";
+        }
+        List<String> texts = new ArrayList<>();
+        for (Node child : parent.getChildrenUnmodifiable()) {
+            if (child instanceof Button b) {
+                texts.add(b.getText());
+            }
+        }
+        return String.join("|", texts);
+    }
+
+    /** 1.4 QA：走真实新按钮 fire（连点两次只应产生一批）。 */
+    public static void clickAutoDepButtonForTests14() {
+        ShellView s = lastCreatedForTests;
+        if (s != null && s.installConfirmAuto != null) {
+            s.installConfirmAuto.fire();
+        }
+    }
+
+    /** 1.4 QA：新按钮不得污染原「安装」的一次性令牌。 */
+    public static boolean isAutoDepTokenCleanForTests14() {
+        ShellView s = lastCreatedForTests;
+        return s != null && !s.installConfirmApproved;
+    }
+
+    /** 1.4 QA：批次状态 + 已处理前置名（IDLE / RUNNING / LAST_DONE:name1|name2）。 */
+    public static String getAutoDepBatchStateForTests14() {
+        ShellView s = lastCreatedForTests;
+        if (s == null) {
+            return "IDLE:";
+        }
+        return s.autoDepBatchState + ":" + String.join("|", s.autoDepProcessedDeps);
+    }
+
+    /** 1.4 QA：失败前置清单（每条都是三段式中文；静默吞失败会读到空串）。 */
+    public static String getAutoDepFailedDepsForTests14() {
+        ShellView s = lastCreatedForTests;
+        return s == null ? "" : String.join(" || ", s.autoDepFailedDeps);
+    }
+
+    /** 1.4 QA：某个新页节点此刻是否可见（复制区块导致堆叠会被这里抓到）。 */
+    public static boolean isContentPageVisibleForTests14(String pageName) {
+        ShellView s = lastCreatedForTests;
+        if (s == null) {
+            return false;
+        }
+        Page page = pageByName14(pageName);
+        Node node = page == null ? null : s.contentPageNodes.get(page);
+        return node != null && node.isVisible() && node.isManaged();
+    }
+
+    /** 1.4 QA：走真实上方快捷按钮 fire（key 映射错会切到别的页）。 */
+    public static void clickGameMgmtShortcutForTests14(String key) {
+        ShellView s = lastCreatedForTests;
+        if (s == null) {
+            return;
+        }
+        int index = shortcutIndex14(key);
+        if (index >= 0 && index < s.gameMgmtShortcutButtons.size()) {
+            s.gameMgmtShortcutButtons.get(index).fire();
+        }
+    }
+
+    /** 1.4 QA：新页返回入口存在且可见。 */
+    public static boolean isBackToGameMgmtVisibleForTests14(String pageName) {
+        ShellView s = lastCreatedForTests;
+        if (s == null) {
+            return false;
+        }
+        Page page = pageByName14(pageName);
+        Button back = page == null ? null : s.contentBackButtons.get(page);
+        return back != null && back.isVisible() && "← 返回游戏管理".equals(back.getText());
+    }
+
+    /** 1.4 QA：GAMEMGMT 页真实 mgmt-section 标题列表（应只剩「已安装加载器」）。 */
+    public static String getGameMgmtSectionNamesForTests14() {
+        ShellView s = lastCreatedForTests;
+        if (s == null || s.gameManagePage == null) {
+            return "";
+        }
+        List<String> names = new ArrayList<>();
+        collectStyledLabelTexts14(s.gameManagePage, "mgmt-section-title", names);
+        return String.join("|", names);
+    }
+
+    /** 1.4 QA：五个快捷按钮逐字文案（顺序固定）。 */
+    public static String getShortcutLabelsForTests14() {
+        ShellView s = lastCreatedForTests;
+        if (s == null) {
+            return "";
+        }
+        List<String> labels = new ArrayList<>();
+        for (Button b : s.gameMgmtShortcutButtons) {
+            labels.add(b.getText());
+        }
+        return String.join("|", labels);
+    }
+
+    /** 1.4 QA：显示版本号（版本没改会失败）。 */
+    public static String getDisplayVersionForTests14() {
+        return LauncherApp.DISPLAY_VERSION;
+    }
+
+    /** QA 辅助：页面名 / 中文别名 → Page。 */
+    private static Page pageByName14(String name) {
+        if (name == null) {
+            return null;
+        }
+        return switch (name.trim()) {
+            case "MODS", "管理模组" -> Page.MODS;
+            case "MODPACKS", "整合包" -> Page.MODPACKS;
+            case "RESOURCEPACKS", "资源包" -> Page.RESOURCEPACKS;
+            case "SHADERS", "光影" -> Page.SHADERS;
+            case "WORLDS", "世界" -> Page.WORLDS;
+            case "GAMEMGMT", "游戏管理" -> Page.GAMEMGMT;
+            default -> null;
+        };
+    }
+
+    /** QA 辅助：快捷按钮 key 与构造顺序对应。 */
+    private static int shortcutIndex14(String key) {
+        if (key == null) {
+            return -1;
+        }
+        return switch (key.trim()) {
+            case "MODS", "管理模组" -> 0;
+            case "MODPACKS", "整合包" -> 1;
+            case "RESOURCEPACKS", "资源包" -> 2;
+            case "SHADERS", "光影" -> 3;
+            case "WORLDS", "世界" -> 4;
+            default -> -1;
+        };
+    }
+
+    /** QA 辅助：只收指定样式类的 Label 文本，不把页面里其它 Label 算进来。 */
+    private static void collectStyledLabelTexts14(Node node, String styleClass, List<String> out) {
+        if (node instanceof Label l && l.getStyleClass().contains(styleClass)
+                && l.getText() != null && !l.getText().isBlank()) {
+            out.add(l.getText());
+        }
+        if (node instanceof javafx.scene.Parent p) {
+            for (Node child : p.getChildrenUnmodifiable()) {
+                collectStyledLabelTexts14(child, styleClass, out);
+            }
         }
     }
 
