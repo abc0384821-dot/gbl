@@ -4346,3 +4346,76 @@
     -fx-border-radius: 10;
     -fx-font-size: 12px;
 }
+
+/* ==================================================== 1.4：五个内容页 + 管理页快捷入口
+   浅色默认 + .dark 后代覆盖成对；沿用 card / btn-ghost / btn-download token。
+   方形圆角（12/10），按钮文字不 ellipsis（Java 侧 USE_PREF_SIZE + CLIP）。 */
+.content-subpage {
+    -fx-spacing: 14;
+}
+.dark .content-subpage {
+    -fx-spacing: 14;
+}
+.back-to-gamemgmt {
+    -fx-background-radius: 10;
+    -fx-border-radius: 10;
+    -fx-padding: 0 14 0 14;
+    -fx-font-size: 13px;
+    -fx-text-fill: #475467;
+}
+.back-to-gamemgmt:hover {
+    -fx-text-fill: #237a44;
+}
+.dark .back-to-gamemgmt {
+    -fx-background-radius: 10;
+    -fx-border-radius: 10;
+    -fx-text-fill: #c3cdd9;
+}
+.dark .back-to-gamemgmt:hover {
+    -fx-text-fill: #7ee2a0;
+}
+.mgmt-shortcuts {
+    -fx-alignment: center-left;
+    -fx-padding: 2 0 0 0;
+}
+.dark .mgmt-shortcuts {
+    -fx-alignment: center-left;
+}
+.mgmt-shortcut {
+    -fx-background-radius: 10;
+    -fx-border-radius: 10;
+    -fx-padding: 0 16 0 16;
+    -fx-font-size: 13px;
+    -fx-font-weight: 600;
+}
+.dark .mgmt-shortcut {
+    -fx-text-fill: #c3cdd9;
+    -fx-font-size: 13px;
+}
+
+/* 1.4：确认框「自动安装前置模组」：复用 btn-download 绿底，仅微调字重与内边距。
+   不设 ellipsis、不设圆形药丸；隐藏时 Java 侧 setManaged(false) 不占位。 */
+.auto-dep-install-btn {
+    -fx-font-size: 12.5px;
+    -fx-font-weight: 600;
+    -fx-padding: 0 14 0 14;
+    -fx-background-radius: 9;
+    -fx-border-radius: 9;
+}
+.dark .auto-dep-install-btn {
+    -fx-font-size: 12.5px;
+    -fx-font-weight: 600;
+    -fx-text-fill: #ffffff;
+    -fx-background-radius: 9;
+    -fx-border-radius: 9;
+}
+.install-confirm-actions {
+    -fx-alignment: center-right;
+    -fx-spacing: 10;
+    -fx-padding: 10 0 0 0;
+}
+.dark .install-confirm-actions {
+    -fx-alignment: center-right;
+    -fx-spacing: 10;
+    -fx-padding: 10 0 0 0;
+}
