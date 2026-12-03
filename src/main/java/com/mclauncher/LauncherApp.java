@@ -13,10 +13,10 @@ import java.nio.file.Path;
 public class LauncherApp extends Application {
 
     /** 版本号。界面状态栏与打包脚本的 APP_VERSION 都以此为准，改版本只改这一处。 */
-    public static final String VERSION = "1.4";
+    public static final String VERSION = "1.4.1";
 
     /** 构建批次号。用于自动更新判断新旧，用户无需关心。 */
-    public static final String BUILD = "1.4";
+    public static final String BUILD = "1.4.1";
 
     /** 界面展示版本号：带 v 前缀的完整版本号（如 v1.0.1），窗口标题与状态栏都用它。 */
     public static final String DISPLAY_VERSION = "v" + VERSION;
@@ -400,6 +400,16 @@ public class LauncherApp extends Application {
     public static final String FP_1_4 =
             "GBL 1.4 前置一键装·内容分五页·一步到位自动装";
     static { System.err.println("[app] " + FP_1_4); }
+
+    /**
+     * 1.4.1 指纹：内容子页与弹层开/关时立即停涟漪（父级页保留）；自动装前置改为
+     * 按当前游戏真实加载器匹配、已装前置直接跳过；涟漪改 transform + 缓存走 60fps；
+     * 长内容页滚动改视口懒挂载 + 卡片级缓存。独立真实字符串常量（进 class 常量池），
+     * 历史指纹一条不删不改。勿改这串字。
+     */
+    public static final String FP_1_4_1 =
+            "GBL 1.4.1 子页关特效·前置按加载器匹配·60帧顺滑";
+    static { System.err.println("[app] " + FP_1_4_1); }
 
     private static final double MIN_WIDTH = 680;
     private static final double MIN_HEIGHT = 460;
