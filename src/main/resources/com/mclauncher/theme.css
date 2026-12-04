@@ -2308,6 +2308,26 @@
     -fx-font-size: 13px;
     -fx-line-spacing: 3px;
 }
+/* 1.4.2：简介正文 + 末尾内联入口（TextFlow 里 Text 的着色属性是 -fx-fill，不是 -fx-text-fill） */
+.mod-detail-desc-flow {
+    -fx-line-spacing: 3px;
+}
+.mod-detail-desc-body {
+    -fx-fill: #475467;
+    -fx-font-size: 13px;
+}
+.mod-detail-desc-link {
+    -fx-fill: #237a44;
+    -fx-font-size: 13px;
+    -fx-cursor: hand;
+}
+.mod-detail-desc-link:hover {
+    -fx-fill: #2f9a56;
+}
+.mod-detail-desc-link-pending {
+    -fx-fill: #8a94a6;
+    -fx-cursor: default;
+}
 .mod-tags {
     -fx-padding: 2 0 2 0;
 }
@@ -2445,6 +2465,24 @@
 }
 .dark .mod-detail-desc {
     -fx-text-fill: #c3cdd9;
+}
+.dark .mod-detail-desc-flow {
+    -fx-line-spacing: 3px;
+}
+.dark .mod-detail-desc-body {
+    -fx-fill: #c3cdd9;
+    -fx-font-size: 13px;
+}
+.dark .mod-detail-desc-link {
+    -fx-fill: #7ee2a0;
+    -fx-cursor: hand;
+}
+.dark .mod-detail-desc-link:hover {
+    -fx-fill: #19b36b;
+}
+.dark .mod-detail-desc-link-pending {
+    -fx-fill: #9aa7b8;
+    -fx-cursor: default;
 }
 .dark .mod-group-title {
     -fx-text-fill: #9aa7b8;
