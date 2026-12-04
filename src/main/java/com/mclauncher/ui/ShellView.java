@@ -106,6 +106,8 @@ import javafx.scene.layout.Region;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
 import javafx.scene.layout.FlowPane;
+import javafx.scene.text.Text;
+import javafx.scene.text.TextFlow;
 import javafx.scene.paint.Color;
 import javafx.scene.shape.Circle;
 import javafx.scene.shape.Rectangle;
@@ -129,6 +131,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
@@ -563,7 +566,38 @@ public final class ShellView implements UpdateController.UpdateUi {
     private Label modDetailMeta;
     private FlowPane modDetailTags;
     private HBox modDetailStats;
-    private Label modDetailDesc;
+    // ---------------------------------------------------------------- 1.4.2 简介末尾内联翻译
+    /** 1.4.2：简介区文本流，正文 Text + 末尾入口 Text 同处一流，入口永远是最后一个子节点。 */
+    private TextFlow modDetailDescFlow;
+    private Text modDetailDescBody;
+    private Text modDetailDescLink;
+    /** 原文（切回零网络的唯一来源）。 */
+    private String modDetailDescRaw = "";
+    /** 本弹窗译文（内存，换内容即清）。 */
+    private String modDetailDescTranslated;
+    /** 翻译状态机。 */
+    private TranslateState modDetailTranslateState = TranslateState.IDLE;
+    /** 翻译令牌：切项目 / 关框 / 重新回填都 ++，用作废旧回填。 */
+    private int modDetailDescSeq = 0;
+    /** 是否允许显示翻译入口（预留开关，默认开；本期不做设置 UI）。 */
+    private static final boolean MOD_DESC_TRANSLATE_ENABLED = true;
+    /** CJK 占比 ≥ 此值视为中文简介，不显示入口。 */
+    private static final double CJK_HIDE_RATIO = 0.30;
+    /** 入口文案逐字常量。 */
+    private static final String DESC_LINK_IDLE = "简介翻译";
+    private static final String DESC_LINK_TRANSLATED = "显示原文";
+    private static final String DESC_LINK_PENDING = "翻译中…";
+    /** 翻译失败三段式 toast（逐字）。 */
+    private static final String DESC_FAIL_TOAST =
+            "简介翻译失败了：网络没通或翻译服务没响应；简介还是原文，可以再点一次「简介翻译」。";
+    /** 译文内存缓存：key = 原文 hash，上限 32，超限整体清空；退出即清，不落盘。 */
+    private static final Map<String, String> DESC_TRANSLATE_CACHE = new ConcurrentHashMap<>();
+    private static final int DESC_CACHE_MAX = 32;
+    /** QA 翻译桩：非 null 时 startDescTranslation 用它替代后台网络，返回定值或抛异常。 */
+    private static volatile java.util.function.Function<String, String> descTranslateStubForTests142 = null;
+    /** QA 请求计数：翻译桩或真实调用都计入，验证「切回原文零网络 / 连点只 1 次」。 */
+    private static volatile int descTranslateCallsForTests142 = 0;
+
     private Label modDetailExtra;
     private HBox modDetailLinks;
     private VBox modDetailVersions;
@@ -3615,6 +3649,9 @@ public final class ShellView implements UpdateController.UpdateUi {
     }
 
     /** 内容卡片统一数据（两源字段口径对齐，source 供卡片标注来源）。 */
+    /** 1.4.2 简介翻译四态。 */
+    private enum TranslateState { IDLE, TRANSLATING, TRANSLATED, FAILED }
+
     private record ContentHit(String source, String projectId, long modId, String title,
                               String summary, String iconUrl, String author, long downloads,
                               List<String> categories, String dateUpdated, String mcVersion) {
@@ -3665,7 +3702,7 @@ public final class ShellView implements UpdateController.UpdateUi {
         modDetailSource.setText(hit.source());
         modDetailMeta.setText("by " + (hit.author().isBlank() ? "未知作者" : hit.author())
                 + " · " + hit.source());
-        modDetailDesc.setText(hit.summary());
+        setModDetailDesc(hit.summary());
         modDetailExtra.setVisible(false);
         modDetailExtra.setManaged(false);
         modDetailTags.getChildren().clear();
@@ -3707,7 +3744,7 @@ public final class ShellView implements UpdateController.UpdateUi {
                                          ContentStore.Kind kind) {
         loadCover(modDetailCover, p.iconUrl() != null ? p.iconUrl() : null, 144);
         modDetailTitle.setText(text(p.title()).isEmpty() ? hit.title() : p.title());
-        modDetailDesc.setText(text(p.description()).isEmpty() ? hit.summary() : p.description());
+        setModDetailDesc(text(p.description()).isEmpty() ? hit.summary() : p.description());
         fillContentTags(p.categories());
         // 0.8.9 R-02：与模组 / 整合包详情同一套「按 Minecraft 版本分组 + 推荐」渲染，
         // 不再把版本行平铺成一个没有组头的长列表。
@@ -3727,7 +3764,7 @@ public final class ShellView implements UpdateController.UpdateUi {
                                          ContentStore.Kind kind) {
         loadCover(modDetailCover, p.iconUrl() != null ? p.iconUrl() : null, 144);
         modDetailTitle.setText(text(p.name()).isEmpty() ? hit.title() : p.name());
-        modDetailDesc.setText(text(p.summary()).isEmpty() ? hit.summary() : p.summary());
+        setModDetailDesc(text(p.summary()).isEmpty() ? hit.summary() : p.summary());
         fillContentTags(p.categories());
         List<CurseForgeClient.File> list =
                 files == null ? List.<CurseForgeClient.File>of() : files;
@@ -4047,6 +4084,8 @@ public final class ShellView implements UpdateController.UpdateUi {
         if (modDetailDeps != null) {
             modDetailDeps.setVisible(false);
         }
+        // 1.4.2：简介翻译状态复位（切项目 / 关框都走这里，作废在飞翻译 + 清译文）
+        resetModDetailDescState();
     }
 
     // ------------------------------------------------------------ 下载队列（v0.3.5）
@@ -9634,7 +9673,7 @@ public final class ShellView implements UpdateController.UpdateUi {
         modDetailSource.setText("CurseForge");
         modDetailMeta.setText("by " + (text(hit.author()).isBlank() ? "未知作者" : hit.author())
                 + " · CurseForge");
-        modDetailDesc.setText(text(hit.summary()));
+        setModDetailDesc(text(hit.summary()));
         modDetailExtra.setVisible(false);
         modDetailExtra.setManaged(false);
         modDetailTags.getChildren().clear();
@@ -9671,7 +9710,7 @@ public final class ShellView implements UpdateController.UpdateUi {
         modDetailSource.setText("CurseForge");
         modDetailMeta.setText("by " + (text(hit.author()).isBlank() ? "未知作者" : hit.author())
                 + " · CurseForge");
-        modDetailDesc.setText(text(p.summary()));
+        setModDetailDesc(text(p.summary()));
 
         // §1 标签区：分类 tags │ 竖分隔 │ 加载器 tags 分组
         modDetailTags.getChildren().clear();
@@ -10406,18 +10445,34 @@ public final class ShellView implements UpdateController.UpdateUi {
         close.setOnMouseClicked(e -> closeModDialog());
         head.getChildren().addAll(modDetailCover, info, hgap, close);
 
-        // §2 简介区（整合包在此追加「包含 N 个模组」摘要）
+        // §2 简介区（1.4.2：正文 + 末尾内联入口，同一文本流；整合包 extra 仍在下一行）
         VBox intro = new VBox(6);
         intro.getStyleClass().add("mod-section");
-        modDetailDesc = new Label();
-        modDetailDesc.getStyleClass().add("mod-detail-desc");
-        modDetailDesc.setWrapText(true);
+
+        modDetailDescFlow = new TextFlow();
+        modDetailDescFlow.getStyleClass().add("mod-detail-desc-flow");
+        modDetailDescFlow.setLineSpacing(3);
+        modDetailDescFlow.setMaxWidth(Double.MAX_VALUE);   // 跟随父宽换行，不横向溢出
+
+        modDetailDescBody = new Text();
+        modDetailDescBody.getStyleClass().add("mod-detail-desc-body");
+
+        modDetailDescLink = new Text();
+        modDetailDescLink.setText(DESC_LINK_IDLE);
+        modDetailDescLink.getStyleClass().add("mod-detail-desc-link");
+        modDetailDescLink.setCursor(Cursor.HAND);
+        modDetailDescLink.setOnMouseClicked(e -> onModDetailDescLinkClicked());
+        modDetailDescLink.setOnMouseEntered(e -> modDetailDescLink.setUnderline(true));
+        modDetailDescLink.setOnMouseExited(e -> modDetailDescLink.setUnderline(false));
+
+        modDetailDescFlow.getChildren().add(modDetailDescBody);   // 入口按需 add 到末尾（syncDescLink）
+
         modDetailExtra = new Label();
         modDetailExtra.getStyleClass().add("mod-detail-extra");
         modDetailExtra.setWrapText(true);
         modDetailExtra.setVisible(false);
         modDetailExtra.setManaged(false);
-        intro.getChildren().addAll(sectionTitle("简介"), modDetailDesc, modDetailExtra);
+        intro.getChildren().addAll(sectionTitle("简介"), modDetailDescFlow, modDetailExtra);
 
         // §3 相关链接区（保留原有 Hyperlink 逻辑）
         VBox linksSection = new VBox(6);
@@ -10509,6 +10564,196 @@ public final class ShellView implements UpdateController.UpdateUi {
         return layer;
     }
 
+    // ---------------------------------------------------- 1.4.2 简介末尾内联翻译：唯一回填口 + 状态机
+
+    /** 简介归一：\r\n→\n、去末尾空白、null→空串。 */
+    private static String normalizeDesc(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        return raw.replace("\r\n", "\n").replace('\r', '\n').stripTrailing();
+    }
+
+    /**
+     * 简介唯一回填口：9 处详情填充全部走这里，禁止再直接碰 Text / Label。
+     * 换内容必清译文 + 复位状态 + seq++ 作废旧回填。
+     */
+    private void setModDetailDesc(String raw) {
+        final String orig = normalizeDesc(raw);
+        modDetailDescRaw = orig;
+        modDetailDescTranslated = null;
+        modDetailTranslateState = TranslateState.IDLE;
+        modDetailDescSeq++;
+        if (modDetailDescBody != null) {
+            modDetailDescBody.setText(orig);
+        }
+        resetDescLinkIdle();
+        syncDescLink();
+    }
+
+    /** 入口是否该出现在文本流里：空 / 中文简介 / 开关关闭 → 不显示。 */
+    private boolean shouldShowDescLink() {
+        String s = modDetailDescRaw;
+        return MOD_DESC_TRANSLATE_ENABLED
+                && s != null && !s.isBlank()
+                && com.mclauncher.TranslationService.cjkRatio(s) < CJK_HIDE_RATIO;
+    }
+
+    /** 入口显隐唯一口：先摘后按需追加到文本流末尾（禁用 setVisible）。 */
+    private void syncDescLink() {
+        if (modDetailDescFlow == null || modDetailDescLink == null) {
+            return;
+        }
+        modDetailDescFlow.getChildren().remove(modDetailDescLink);   // 先摘，幂等
+        if (shouldShowDescLink()) {
+            modDetailDescFlow.getChildren().add(modDetailDescLink);  // 永远追加到末尾
+        }
+    }
+
+    /** 复位入口到未翻译态：文案 + 去 pending 样式 + 去下划线。 */
+    private void resetDescLinkIdle() {
+        if (modDetailDescLink == null) {
+            return;
+        }
+        modDetailDescLink.setText(DESC_LINK_IDLE);
+        modDetailDescLink.getStyleClass().remove("mod-detail-desc-link-pending");
+        modDetailDescLink.setUnderline(false);
+        modDetailDescLink.setCursor(Cursor.HAND);
+    }
+
+    /** 入口点击唯一入口：四态分派。 */
+    private void onModDetailDescLinkClicked() {
+        if (modDetailDescBody == null) {
+            return;
+        }
+        switch (modDetailTranslateState) {
+            case TRANSLATING -> { /* 防连点，什么都不做 */ }
+            case TRANSLATED -> switchDescBackToSource();
+            case IDLE, FAILED -> startDescTranslation();
+        }
+    }
+
+    /** 已翻译 → 原文：只做两件事，零网络。 */
+    private void switchDescBackToSource() {
+        modDetailDescBody.setText(modDetailDescRaw);
+        resetDescLinkIdle();
+        modDetailTranslateState = TranslateState.IDLE;
+        syncDescLink();
+    }
+
+    /** 原文 → 翻译中：不清空正文，入口变「翻译中…」，后台线程翻译。 */
+    private void startDescTranslation() {
+        final String src = modDetailDescRaw;
+        if (src == null || src.isBlank()) {
+            return;
+        }
+        // 内存缓存命中：秒出，仍默认展示原文不自动翻——这里只在用户点翻译时用缓存
+        modDetailDescSeq++;
+        final int mySeq = modDetailDescSeq;
+        modDetailTranslateState = TranslateState.TRANSLATING;
+        if (modDetailDescLink != null) {
+            modDetailDescLink.setText(DESC_LINK_PENDING);
+            modDetailDescLink.getStyleClass().add("mod-detail-desc-link-pending");
+            modDetailDescLink.setCursor(javafx.scene.Cursor.DEFAULT);
+            modDetailDescLink.setUnderline(false);
+        }
+
+        // 后台只做网络；一切 Text / children / toast 变更都在 FX 线程
+        Thread worker = new Thread(() -> {
+            com.mclauncher.TranslationService.Result result;
+            String cached = DESC_TRANSLATE_CACHE.get(descCacheKey(src));
+            if (cached != null) {
+                result = com.mclauncher.TranslationService.Result.success(cached);
+            } else {
+                descTranslateCallsForTests142++;
+                java.util.function.Function<String, String> stub = descTranslateStubForTests142;
+                if (stub != null) {
+                    try {
+                        String zh = stub.apply(src);
+                        result = (zh == null || zh.isBlank())
+                                ? com.mclauncher.TranslationService.Result.fail("译文是空的")
+                                : com.mclauncher.TranslationService.Result.success(
+                                        com.mclauncher.TranslationService.normalizeZh(zh));
+                    } catch (Exception ex) {
+                        result = com.mclauncher.TranslationService.Result.fail("翻译服务没响应");
+                    }
+                } else {
+                    result = com.mclauncher.TranslationService.translate(src);
+                }
+                if (result.ok() && DESC_TRANSLATE_CACHE.size() >= DESC_CACHE_MAX) {
+                    DESC_TRANSLATE_CACHE.clear();
+                }
+                if (result.ok()) {
+                    DESC_TRANSLATE_CACHE.put(descCacheKey(src), result.text());
+                }
+            }
+            final com.mclauncher.TranslationService.Result r = result;
+            try {
+                Platform.runLater(() -> {
+                    if (mySeq != modDetailDescSeq) {
+                        return;   // 切项目 / 关框 / 重新回填 → 丢弃
+                    }
+                    if (r.ok()) {
+                        applyDescTranslated(r.text());
+                    } else {
+                        applyDescTranslateFailed(r.reason());
+                    }
+                });
+            } catch (IllegalStateException ex) {
+                // toolkit 已停（关窗），丢弃结果
+            }
+        }, "gbl-desc-translate-" + mySeq);
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    /** 翻译成功：正文换译文，入口变「显示原文」。 */
+    private void applyDescTranslated(String zh) {
+        if (modDetailDescBody == null) {
+            return;
+        }
+        modDetailDescTranslated = zh;
+        modDetailDescBody.setText(zh);
+        modDetailTranslateState = TranslateState.TRANSLATED;
+        if (modDetailDescLink != null) {
+            modDetailDescLink.setText(DESC_LINK_TRANSLATED);
+            modDetailDescLink.getStyleClass().remove("mod-detail-desc-link-pending");
+            modDetailDescLink.setCursor(Cursor.HAND);
+            modDetailDescLink.setUnderline(false);
+        }
+        syncDescLink();
+    }
+
+    /** 翻译失败：正文保持原文，入口回「简介翻译」，右下角三段式 toast，可重试。 */
+    private void applyDescTranslateFailed(String reason) {
+        if (modDetailDescBody == null) {
+            return;
+        }
+        modDetailDescBody.setText(modDetailDescRaw);   // 保持原文，不空白
+        modDetailTranslateState = TranslateState.FAILED;
+        resetDescLinkIdle();
+        syncDescLink();
+        toast(DESC_FAIL_TOAST);
+    }
+
+    /** 缓存 key：原文的 32 位 hash 十六进制。 */
+    private static String descCacheKey(String src) {
+        return Integer.toHexString(src == null ? 0 : src.hashCode());
+    }
+
+    /** resetDetailState 调用的简介状态复位：seq++ 作废在飞翻译，清译文 + 复位入口。 */
+    private void resetModDetailDescState() {
+        modDetailDescSeq++;
+        modDetailTranslateState = TranslateState.IDLE;
+        modDetailDescTranslated = null;
+        modDetailDescRaw = "";
+        if (modDetailDescBody != null) {
+            modDetailDescBody.setText("");
+        }
+        resetDescLinkIdle();
+        syncDescLink();
+    }
+
     /** 打开模组详情弹窗：先填骨架 + 封面，再后台拉项目详情与全部版本。 */
     private void openModDialog(ModrinthClient.Hit hit) {
         if (modLayer == null) {
@@ -10522,7 +10767,7 @@ public final class ShellView implements UpdateController.UpdateUi {
         modDetailSource.setText("Modrinth");
         modDetailMeta.setText("by " + (text(hit.author()).isBlank() ? "未知作者" : hit.author())
                 + " · Modrinth");
-        modDetailDesc.setText(text(hit.description()));
+        setModDetailDesc(text(hit.description()));
         modDetailExtra.setVisible(false);
         modDetailExtra.setManaged(false);
         modDetailTags.getChildren().clear();
@@ -10558,7 +10803,7 @@ public final class ShellView implements UpdateController.UpdateUi {
         modDetailSource.setText("Modrinth");
         modDetailMeta.setText("by " + (text(hit.author()).isBlank() ? "未知作者" : hit.author())
                 + " · Modrinth");
-        modDetailDesc.setText(text(p.description()));
+        setModDetailDesc(text(p.description()));
 
         // §1 标签区：分类 tags │ 竖分隔 │ 加载器 tags 分组
         modDetailTags.getChildren().clear();
@@ -13925,7 +14170,7 @@ public final class ShellView implements UpdateController.UpdateUi {
         modDetailSource.setText("Modrinth · 整合包");
         modDetailMeta.setText("by " + (text(hit.author()).isBlank() ? "未知作者" : hit.author())
                 + " · Modrinth");
-        modDetailDesc.setText(text(hit.description()));
+        setModDetailDesc(text(hit.description()));
         modDetailExtra.setVisible(false);
         modDetailExtra.setManaged(false);
         modDetailTags.getChildren().clear();
@@ -13961,7 +14206,7 @@ public final class ShellView implements UpdateController.UpdateUi {
         modDetailSource.setText("Modrinth · 整合包");
         modDetailMeta.setText("by " + (text(hit.author()).isBlank() ? "未知作者" : hit.author())
                 + " · Modrinth");
-        modDetailDesc.setText(text(p.description()));
+        setModDetailDesc(text(p.description()));
 
         // §1 标签区：分类 tags │ 竖分隔 │ 加载器 tags 分组
         modDetailTags.getChildren().clear();
@@ -17151,6 +17396,132 @@ public final class ShellView implements UpdateController.UpdateUi {
         // 节点从操作条里搬走，导致操作条空白。宽窄只调整两区自身的对齐。
         heroLeft.setAlignment(stack ? Pos.TOP_LEFT : Pos.CENTER_LEFT);
         heroRight.setAlignment(stack ? Pos.TOP_LEFT : Pos.CENTER_RIGHT);
+    }
+
+    // ---------------------------------------------------- 1.4.2 QA 钩子（13 个，全部带 ForTests142 后缀）
+
+    /** #1 入口在文本流 children 的下标 / size，格式 "i/size"。 */
+    public String modDetailDescLinkIndexForTests142() {
+        if (modDetailDescFlow == null || modDetailDescLink == null) {
+            return "-1/0";
+        }
+        return modDetailDescFlow.getChildren().indexOf(modDetailDescLink)
+                + "/" + modDetailDescFlow.getChildren().size();
+    }
+
+    /** #2 入口在文本流局部坐标 "x,y,w,h"。 */
+    public String modDetailDescLinkTextBoxForTests142() {
+        if (modDetailDescLink == null) {
+            return "0,0,0,0";
+        }
+        javafx.geometry.Bounds b = modDetailDescLink.getBoundsInParent();
+        return String.format(java.util.Locale.ROOT, "%.1f,%.1f,%.1f,%.1f",
+                b.getMinX(), b.getMinY(), b.getWidth(), b.getHeight());
+    }
+
+    /** #3 正文在文本流局部坐标 "x,y,w,h" + 行数（换行数+1）。 */
+    public String modDetailDescBodyTextBoxForTests142() {
+        if (modDetailDescBody == null) {
+            return "0,0,0,0,0";
+        }
+        javafx.geometry.Bounds b = modDetailDescBody.getBoundsInParent();
+        String s = modDetailDescBody.getText() == null ? "" : modDetailDescBody.getText();
+        int lines = s.isEmpty() ? 0 : s.split("\n", -1).length;
+        return String.format(java.util.Locale.ROOT, "%.1f,%.1f,%.1f,%.1f,%d",
+                b.getMinX(), b.getMinY(), b.getWidth(), b.getHeight(), lines);
+    }
+
+    /** #4 真调入口的点击处理器。 */
+    public void clickModDetailDescLinkForTests142() {
+        if (modDetailDescLink != null && modDetailDescLink.getOnMouseClicked() != null) {
+            modDetailDescLink.getOnMouseClicked().handle(null);
+        }
+    }
+
+    /** #5 状态快照 "STATE|入口文案|正文是否原文"。 */
+    public String modDetailDescStateForTests142() {
+        String state = modDetailTranslateState == null ? "IDLE" : modDetailTranslateState.name();
+        String linkText = modDetailDescLink == null ? "" : modDetailDescLink.getText().trim();
+        boolean isRaw = modDetailDescBody != null
+                && modDetailDescRaw.equals(modDetailDescBody.getText());
+        return state + "|" + linkText + "|" + isRaw;
+    }
+
+    /** #6 直接调唯一回填口（极短 / 超长 / CJK / 空 / 换行同步，无需联网）。 */
+    public void setModDetailDescForTests142(String raw) {
+        setModDetailDesc(raw);
+    }
+
+    /** #7 入口文案 trim。 */
+    public String modDetailDescLinkTextForTests142() {
+        return modDetailDescLink == null ? "" : modDetailDescLink.getText().trim();
+    }
+
+    /** #8 入口计算后的 -fx-fill，RGB 十六进制 "#RRGGBB"。 */
+    public String modDetailDescLinkFillForTests142() {
+        if (modDetailDescLink == null || !(modDetailDescLink.getFill() instanceof Color c)) {
+            return "";
+        }
+        return String.format(java.util.Locale.ROOT, "#%02x%02x%02x",
+                (int) Math.round(c.getRed() * 255),
+                (int) Math.round(c.getGreen() * 255),
+                (int) Math.round(c.getBlue() * 255));
+    }
+
+    /** #9 按 kind 打开真实详情弹窗（RESOURCEPACK / SHADER / WORLD / MODPACK / MOD）。 */
+    public void openContentDialogForTests142(String kind) {
+        if (modLayer == null) {
+            buildModDetailDialog();
+        }
+        ContentHit hit = new ContentHit("Modrinth", "test-" + kind, 0L, "Test " + kind,
+                "Lightweight and modular API providing hooks for mods using the Fabric toolchain.",
+                "", "tester", 0L, List.of(), "", "1.20.1");
+        if ("MODPACK".equalsIgnoreCase(kind)) {
+            openModpackDialog(new ModrinthClient.Hit("test-mp", "test-mp", "Test Modpack",
+                    "A modpack with shaders and resource packs for Minecraft.", 0L, ""));
+        } else if ("MOD".equalsIgnoreCase(kind)) {
+            openModDialog(new ModrinthClient.Hit("test-mod", "test-mod", "Test Mod",
+                    "Lightweight modular API for mods using the Fabric toolchain.", 0L, ""));
+        } else {
+            ContentStore.Kind k = ContentStore.Kind.valueOf(kind.toUpperCase(java.util.Locale.ROOT));
+            openContentDialog(k, hit);
+        }
+    }
+
+    /**
+     * #10 注入翻译桩：传 "FAIL" 强制失败（返回空串），否则把该字符串当定值译文返回。
+     * 同时清内存缓存，保证桩生效；传 null 恢复真实网络。
+     */
+    public void setDescTranslateTransportForTests142(String zhOrFail) {
+        DESC_TRANSLATE_CACHE.clear();
+        if (zhOrFail == null) {
+            descTranslateStubForTests142 = null;
+            com.mclauncher.TranslationService.resetForTests();
+            return;
+        }
+        if ("FAIL".equalsIgnoreCase(zhOrFail)) {
+            descTranslateStubForTests142 = s -> "";
+            com.mclauncher.TranslationService.translateStub = s -> { throw new IllegalStateException("test fail"); };
+        } else {
+            final String fixed = zhOrFail;
+            descTranslateStubForTests142 = s -> fixed;
+            com.mclauncher.TranslationService.translateStub = s -> fixed;
+        }
+    }
+
+    /** #11 请求计数（切回原文零网络 / 连点只 1 次）。 */
+    public int getDescTranslateCallsForTests142() {
+        return descTranslateCallsForTests142;
+    }
+
+    /** #12 纯函数跑 normalizeZh：术语命中 / 机翻腔零命中（不联网）。 */
+    public String glossaryNormalizeForTests142(String src) {
+        return com.mclauncher.TranslationService.normalizeZh(src);
+    }
+
+    /** #13 显示版本 v1.4.2。 */
+    public String getDisplayVersionForTests142() {
+        return LauncherApp.DISPLAY_VERSION;
     }
 
     /** 让内容在超宽窗口里不无限铺开，同时保持水平居中。 */
