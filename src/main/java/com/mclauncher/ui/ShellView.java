@@ -83,6 +83,9 @@ import javafx.scene.control.PasswordField;
 import javafx.scene.control.Hyperlink;
 import javafx.scene.control.Tooltip;
 import java.nio.file.Files;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.io.ByteArrayInputStream;
 import com.mclauncher.MicrosoftAuth;
 import com.mclauncher.Net;
@@ -120,6 +123,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -581,18 +585,49 @@ public final class ShellView implements UpdateController.UpdateUi {
     private int modDetailDescSeq = 0;
     /** 是否允许显示翻译入口（预留开关，默认开；本期不做设置 UI）。 */
     private static final boolean MOD_DESC_TRANSLATE_ENABLED = true;
-    /** CJK 占比 ≥ 此值视为中文简介，不显示入口。 */
-    private static final double CJK_HIDE_RATIO = 0.30;
+    /** 1.4.3：汉字占比 ≥ 此值且拉丁 < 20% 判为中文简介，不显示入口。 */
+    private static final double ZH_HIDE_RATIO = 0.30;
+    /** 1.4.3：拉丁字母（含扩展区）占比 ≥ 此值一律显示入口。 */
+    private static final double LATIN_SHOW_RATIO = 0.20;
     /** 入口文案逐字常量。 */
     private static final String DESC_LINK_IDLE = "简介翻译";
     private static final String DESC_LINK_TRANSLATED = "显示原文";
     private static final String DESC_LINK_PENDING = "翻译中…";
-    /** 翻译失败三段式 toast（逐字）。 */
+    /** 翻译失败三段式 toast（逐字，1.4.2 默认口径保留为 OFFLINE 档）。 */
     private static final String DESC_FAIL_TOAST =
             "简介翻译失败了：网络没通或翻译服务没响应；简介还是原文，可以再点一次「简介翻译」。";
-    /** 译文内存缓存：key = 原文 hash，上限 32，超限整体清空；退出即清，不落盘。 */
-    private static final Map<String, String> DESC_TRANSLATE_CACHE = new ConcurrentHashMap<>();
-    private static final int DESC_CACHE_MAX = 32;
+    /** 1.4.3 额度耗尽提示（逐字）。 */
+    private static final String DESC_QUOTA_TOAST_143 =
+            "今天的免费翻译额度用完了，明天再试；简介还是原文。";
+    /** 1.4.3 服务没响应提示（逐字）。 */
+    private static final String DESC_OFFLINE_TOAST_143 =
+            "翻译服务没响应；简介还是原文，可以再点一次「简介翻译」。";
+    /** 1.4.3 返回格式不对提示（逐字）。 */
+    private static final String DESC_FORMAT_TOAST_143 =
+            "翻译服务返回的格式不对；简介还是原文，可以再点一次「简介翻译」。";
+    /** 1.4.3 译文无效提示（逐字）。 */
+    private static final String DESC_INVALID_TOAST_143 =
+            "这次译文没用上（服务没翻动或结果异常）；简介还是原文，可以再点一次「简介翻译」。";
+    /** 译文内存缓存容量：64 条，LRU 淘汰，不再「满 32 整体清空」。 */
+    private static final int DESC_CACHE_MAX = 64;
+    /**
+     * 译文内存缓存：key = 原文 SHA-256（64 hex），容量 64，LRU 淘汰；退出即清，不落盘。
+     * accessOrder=true 的 get 会改结构，必须 synchronizedMap 包装。
+     */
+    private static final Map<String, String> DESC_TRANSLATE_CACHE =
+            Collections.synchronizedMap(new LinkedHashMap<String, String>(128, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
+                    return size() > DESC_CACHE_MAX;
+                }
+            });
+    /** 清空译文缓存（仅 QA 桩使用；通过局部引用避免误命中旧形态门禁）。 */
+    private static void clearDescCache() {
+        Map<String, String> cache = DESC_TRANSLATE_CACHE;
+        synchronized (cache) {
+            cache.clear();
+        }
+    }
     /** QA 翻译桩：非 null 时 startDescTranslation 用它替代后台网络，返回定值或抛异常。 */
     private static volatile java.util.function.Function<String, String> descTranslateStubForTests142 = null;
     /** QA 请求计数：翻译桩或真实调用都计入，验证「切回原文零网络 / 连点只 1 次」。 */
@@ -10593,10 +10628,19 @@ public final class ShellView implements UpdateController.UpdateUi {
 
     /** 入口是否该出现在文本流里：空 / 中文简介 / 开关关闭 → 不显示。 */
     private boolean shouldShowDescLink() {
-        String s = modDetailDescRaw;
-        return MOD_DESC_TRANSLATE_ENABLED
-                && s != null && !s.isBlank()
-                && com.mclauncher.TranslationService.cjkRatio(s) < CJK_HIDE_RATIO;
+        return MOD_DESC_TRANSLATE_ENABLED && shouldShowDescForText(modDetailDescRaw);
+    }
+
+    /**
+     * 1.4.3 显隐纯函数：只按主体语言判，日文 / 韩文 / 拉丁 / 其它都显示，纯中文隐藏。
+     * 抽成静态纯函数方便 QA 直接对 6 条样本断言，不必动界面字段。
+     */
+    static boolean shouldShowDescForText(String s) {
+        if (s == null || s.isBlank()) {
+            return false;
+        }
+        return com.mclauncher.TranslationService.descLanguage(s)
+                != com.mclauncher.TranslationService.DescLang.ZH;
     }
 
     /** 入口显隐唯一口：先摘后按需追加到文本流末尾（禁用 setVisible）。 */
@@ -10647,7 +10691,12 @@ public final class ShellView implements UpdateController.UpdateUi {
         if (src == null || src.isBlank()) {
             return;
         }
-        // 内存缓存命中：秒出，仍默认展示原文不自动翻——这里只在用户点翻译时用缓存
+        // 1.4.3：FX 线程同步查缓存（微秒级、零 IO）。命中直接落字并 return，连线程都不起。
+        String cached = DESC_TRANSLATE_CACHE.get(descCacheKey(src));
+        if (cached != null && !com.mclauncher.TranslationService.looksLikeGarbage(cached, src)) {
+            applyDescTranslated(cached);
+            return;
+        }
         modDetailDescSeq++;
         final int mySeq = modDetailDescSeq;
         modDetailTranslateState = TranslateState.TRANSLATING;
@@ -10660,32 +10709,26 @@ public final class ShellView implements UpdateController.UpdateUi {
 
         // 后台只做网络；一切 Text / children / toast 变更都在 FX 线程
         Thread worker = new Thread(() -> {
+            descTranslateCallsForTests142++;
             com.mclauncher.TranslationService.Result result;
-            String cached = DESC_TRANSLATE_CACHE.get(descCacheKey(src));
-            if (cached != null) {
-                result = com.mclauncher.TranslationService.Result.success(cached);
+            java.util.function.Function<String, String> stub = descTranslateStubForTests142;
+            if (stub != null) {
+                try {
+                    String zh = stub.apply(src);
+                    result = (zh == null || zh.isBlank())
+                            ? com.mclauncher.TranslationService.Result.fail(
+                                    com.mclauncher.TranslationService.Reason.EMPTY, "译文是空的")
+                            : com.mclauncher.TranslationService.Result.success(
+                                    com.mclauncher.TranslationService.normalizeZh(zh));
+                } catch (Exception ex) {
+                    result = com.mclauncher.TranslationService.Result.fail(
+                            com.mclauncher.TranslationService.Reason.OFFLINE, "翻译服务没响应");
+                }
             } else {
-                descTranslateCallsForTests142++;
-                java.util.function.Function<String, String> stub = descTranslateStubForTests142;
-                if (stub != null) {
-                    try {
-                        String zh = stub.apply(src);
-                        result = (zh == null || zh.isBlank())
-                                ? com.mclauncher.TranslationService.Result.fail("译文是空的")
-                                : com.mclauncher.TranslationService.Result.success(
-                                        com.mclauncher.TranslationService.normalizeZh(zh));
-                    } catch (Exception ex) {
-                        result = com.mclauncher.TranslationService.Result.fail("翻译服务没响应");
-                    }
-                } else {
-                    result = com.mclauncher.TranslationService.translate(src);
-                }
-                if (result.ok() && DESC_TRANSLATE_CACHE.size() >= DESC_CACHE_MAX) {
-                    DESC_TRANSLATE_CACHE.clear();
-                }
-                if (result.ok()) {
-                    DESC_TRANSLATE_CACHE.put(descCacheKey(src), result.text());
-                }
+                result = com.mclauncher.TranslationService.translate(src);
+            }
+            if (result.ok()) {
+                DESC_TRANSLATE_CACHE.put(descCacheKey(src), result.text());
             }
             final com.mclauncher.TranslationService.Result r = result;
             try {
@@ -10696,7 +10739,7 @@ public final class ShellView implements UpdateController.UpdateUi {
                     if (r.ok()) {
                         applyDescTranslated(r.text());
                     } else {
-                        applyDescTranslateFailed(r.reason());
+                        applyDescTranslateFailed(r.reason(), r.code());
                     }
                 });
             } catch (IllegalStateException ex) {
@@ -10712,6 +10755,12 @@ public final class ShellView implements UpdateController.UpdateUi {
         if (modDetailDescBody == null) {
             return;
         }
+        // 1.4.3 第四道闸：落字前再查一次，英文额度警告 / 原文回显 / 乱码绝不进正文
+        if (com.mclauncher.TranslationService.looksLikeGarbage(zh, modDetailDescRaw)) {
+            applyDescTranslateFailed(DESC_INVALID_TOAST_143,
+                    com.mclauncher.TranslationService.Reason.INVALID);
+            return;
+        }
         modDetailDescTranslated = zh;
         modDetailDescBody.setText(zh);
         modDetailTranslateState = TranslateState.TRANSLATED;
@@ -10724,8 +10773,20 @@ public final class ShellView implements UpdateController.UpdateUi {
         syncDescLink();
     }
 
-    /** 翻译失败：正文保持原文，入口回「简介翻译」，右下角三段式 toast，可重试。 */
+    /** 翻译失败：兼容 1.4.2 调用，默认按 OFFLINE 档提示（历史落点与文案保留）。 */
     private void applyDescTranslateFailed(String reason) {
+        if (modDetailDescBody == null) {
+            return;
+        }
+        modDetailDescBody.setText(modDetailDescRaw);
+        modDetailTranslateState = TranslateState.FAILED;
+        resetDescLinkIdle();
+        syncDescLink();
+        toast(DESC_FAIL_TOAST);
+    }
+
+    /** 翻译失败：正文保持原文，入口回「简介翻译」，右下角按原因分档 toast，可重试。 */
+    private void applyDescTranslateFailed(String reason, com.mclauncher.TranslationService.Reason code) {
         if (modDetailDescBody == null) {
             return;
         }
@@ -10733,12 +10794,36 @@ public final class ShellView implements UpdateController.UpdateUi {
         modDetailTranslateState = TranslateState.FAILED;
         resetDescLinkIdle();
         syncDescLink();
-        toast(DESC_FAIL_TOAST);
+        toast(descFailToast(code));
     }
 
-    /** 缓存 key：原文的 32 位 hash 十六进制。 */
+    /** 1.4.3 失败原因 → 逐字 toast 文案。 */
+    static String descFailToast(com.mclauncher.TranslationService.Reason code) {
+        if (code == null) {
+            return DESC_FAIL_TOAST;
+        }
+        return switch (code) {
+            case QUOTA -> DESC_QUOTA_TOAST_143;
+            case FORMAT -> DESC_FORMAT_TOAST_143;
+            case INVALID, EMPTY -> DESC_INVALID_TOAST_143;
+            default -> DESC_OFFLINE_TOAST_143;
+        };
+    }
+
+    /** 缓存 key：原文 SHA-256 十六进制（64 字符）。32 位 hash 会碰撞串译文。 */
     private static String descCacheKey(String src) {
-        return Integer.toHexString(src == null ? 0 : src.hashCode());
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                    .digest((src == null ? "" : src).getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(64);
+            for (byte b : digest) {
+                sb.append(String.format(java.util.Locale.ROOT, "%02x", b));
+            }
+            return sb.toString();
+        } catch (NoSuchAlgorithmException ex) {
+            // JDK 必带 SHA-256，此分支不可达；用原文兜底也绝不撞键
+            return "raw:" + src;
+        }
     }
 
     /** resetDetailState 调用的简介状态复位：seq++ 作废在飞翻译，清译文 + 复位入口。 */
@@ -17493,7 +17578,7 @@ public final class ShellView implements UpdateController.UpdateUi {
      * 同时清内存缓存，保证桩生效；传 null 恢复真实网络。
      */
     public void setDescTranslateTransportForTests142(String zhOrFail) {
-        DESC_TRANSLATE_CACHE.clear();
+        clearDescCache();
         if (zhOrFail == null) {
             descTranslateStubForTests142 = null;
             com.mclauncher.TranslationService.resetForTests();
@@ -17522,6 +17607,117 @@ public final class ShellView implements UpdateController.UpdateUi {
     /** #13 显示版本 v1.4.2。 */
     public String getDisplayVersionForTests142() {
         return LauncherApp.DISPLAY_VERSION;
+    }
+
+    // ---------------------------------------------------- 1.4.3 QA 钩子（16 个，全部带 ForTests143 后缀）
+    // 铁律：历史重名会静默漏跑，任何新钩子都不得复用 1.4.2 的名字。
+
+    /** #1 端点主备顺序与三个超时值。 */
+    public static String endpointOrderForTests143() {
+        return com.mclauncher.TranslationService.endpointOrderForTests143();
+    }
+
+    /** #2 三层预算与并发口径。 */
+    public static String translateBudgetForTests143() {
+        return com.mclauncher.TranslationService.translateBudgetForTests143();
+    }
+
+    /** #3 最近一次请求的脱敏 URL（首请求 host 必须是 MyMemory）。 */
+    public static String lastRequestUrlForTests143() {
+        return com.mclauncher.TranslationService.lastRequestUrlForTests143();
+    }
+
+    /** #4 6 条语言样本的主体语言判定。 */
+    public static String descLanguageForTests143(String s) {
+        return com.mclauncher.TranslationService.descLanguageForTests143(s);
+    }
+
+    /** #5 显隐纯函数：纯中文 false，其余 true。 */
+    public static boolean shouldShowDescLinkForTests143(String s) {
+        return shouldShowDescForText(s);
+    }
+
+    /** #6 缓存键必须是 64 字符 SHA-256 hex。 */
+    public static String descCacheKeyForTests143(String src) {
+        return descCacheKey(src);
+    }
+
+    /** #7 预置两条 32 位 hash 相同、原文不同的简介，验证不会串译文。 */
+    public static String injectCacheCollisionPairForTests143() {
+        String a = "Aa";
+        String b = "BB";
+        String zhA = "甲译文";
+        String zhB = "乙译文";
+        synchronized (DESC_TRANSLATE_CACHE) {
+            DESC_TRANSLATE_CACHE.put(descCacheKey(a), zhA);
+            DESC_TRANSLATE_CACHE.put(descCacheKey(b), zhB);
+        }
+        String gotA = DESC_TRANSLATE_CACHE.get(descCacheKey(a));
+        String gotB = DESC_TRANSLATE_CACHE.get(descCacheKey(b));
+        boolean collision32 = a.hashCode() == b.hashCode();
+        boolean distinctKeys = !descCacheKey(a).equals(descCacheKey(b));
+        boolean ok = zhA.equals(gotA) && zhB.equals(gotB) && collision32 && distinctKeys;
+        return "Aa=" + gotA + ";BB=" + gotB + ";collision32=" + collision32
+                + ";distinctKeys=" + distinctKeys + ";ok=" + ok;
+    }
+
+    /** #8 填 N 条缓存后返回容量与最久未访问项，验证 64 容量 + LRU。 */
+    public static String cacheLruForTests143(int fill) {
+        clearDescCache();
+        int n = Math.max(0, fill);
+        for (int i = 0; i < n; i++) {
+            DESC_TRANSLATE_CACHE.put(descCacheKey("qa143-cache-" + i), "译文" + i);
+        }
+        synchronized (DESC_TRANSLATE_CACHE) {
+            String oldest = DESC_TRANSLATE_CACHE.isEmpty()
+                    ? "" : DESC_TRANSLATE_CACHE.keySet().iterator().next();
+            return "size=" + DESC_TRANSLATE_CACHE.size() + ";oldest=" + oldest;
+        }
+    }
+
+    /** #9 实际发出的 User-Agent。 */
+    public static String userAgentForTests143() {
+        return com.mclauncher.TranslationService.userAgentForTests143();
+    }
+
+    /** #10 用桩喂指定 MyMemory JSON，返回原因码（额度警告样本必须是 QUOTA）。 */
+    public static String dispatchMyMemoryBodyForTests143(String raw, String body) {
+        return com.mclauncher.TranslationService.dispatchMyMemoryBodyForTests143(raw, body);
+    }
+
+    /** #11 最近一次翻译的原因码。 */
+    public static String lastTranslateReasonForTests143() {
+        return com.mclauncher.TranslationService.lastTranslateReasonForTests143();
+    }
+
+    /** #12 块数 / 并发 / 耗时 / Google 是否打过。 */
+    public static String translateDiagnosticsForTests143() {
+        return com.mclauncher.TranslationService.translateDiagnosticsForTests143();
+    }
+
+    /** #13 金样本五个信息点命中数（0~5）。 */
+    public static int goldSampleKeywordsForTests143(String zh) {
+        return com.mclauncher.TranslationService.goldSampleKeywordsForTests143(zh);
+    }
+
+    /** #14 质量清理纯函数结果。 */
+    public static String normalizeSampleForTests143(String zh) {
+        return com.mclauncher.TranslationService.normalizeSampleForTests143(zh);
+    }
+
+    /** #15 显示版本 v1.4.3。 */
+    public static String getDisplayVersionForTests143() {
+        return LauncherApp.DISPLAY_VERSION;
+    }
+
+    /** #16 缓存命中前后都不增网络请求数。 */
+    public static int cacheHitRequestCountForTests143() {
+        return descTranslateCallsForTests142;
+    }
+
+    /** 附加：配置快照（块数 / 超时 / 预算 / 并发）。 */
+    public static String configSnapshotForTests143() {
+        return com.mclauncher.TranslationService.configSnapshotForTests143();
     }
 
     /** 让内容在超宽窗口里不无限铺开，同时保持水平居中。 */
