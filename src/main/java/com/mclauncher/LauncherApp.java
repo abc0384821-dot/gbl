@@ -13,10 +13,10 @@ import java.nio.file.Path;
 public class LauncherApp extends Application {
 
     /** 版本号。界面状态栏与打包脚本的 APP_VERSION 都以此为准，改版本只改这一处。 */
-    public static final String VERSION = "1.4.3";
+    public static final String VERSION = "1.4.4";
 
     /** 构建批次号。用于自动更新判断新旧，用户无需关心。 */
-    public static final String BUILD = "1.4.3";
+    public static final String BUILD = "1.4.4";
 
     /** 界面展示版本号：带 v 前缀的完整版本号（如 v1.0.1），窗口标题与状态栏都用它。 */
     public static final String DISPLAY_VERSION = "v" + VERSION;
@@ -428,6 +428,15 @@ public class LauncherApp extends Application {
     public static final String FP_1_4_3 =
             "GBL 1.4.3 直连秒翻·全语种自动识·术语保真";
     static { System.err.println("[app] " + FP_1_4_3); }
+
+    /**
+     * 1.4.4 指纹：MyMemory 同一语言对错误（源=目标）不再误报「免费额度用完」，
+     * 按 responseDetails 区分额度/同语言/其它错误，中英混排里中文块原样保留、英文照译。
+     * 独立真实字符串常量（进 class 常量池），历史指纹一条不删不改。勿改这串字。
+     */
+    public static final String FP_1_4_4 =
+            "GBL 1.4.4 同语言不误报额度·中英混排照译";
+    static { System.err.println("[app] " + FP_1_4_4); }
 
     private static final double MIN_WIDTH = 680;
     private static final double MIN_HEIGHT = 460;
