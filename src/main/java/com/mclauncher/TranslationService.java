@@ -183,6 +183,8 @@ public final class TranslationService {
         FORMAT,
         /** 免费额度用完或服务侧配额告警。 */
         QUOTA,
+        /** 源语言与目标语言相同（MyMemory 403 同一语言对），原文已是中文、无需翻译。 */
+        SAME_LANGUAGE,
         /** 译文被判定无效（回显 / 乱码 / 段落被压扁）。 */
         INVALID,
         /** 原文或译文为空。 */
@@ -504,6 +506,11 @@ public final class TranslationService {
                 ctx.endpoint = "mymemory";
                 Result parsed = translatedOfMyMemory(body);
                 if (!parsed.ok()) {
+                    // 1.4.4：源=目标（原文已是中文）不是故障，把原文作为本块译文直接返回，
+                    // 这样中英混排里被 autodetect 判成中文的块原样保留，其余块照常翻译。
+                    if (parsed.code() == Reason.SAME_LANGUAGE) {
+                        return chunk;
+                    }
                     ctx.reason = parsed.code().name();
                     // 额度告警是终局判定，不再走备用端点（否则英文警告可能被当成备用译文）
                     if (parsed.code() == Reason.QUOTA) {
@@ -1141,20 +1148,35 @@ public final class TranslationService {
             if (!(parsed instanceof Map<?, ?> root)) {
                 return Result.fail(Reason.FORMAT, "翻译服务返回的格式不对");
             }
+            // 1.4.4：先取 responseDetails，非 200 时按 details 分档，绝不一律 QUOTA。
+            Object detailObj = root.get("responseDetails");
+            String details = detailObj instanceof String ds ? ds : "";
+            int statusCode = 200;
             Object status = root.get("responseStatus");
-            if (status instanceof Number number && number.intValue() != 200) {
-                return Result.fail(Reason.QUOTA, "翻译服务返回状态 " + number.intValue());
-            }
-            if (status instanceof String rawStatus) {
-                int code;
+            if (status instanceof Number number) {
+                statusCode = number.intValue();
+            } else if (status instanceof String rawStatus) {
                 try {
-                    code = Integer.parseInt(rawStatus.trim());
+                    statusCode = Integer.parseInt(rawStatus.trim());
                 } catch (NumberFormatException ex) {
                     return Result.fail(Reason.FORMAT, "翻译服务返回的格式不对");
                 }
-                if (code != 200) {
-                    return Result.fail(Reason.QUOTA, "翻译服务返回状态 " + code);
+            }
+            if (statusCode != 200) {
+                // 额度特征优先：含 QUOTA / FREE TRANSLATIONS / DAILY LIMIT / MYMEMORY WARNING 等。
+                if (isQuotaWarning(details)) {
+                    return Result.fail(Reason.QUOTA, "今天的免费翻译额度用完了，明天再试；简介还是原文。");
                 }
+                // 源=目标：MyMemory 拒绝同语言对，原文已是中文，无需翻译，绝不是额度问题。
+                String upper = details.toUpperCase(Locale.ROOT);
+                if (upper.contains("PLEASE SELECT TWO DISTINCT LANGUAGES")
+                        || upper.contains("TWO DISTINCT LANGUAGES")
+                        || upper.contains("SAME LANGUAGE")) {
+                    return Result.fail(Reason.SAME_LANGUAGE, "源语言与目标语言相同，原文已是中文，无需翻译");
+                }
+                // 其它非 200（无效语言对 / 服务临时错误）：按格式错误处理，绝不误报额度。
+                return Result.fail(Reason.FORMAT, "翻译服务返回状态 " + statusCode
+                        + (details.isEmpty() ? "" : "：" + details));
             }
             Object data = root.get("responseData");
             if (!(data instanceof Map<?, ?> dataMap)) {
@@ -1325,6 +1347,38 @@ public final class TranslationService {
         GOOGLE_COOLDOWN_UNTIL = 0L;
         LAST_REQUEST_URL = "";
         LAST_REASON = "OK";
+    }
+
+    // ------------------------------------------------------------------ QA 钩子（1.4.4）
+    // 命名一律带 144 后缀，绝不复用历史名字（历史重名会静默漏跑）。
+
+    /**
+     * QA：直接把 MyMemory JSON 喂给解析层，返回原因码名。不触发任何网络与备用端点。
+     * 用于证明「非 200 按 responseDetails 分流」而非一律 QUOTA：
+     * 同一语言对错误返回 SAME_LANGUAGE，额度警告返回 QUOTA，其它错误返回 FORMAT。
+     */
+    public static String myMemoryReasonForTests144(String body) {
+        return translatedOfMyMemory(body).code().name();
+    }
+
+    /** QA：喂指定 MyMemory JSON 走完整 translate，返回本次原因码名。 */
+    public static String dispatchMyMemoryBodyForTests144(String raw, String body) {
+        Transport previous = transport;
+        Transport previousGoogle = googleTransport;
+        Function<String, String> previousStub = translateStub;
+        try {
+            translateStub = null;
+            transport = (url, timeout) -> body;
+            googleTransport = (url, timeout) -> {
+                throw new IOException("QA stub: no fallback");
+            };
+            translate(raw);
+            return LAST_REASON;
+        } finally {
+            transport = previous;
+            googleTransport = previousGoogle;
+            translateStub = previousStub;
+        }
     }
 
     /** 供 QA 检查当前块数上限与超时配置（只读快照，历史 1.4.2 探针保留）。 */
