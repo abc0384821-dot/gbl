@@ -2,6 +2,7 @@ package com.mclauncher.ui;
 
 import com.mclauncher.GameEntry;
 import com.mclauncher.GameLauncher;
+import com.mclauncher.LaunchDiagnosis;
 import com.mclauncher.GameScanner;
 import com.mclauncher.LauncherApp;
 import com.mclauncher.LibFetcher;
@@ -396,6 +397,10 @@ public final class ShellView implements UpdateController.UpdateUi {
     private ToggleSwitch autoUpdateToggle;
     private ToggleSwitch closeAfterLaunchToggle;
     private TextField gameMemoryField;
+    /** 1.4.5：游戏内存「自动 / 手动」分段控件与自动态灰字推荐值。 */
+    private Pane autoMemBtn;
+    private Pane manualMemBtn;
+    private Label autoMemHintLabel;
     private TextField concurrentDownloadsField;
     private ComboBox<String> downloadSourceSelect;
 
@@ -14966,9 +14971,9 @@ public final class ShellView implements UpdateController.UpdateUi {
                 row("自动更新",
                         "开启后自动提示新版本；关掉则只在手动检查时提示。",
                         autoUpdateToggle()),
-                row("游戏内存 (MB)",
-                        "给游戏分配的内存，一般不用改；内存小调小、想流畅调大。",
-                        gameMemoryField()),
+                row("游戏内存",
+                        "自动按电脑内存分配，推荐大多数玩家；也可切到手动自己指定（MB）。",
+                        gameMemoryModeControl()),
                 row("并发下载数",
                         "同时下载的任务数，网络慢就调小。",
                         concurrentDownloadsField()),
@@ -15779,6 +15784,63 @@ public final class ShellView implements UpdateController.UpdateUi {
     }
 
     /**
+     * 1.4.5：游戏内存「自动 / 手动」二选一。复用现有 .seg-btn 分段药丸
+     * （theme.css 深浅双主题均已定义，方形圆角），不新增控件类、不加依赖。
+     * 切模式即时落盘、不弹确认；自动态右侧灰字显示当前推荐值，不写「？」。
+     */
+    private Node gameMemoryModeControl() {
+        HBox box = new HBox(10);
+        box.setAlignment(Pos.CENTER_LEFT);
+
+        Pane autoBtn = segBtn("自动分配（推荐）");
+        Pane manualBtn = segBtn("手动指定");
+        autoBtn.setOnMouseClicked(e -> setGameMemoryAuto(true));
+        manualBtn.setOnMouseClicked(e -> setGameMemoryAuto(false));
+        this.autoMemBtn = autoBtn;
+        this.manualMemBtn = manualBtn;
+
+        autoMemHintLabel = new Label("");
+        autoMemHintLabel.getStyleClass().addAll("setting-desc", "auto-mem-hint");
+
+        // 手动输入框保留原来的解析与校验逻辑：只认正整数，非法忽略，保留上一合法值
+        Node manualField = gameMemoryField();
+        box.getChildren().addAll(autoBtn, manualBtn, autoMemHintLabel, manualField);
+        refreshMemoryUi();
+        return box;
+    }
+
+    /** 切模式：即时落盘，不弹确认；手动值永久保留，切回来就能看到原值。 */
+    private void setGameMemoryAuto(boolean auto) {
+        if (settings.gameMemoryAuto() == auto) {
+            return;
+        }
+        settings = settings.withGameMemoryAuto(auto);
+        commitSettings();
+        refreshMemoryUi();
+    }
+
+    /** 按当前模式回填：药丸选中态、手动框显隐、自动态灰字推荐值。 */
+    private void refreshMemoryUi() {
+        if (autoMemBtn == null || manualMemBtn == null) {
+            return;
+        }
+        boolean auto = settings.gameMemoryAuto();
+        autoMemBtn.getStyleClass().remove("selected");
+        manualMemBtn.getStyleClass().remove("selected");
+        (auto ? autoMemBtn : manualMemBtn).getStyleClass().add("selected");
+        if (gameMemoryField != null) {
+            gameMemoryField.setVisible(!auto);
+            gameMemoryField.setManaged(!auto);
+        }
+        if (autoMemHintLabel != null) {
+            int mb = GameLauncher.currentAutoMemoryMb();
+            autoMemHintLabel.setText("自动约 " + (mb / 1024) + "G");
+            autoMemHintLabel.setVisible(auto);
+            autoMemHintLabel.setManaged(auto);
+        }
+    }
+
+    /**
      * 并发下载数：写入下载池大小上限。
      * 非法（空 / 非数字 / <=0）输入忽略，保留上一份合法值；实际生效点在
      * {@link com.mclauncher.Net} 的下载线程池（启动时读取该设置）。
@@ -16087,6 +16149,7 @@ public final class ShellView implements UpdateController.UpdateUi {
         if (gameMemoryField != null) {
             gameMemoryField.setText(Integer.toString(settings.gameMemoryMb()));
         }
+        refreshMemoryUi();   // 1.4.5：按当前模式回填药丸 / 手动框显隐 / 自动推荐值
         if (concurrentDownloadsField != null) {
             concurrentDownloadsField.setText(Integer.toString(settings.maxConcurrentDownloads()));
         }
@@ -16559,15 +16622,20 @@ public final class ShellView implements UpdateController.UpdateUi {
                     closeLaunchOverlay();
                     // 0.8.6 D5：朋友那种「点了启动没反应、也没有报错」多半死在准备阶段（缺 Java / 缺库），
                     // 以前提示只会误导去下载页重装版本，现在直接把取证入口指出来。
-                    showLaunchFailed(blocked.getMessage(),
-                            "点「导出诊断」保存文件，可附到反馈中，里面有排查需要的信息。");
+                    // 1.4.5：原始技术消息只进控制台技术细节，红色原因区只放人话
+                    appendConsole("[技术细节] " + blocked.getMessage() + "\n");
+                    LaunchDiagnosis.Report r = LaunchDiagnosis.explainPrepare(
+                            blocked.getMessage(), "BLOCKED", currentVersion);
+                    showLaunchFailed(r.title() + "\n" + r.advice(), DIAG_HINT145);
                 });
             } catch (Exception ex) {
                 launchPrepareDone = true;
                 Platform.runLater(() -> {
                     closeLaunchOverlay();
-                    showLaunchFailed("启动前出了点问题：" + ex,
-                            "点「导出诊断」保存文件，可附到反馈中，里面有排查需要的信息。");
+                    appendConsole("[技术细节] " + ex + "\n");
+                    LaunchDiagnosis.Report r = LaunchDiagnosis.explainPrepare(
+                            ex, "PREPARE", currentVersion);
+                    showLaunchFailed(r.title() + "\n" + r.advice(), DIAG_HINT145);
                 });
             } finally {
                 // r4：启动线程无论正常 / 取消 / 异常都要退订数值总线，finally 双保险，
@@ -16636,10 +16704,9 @@ public final class ShellView implements UpdateController.UpdateUi {
                 System.err.println("[launch] 启动准备已 " + stalledSeconds
                         + " 秒没有收到进度推进，强制收尾");
                 closeLaunchOverlay();   // 关遮罩 + 复位按钮 + 退订 LaunchProgress
-                showLaunchFailed("启动准备停滞：已 " + stalledSeconds + " 秒没有收到进度更新"
-                                + "（正常补依赖/资源会持续刷新进度，不会被中断）。",
-                        "可以在「下载」页切换下载源后重试；还不行就点控制台的「导出诊断」保存日志。"
-                                + "（账号凭据异常也可能，若刚换过账号可到「账号」页重新登录一次。）");
+                LaunchDiagnosis.Report r = LaunchDiagnosis.explainPrepareStall(
+                        stalledSeconds, currentVersion);
+                showLaunchFailed(r.title() + "\n" + r.advice(), DIAG_HINT145);
             });
         }, "gbl-launch-timeout");
         watchdog.setDaemon(true);
@@ -16676,8 +16743,10 @@ public final class ShellView implements UpdateController.UpdateUi {
             // 进程都没起来时 logs/crash-reports 一定是空的，靠 launch-info.txt 取证。
             launching = false;
             refreshLaunchButton();
-            showLaunchFailed("游戏进程没拉起来：" + ex,
-                    "点「导出诊断」保存文件，可用于反馈。");
+            appendConsole("[技术细节] " + ex + "\n");
+            LaunchDiagnosis.Report r = LaunchDiagnosis.explainPrepare(
+                    ex, "PROCESS_START", currentVersion);
+            showLaunchFailed(r.title() + "\n" + r.advice(), DIAG_HINT145);
             return null;
         }
         setConsoleStatus("游戏正在运行 " + plan.id());
@@ -16894,9 +16963,24 @@ public final class ShellView implements UpdateController.UpdateUi {
         };
     }
 
-    /** 保持旧调用点兼容：版本没装好这类失败沿用原来的引导。 */
+    /** 1.4.5：四处准备阶段失败统一用的中性下一步，不再一律引导重装版本（A7）。 */
+    private static final String DIAG_HINT145 = "点「导出诊断」把这次的日志保存下来，可用于反馈。";
+    /** 1.4.5：单参 showLaunchFailed 的中性默认 hint。 */
+    private static final String DEFAULT_HINT145 = DIAG_HINT145;
+
+    /** 1.4.5：默认 hint 改中性；确实属于版本没装好的调用点显式传版本引导。 */
     private void showLaunchFailed(String reason) {
-        showLaunchFailed(reason, "去「下载」页装好这个版本再启动");
+        showLaunchFailed(reason, DEFAULT_HINT145);
+    }
+
+    /** 1.4.5 ForTests145：返回单参默认 hint 常量，断言不再是旧误导句（A7）。 */
+    public static String showLaunchFailedHintForTests145() {
+        return DEFAULT_HINT145;
+    }
+
+    /** 1.4.5 ForTests145：读当前红色原因区文字，供 UI 集成断言（A1–A4）。 */
+    public String consoleReasonTextForTests145() {
+        return consoleReason == null ? "" : consoleReason.getText();
     }
 
     /** 0.8.6：不同失败原因给不同的下一步，别把所有故障都甩给「重装版本」。 */
