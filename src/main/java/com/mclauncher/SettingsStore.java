@@ -94,8 +94,10 @@ public final class SettingsStore {
     private final boolean launchOnBoot;
     /** 自动更新（0.9.6）：开则启动后异步查一次更新；关则完全不查。默认开。 */
     private final boolean autoUpdate;
-    /** 分配给游戏的最大内存（MB）（0.9.6）。默认 2048。 */
+    /** 分配给游戏的最大内存（MB）（0.9.6）。默认 2048。手动模式的目标值，永久保值。 */
     private final int gameMemoryMb;
+    /** 游戏内存是否自动分配（1.4.5）：默认 true；老配置缺键按 true，手动值仍完整保留。 */
+    private final boolean gameMemoryAuto;
     /** 同时下载的最大并发数（0.9.6）。默认 4。 */
     private final int maxConcurrentDownloads;
     /** 启动游戏后是否关闭启动器（0.9.6）。默认关。 */
@@ -120,7 +122,7 @@ public final class SettingsStore {
                           String currentGame, DownloadSource downloadSource,
                           String cfApiKey, String javaPath, boolean configCorrupted,
                           boolean launchOnBoot, boolean autoUpdate, int gameMemoryMb,
-                          int maxConcurrentDownloads, boolean closeAfterLaunch,
+                          boolean gameMemoryAuto, int maxConcurrentDownloads, boolean closeAfterLaunch,
                           boolean buttonEffects, boolean autoDownloadJava) {
         this.theme = theme;
         this.reduceMotion = reduceMotion;
@@ -133,6 +135,7 @@ public final class SettingsStore {
         this.launchOnBoot = launchOnBoot;
         this.autoUpdate = autoUpdate;
         this.gameMemoryMb = gameMemoryMb;
+        this.gameMemoryAuto = gameMemoryAuto;
         this.maxConcurrentDownloads = maxConcurrentDownloads;
         this.closeAfterLaunch = closeAfterLaunch;
         this.buttonEffects = buttonEffects;
@@ -142,7 +145,7 @@ public final class SettingsStore {
     /** 出厂设置：跟随系统 / 有动效 / 按钮特效开 / 关闭即退出 / 没选游戏 / 官方下载源 / 无 CF key / 不指定 Java。 */
     public static SettingsStore defaults() {
         return new SettingsStore(ThemeMode.SYSTEM, false, false, null, DownloadSource.OFFICIAL,
-                null, "", false, false, true, 2048, 4, false, true, true);
+                null, "", false, false, true, 2048, true, 4, false, true, true);
     }
 
     /**
@@ -170,7 +173,7 @@ public final class SettingsStore {
         Map<String, Object> map = readObject();
         if (map == null) {
             return new SettingsStore(ThemeMode.SYSTEM, false, false, null,
-                    DownloadSource.OFFICIAL, null, "", true, false, true, 2048, 4, false, true, true);
+                    DownloadSource.OFFICIAL, null, "", true, false, true, 2048, true, 4, false, true, true);
         }
         return new SettingsStore(
                 parseTheme(map.get("theme")),
@@ -184,6 +187,7 @@ public final class SettingsStore {
                 parseBool(map, "launchOnBoot"),
                 parseBoolDefaultTrue(map, "autoUpdate"),   // 0.9.9 r6：老配置缺键默认开
                 parseInt(map, "gameMemoryMb", 2048),
+                parseBoolDefaultTrue(map, "gameMemoryAuto"),   // 1.4.5：老配置缺键默认自动，手动值原样保留
                 parseInt(map, "maxConcurrentDownloads", 4),
                 parseBool(map, "closeAfterLaunch"),
                 parseBoolDefaultTrue(map, "buttonEffects"),   // 1.0.7：老配置缺键默认开
@@ -213,9 +217,22 @@ public final class SettingsStore {
         return autoUpdate;
     }
 
-    /** 分配给游戏的最大内存（MB）。 */
+    /** 分配给游戏的最大内存（MB）。手动模式的目标值，自动模式下不读它。 */
     public int gameMemoryMb() {
         return gameMemoryMb;
+    }
+
+    /** 游戏内存是否自动分配（1.4.5）：默认 true，老配置缺键也按 true。 */
+    public boolean gameMemoryAuto() {
+        return gameMemoryAuto;
+    }
+
+    /** 换游戏内存分配模式（1.4.5）。同值返回 this，沿用 withCfApiKey 口径。 */
+    public SettingsStore withGameMemoryAuto(boolean on) {
+        return on == gameMemoryAuto ? this
+                : new SettingsStore(theme, reduceMotion, closeToTray, currentGame, downloadSource,
+                        cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb,
+                        on, maxConcurrentDownloads, closeAfterLaunch, buttonEffects, autoDownloadJava);
     }
 
     /** 同时下载的最大并发数。 */
@@ -308,32 +325,32 @@ public final class SettingsStore {
     public SettingsStore withAutoDownloadJava(boolean on) {
         return on == autoDownloadJava ? this
                 : new SettingsStore(theme, reduceMotion, closeToTray, currentGame, downloadSource,
-                        cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb,
+                        cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb, gameMemoryAuto,
                         maxConcurrentDownloads, closeAfterLaunch, buttonEffects, on);
     }
 
     public SettingsStore withTheme(ThemeMode mode) {
         return new SettingsStore(mode, reduceMotion, closeToTray, currentGame, downloadSource,
-                cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb,
+                cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb, gameMemoryAuto,
                 maxConcurrentDownloads, closeAfterLaunch, buttonEffects, autoDownloadJava);
     }
 
     public SettingsStore withReduceMotion(boolean on) {
         return new SettingsStore(theme, on, closeToTray, currentGame, downloadSource,
-                cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb,
+                cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb, gameMemoryAuto,
                 maxConcurrentDownloads, closeAfterLaunch, buttonEffects, autoDownloadJava);
     }
 
     public SettingsStore withCloseToTray(boolean on) {
         return new SettingsStore(theme, reduceMotion, on, currentGame, downloadSource,
-                cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb,
+                cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb, gameMemoryAuto,
                 maxConcurrentDownloads, closeAfterLaunch, buttonEffects, autoDownloadJava);
     }
 
     /** 换开机自启开关（0.9.6）。 */
     public SettingsStore withLaunchOnBoot(boolean v) {
         return new SettingsStore(theme, reduceMotion, closeToTray, currentGame, downloadSource,
-                cfApiKey, javaPath, configCorrupted, v, autoUpdate, gameMemoryMb,
+                cfApiKey, javaPath, configCorrupted, v, autoUpdate, gameMemoryMb, gameMemoryAuto,
                 maxConcurrentDownloads, closeAfterLaunch, buttonEffects, autoDownloadJava);
     }
 
@@ -341,27 +358,27 @@ public final class SettingsStore {
     public SettingsStore withAutoUpdate(boolean v) {
         return new SettingsStore(theme, reduceMotion, closeToTray, currentGame, downloadSource,
                 cfApiKey, javaPath, configCorrupted, launchOnBoot, v, gameMemoryMb,
-                maxConcurrentDownloads, closeAfterLaunch, buttonEffects, autoDownloadJava);
+                gameMemoryAuto, maxConcurrentDownloads, closeAfterLaunch, buttonEffects, autoDownloadJava);
     }
 
     /** 换游戏最大内存（MB）（0.9.6）。 */
     public SettingsStore withGameMemoryMb(int v) {
         return new SettingsStore(theme, reduceMotion, closeToTray, currentGame, downloadSource,
                 cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, v,
-                maxConcurrentDownloads, closeAfterLaunch, buttonEffects, autoDownloadJava);
+                gameMemoryAuto, maxConcurrentDownloads, closeAfterLaunch, buttonEffects, autoDownloadJava);
     }
 
     /** 换同时下载最大并发数（0.9.6）。 */
     public SettingsStore withMaxConcurrentDownloads(int v) {
         return new SettingsStore(theme, reduceMotion, closeToTray, currentGame, downloadSource,
-                cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb,
+                cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb, gameMemoryAuto,
                 v, closeAfterLaunch, buttonEffects, autoDownloadJava);
     }
 
     /** 换启动游戏后是否关闭启动器（0.9.6）。 */
     public SettingsStore withCloseAfterLaunch(boolean v) {
         return new SettingsStore(theme, reduceMotion, closeToTray, currentGame, downloadSource,
-                cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb,
+                cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb, gameMemoryAuto,
                 maxConcurrentDownloads, v, buttonEffects, autoDownloadJava);
     }
 
@@ -373,7 +390,7 @@ public final class SettingsStore {
      */
     public SettingsStore withButtonEffects(boolean v) {
         return new SettingsStore(theme, reduceMotion, closeToTray, currentGame, downloadSource,
-                cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb,
+                cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb, gameMemoryAuto,
                 maxConcurrentDownloads, closeAfterLaunch, v, autoDownloadJava);
     }
 
@@ -382,7 +399,7 @@ public final class SettingsStore {
         String trimmed = (key == null || key.isBlank()) ? null : key.trim();
         return java.util.Objects.equals(trimmed, cfApiKey) ? this
                 : new SettingsStore(theme, reduceMotion, closeToTray, currentGame, downloadSource,
-                        trimmed, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb,
+                        trimmed, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb, gameMemoryAuto,
                         maxConcurrentDownloads, closeAfterLaunch, buttonEffects, autoDownloadJava);
     }
 
@@ -392,7 +409,7 @@ public final class SettingsStore {
         // 值没变就返回自己：界面拿它去跑「要不要写盘」，同值不写能省掉一次无意义的落盘
         return java.util.Objects.equals(trimmed, currentGame) ? this
                 : new SettingsStore(theme, reduceMotion, closeToTray, trimmed, downloadSource,
-                        cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb,
+                        cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb, gameMemoryAuto,
                         maxConcurrentDownloads, closeAfterLaunch, buttonEffects, autoDownloadJava);
     }
 
@@ -401,7 +418,7 @@ public final class SettingsStore {
         DownloadSource want = source == null ? DownloadSource.OFFICIAL : source;
         return want == downloadSource ? this
                 : new SettingsStore(theme, reduceMotion, closeToTray, currentGame, want,
-                        cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb,
+                        cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb, gameMemoryAuto,
                         maxConcurrentDownloads, closeAfterLaunch, buttonEffects, autoDownloadJava);
     }
 
@@ -413,7 +430,7 @@ public final class SettingsStore {
         String want = (path == null || path.isBlank()) ? "" : path.trim();
         return java.util.Objects.equals(want, javaPath) ? this
                 : new SettingsStore(theme, reduceMotion, closeToTray, currentGame, downloadSource,
-                        cfApiKey, want, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb,
+                        cfApiKey, want, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb, gameMemoryAuto,
                         maxConcurrentDownloads, closeAfterLaunch, buttonEffects, autoDownloadJava);
     }
 
@@ -436,6 +453,7 @@ public final class SettingsStore {
         map.put("launchOnBoot", launchOnBoot);
         map.put("autoUpdate", autoUpdate);
         map.put("gameMemoryMb", gameMemoryMb);
+        map.put("gameMemoryAuto", gameMemoryAuto);
         map.put("maxConcurrentDownloads", maxConcurrentDownloads);
         map.put("closeAfterLaunch", closeAfterLaunch);
         map.put("buttonEffects", buttonEffects);
