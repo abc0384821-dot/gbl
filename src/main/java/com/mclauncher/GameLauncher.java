@@ -567,34 +567,91 @@ public final class GameLauncher {
      *
      * <p>不传 -Xmx 时 HotSpot 默认最大堆 = 物理内存 1/4（封顶 8G）。低内存机器上这足够
      * 让操作系统开始 swap，MC 退出（JVM 释放大块堆 + 驱动收尾）时整桌鼠标都动不了——
-     * 用户报的「关闭游戏后卡死」大半是这个。默认上限优先取用户设置 {@code gameMemoryMb()}（MB）；
-     * 设置无效（<=0）时按物理内存给个保守上限；版本自带 -Xmx 不覆盖。
+     * 用户报的「关闭游戏后卡死」大半是这个。1.4.5 起分两条路：自动模式按物理内存查分档表
+     * （{@link #autoMemoryMb(long)}），手动模式读用户设置的 {@code gameMemoryMb()}；
+     * 版本自带 -Xmx 永远最高优先、绝不覆盖。
      */
     private static void addHeapCap(List<String> argv) {
-        // 1) 版本 / 用户显式的 -Xmx 优先级最高：argv 里已经带了就绝对不覆盖
+        // 1) 版本 / 用户显式的 -Xmx 优先级最高：argv 里已经带了就绝对不覆盖（M7）
         for (String a : argv) {
             if (a.startsWith("-Xmx")) {
                 return;                     // 版本 jvmArgs 自带了，别动
             }
         }
-
-        // 2) 设置项里的堆上限（MB）。> 0 时作为默认上限，单位是兆（-Xmx<mb>m）
-        int mb = SettingsStore.get().gameMemoryMb();
-        if (mb > 0) {
-            argv.add("-Xmx" + mb + "m");    // 例如 2048 → -Xmx2048m
+        SettingsStore settings = SettingsStore.get();
+        // 2) 自动模式：不读手动值，按物理内存分档，统一出 m（1.4.5，M4/M5）
+        if (settings.gameMemoryAuto()) {
+            argv.add("-Xmx" + autoMemoryMb(totalPhysicalMemoryBytes()) + "m");
             return;
         }
+        // 3) 手动模式：读原值原样输出（M3）；<=0 的老配置沿用自动兜底
+        int mb = settings.gameMemoryMb();
+        if (mb > 0) {
+            argv.add("-Xmx" + mb + "m");
+        } else {
+            argv.add("-Xmx" + autoMemoryMb(totalPhysicalMemoryBytes()) + "m");
+        }
+    }
 
-        // 3) 兜底（设置项无效 / <=0）：按物理内存给保守上限，跟旧逻辑一致
-        long total = totalPhysicalMemoryBytes();
-        long gb = total <= 0 ? 0 : total / (1024L * 1024 * 1024);
-        long cap;
-        if (gb <= 0) cap = 4;               // 读不到内存就给个稳妥默认（26.x 也跑得动）
-        else if (gb <= 4) cap = 2;
-        else if (gb <= 8) cap = 3;
-        else if (gb <= 16) cap = 4;
-        else cap = 6;                       // 再大也别给满，留点给系统和启动器
-        argv.add("-Xmx" + cap + "G");
+    /**
+     * 自动分配推荐值（MB）：纯函数，入参是物理内存字节数，相同入参恒定输出（1.4.5）。
+     *
+     * <p>分档沿用 addHeapCap 的老兜底表，但用字节数直接比较而不是整除 GB：
+     * 这样「刚好 4G」归 2G、「刚过 4G」归 3G，与架构设计 §3.2 的 9 条测试向量逐条一致。
+     * 出口统一夹到 [1024, 8192]，防御读不到内存 / 极端机器的离谱值。
+     */
+    static int autoMemoryMb(long physicalBytes) {
+        long gib = 1024L * 1024 * 1024;
+        if (physicalBytes <= 0) {
+            return 4096;   // 读不到内存 → 4G（沿用旧兜底，26.x 也跑得动）
+        }
+        int mb;
+        if (physicalBytes <= 4L * gib) {
+            mb = 2048;     // ≤4G  → 2G
+        } else if (physicalBytes <= 8L * gib) {
+            mb = 3072;     // ≤8G  → 3G
+        } else if (physicalBytes <= 16L * gib) {
+            mb = 4096;     // ≤16G → 4G
+        } else {
+            mb = 6144;     // >16G → 6G，不按整机内存线性放大
+        }
+        return Math.max(1024, Math.min(8192, mb));
+    }
+
+    /** 当前机器自动推荐的堆上限（MB）。设置页灰字用它显示「自动：约 3G」。 */
+    public static int currentAutoMemoryMb() {
+        return autoMemoryMb(totalPhysicalMemoryBytes());
+    }
+
+    // ---- 1.4.5 ForTests145 纯函数钩子（不改产品行为） ----
+    public static int autoMemoryMbForTests145(long physicalBytes) {
+        return autoMemoryMb(physicalBytes);
+    }
+
+    /** 返回 addHeapCap 会追加的 -Xmx 串，不碰 argv（M3/M4）。 */
+    public static String heapCapForTests145(boolean auto, int manualMb, long physicalBytes) {
+        if (auto || manualMb <= 0) {
+            return "-Xmx" + autoMemoryMb(physicalBytes) + "m";
+        }
+        return "-Xmx" + manualMb + "m";
+    }
+
+    /** 版本自带 -Xmx 时 addHeapCap 直接 return，不追加任何东西 → 返回 null（M7）。 */
+    public static String heapCapRespectsExplicitForTests145() {
+        List<String> argv = new ArrayList<>();
+        argv.add("-Xmx2G");
+        addHeapCap(argv);
+        return argv.size() == 1 ? null : argv.get(1);
+    }
+
+    public static int currentAutoMemoryMbForTests145() {
+        return currentAutoMemoryMb();
+    }
+
+    /** 1.4.5 ForTests145：自动值是否落在硬边界内（M5 断言用）。 */
+    public static boolean autoMemoryInRangeForTests145(long physicalBytes) {
+        int mb = autoMemoryMb(physicalBytes);
+        return mb >= 1024 && mb <= 8192;
     }
 
     /**
