@@ -519,6 +519,13 @@
     -fx-wrap-text: true;
 }
 
+/* 1.4.5 内存自动分配推荐值：承载「当前会分配多少内存」的实质信息，
+   浅底用 #667085（对白底 4.97:1，达 WCAG AA），不全局改 .setting-desc，
+   避免影响其它设置行的次级说明。深色规则见 .dark 段。 */
+.setting-desc.auto-mem-hint {
+    -fx-text-fill: #667085;
+}
+
 /* Region 默认不占位：不显式给 1px 高，这条分隔线等于没插 */
 .setting-sep {
     -fx-background-color: #eef1f6;
@@ -1329,6 +1336,11 @@
        一起吞掉，导致深色下所有说明文字都被染成了亮绿 #7ee2a0（与上方注释写的
        "#b3bfcd" 不符，也让"自定义文字颜色"漏掉这批字）。这里按注释原意拆开：
        说明字用等级灰（#a7b2c0，深底上约 8.9:1），状态绿单独一条。 */
+    -fx-text-fill: #a7b2c0;
+}
+
+/* 1.4.5 内存自动分配推荐值：深底沿用等级灰 #a7b2c0（对 #171d26 约 7.88:1）。 */
+.dark .setting-desc.auto-mem-hint {
     -fx-text-fill: #a7b2c0;
 }
 
