@@ -13,6 +13,9 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * 1.4.6：外置皮肤站（CSL / LittleSkin）按玩家名取皮肤的单一入口。
  *
+ * <p>1.4.7 冻结：删「离线账号皮肤来源」时本类一行不动 —— 房间玩家列表按名取皮肤
+ * （1.3.1 老功能）靠 {@link #fetchByCslName}；勿随皮肤来源一起删。
+ *
  * <p>约定抄 HMCL {@code Skin.Type.LITTLE_SKIN} 与 GBL 原 {@code RoomSkinCache.loadFromCsl}：
  * {@code GET <base>/csl/<玩家名>.json} → 取 {@code textures.default.hash}（没有则
  * {@code textures.slim.hash}）→ {@code GET <base>/textures/<hash>} 拿 PNG。
