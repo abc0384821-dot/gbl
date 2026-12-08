@@ -626,7 +626,13 @@ public final class MultiplayerPage {
         playerListRows.getStyleClass().add("mp-player-list-rows");
         playerListEmpty.getStyleClass().add("mp-player-list-empty");
         playerListBox.getStyleClass().add("mp-player-list");
-        playerListBox.getChildren().addAll(playerListTitle, playerListRows, playerListEmpty);
+        // 1.4.6：头像按玩家名从外置站取；游戏世界内互看的前提在这里说清楚。
+        // 不动 RoomSkinCache 调用，也不动 .mp-player-dot 绿点占位门禁。
+        Label skinHint = new Label(
+                "头像按玩家名从外置站取；游戏世界里互相看到皮肤，需要双方认同一套皮肤站认证。");
+        skinHint.getStyleClass().addAll("setting-desc", "mp-skin-hint");
+        skinHint.setWrapText(true);
+        playerListBox.getChildren().addAll(playerListTitle, playerListRows, skinHint, playerListEmpty);
         setShown(playerListEmpty, false);
     }
 
