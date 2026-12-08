@@ -13,10 +13,10 @@ import java.nio.file.Path;
 public class LauncherApp extends Application {
 
     /** 版本号。界面状态栏与打包脚本的 APP_VERSION 都以此为准，改版本只改这一处。 */
-    public static final String VERSION = "1.4.6";
+    public static final String VERSION = "1.4.7";
 
     /** 构建批次号。用于自动更新判断新旧，用户无需关心。 */
-    public static final String BUILD = "1.4.6";
+    public static final String BUILD = "1.4.7";
 
     /** 界面展示版本号：带 v 前缀的完整版本号（如 v1.0.1），窗口标题与状态栏都用它。 */
     public static final String DISPLAY_VERSION = "v" + VERSION;
@@ -454,6 +454,14 @@ public class LauncherApp extends Application {
             "GBL 1.4.6 离线皮肤联机可见·外置站同名角色";
     static { System.err.println("[app] " + FP_1_4_6); }
 
+    /**
+     * 1.4.7 指纹：自有加载界面（六场景统一入口）+ 全头像 3D + 所有新动画低配降级。
+     * 独立真实字符串常量（进 class 常量池），历史指纹一条不删不改。勿改这串字。
+     */
+    public static final String FP_1_4_7 =
+            "GBL 1.4.7 自有加载界面·全头像3D·低配降级";
+    static { System.err.println("[app] " + FP_1_4_7); }
+
     private static final double MIN_WIDTH = 680;
     private static final double MIN_HEIGHT = 460;
 
@@ -554,6 +562,9 @@ public class LauncherApp extends Application {
         stage.setMinHeight(MIN_HEIGHT);
         stage.centerOnScreen();
         stage.show();
+        // 1.4.7：加载层已在 createScene 末尾显示，窗口第一帧就看得见；show 之后投一个 hide，
+        // 覆盖 show 前后用户真正看得见的初始化窗口。300ms 最短显示由组件内部兜底，不阻塞 FX 线程。
+        javafx.application.Platform.runLater(shell::hideLoading);
         // 0.9.8：万一上次更新其实没覆盖成功，别再让界面默默停在旧版本号。
         checkLastUpdateStamp(stage);
         // C5：窗口显示成功后再置位，避免「先置位后初始化」在懒建失败时把窗口卡死。
