@@ -447,24 +447,31 @@ public final class GameLauncher {
 
         // 离线账号选了非默认皮肤：起一个本地皮肤服务 + 注入 authlib-injector，
         // 让游戏把离线账号当成「已认证」加载自定义皮肤（游戏内显示，别人看不到）。
+        // 1.4.6：只把来源词与失败文案换成人话；下面的注入链（server / javaAgentArg /
+        // authUserType="mojang" / token 兜底 / cleanup.add(stop)）行为原样保留。
         if (account != null && account.type == AccountStore.Type.OFFLINE
                 && SkinStore.needsLocalSkin(account)) {
+            String sourceNote = offlineSkinSourceNote(account);
             try {
-                byte[] skin = SkinStore.skinBytes(account);
-                LocalSkinServer srv = new LocalSkinServer(
-                        authUuid, player, skin, SkinStore.model(account));
-                srv.start();
-                argv.add(AuthlibInjector.javaAgentArg(srv.baseUrl(), onProgress));
-                authUserType = "mojang";
-                if (authToken == null || authToken.isBlank()) {
-                    authToken = "gbl-offline-skin";
+                byte[] skin = resolveOfflineSkinBytes(account);
+                if (skin == null || skin.length == 0) {
+                    notes.add(offlineSkinMissNote(sourceNote));
+                } else {
+                    LocalSkinServer srv = new LocalSkinServer(
+                            authUuid, player, skin, SkinStore.model(account));
+                    srv.start();
+                    argv.add(AuthlibInjector.javaAgentArg(srv.baseUrl(), onProgress));
+                    authUserType = "mojang";
+                    if (authToken == null || authToken.isBlank()) {
+                        authToken = "gbl-offline-skin";
+                    }
+                    cleanup.add(srv::stop);
+                    notes.add("已为离线账号注入本地皮肤服务（" + sourceNote
+                            + "，游戏内显示自定义皮肤）");
                 }
-                cleanup.add(srv::stop);
-                notes.add("已为离线账号注入本地皮肤服务（游戏内显示自定义皮肤）");
             } catch (Exception ex) {
-                notes.add("皮肤组件没准备好（" + (ex.getMessage() == null ? "原因未知" : ex.getMessage())
-                        + "）：这一局先用默认史蒂夫皮肤，不影响进游戏。下一步：检查网络后重启启动器再试；"
-                        + "如果是从朋友那儿传来的皮肤，可在皮肤管理里用「从朋友导入」重新导入皮肤礼包。");
+                // 1.4.6：不再把 ex.getMessage() 拼进界面——它可能是 IOException 类名 / java.lang.* / 堆栈。
+                notes.add(offlineSkinMissNote(sourceNote));
             }
         }
 
@@ -3074,8 +3081,50 @@ public final class GameLauncher {
         return map;
     }
 
+    /**
+     * 1.4.6：离线账号本次要喂给 {@link LocalSkinServer} 的皮肤字节。
+     * 本地来源走 {@link SkinStore#skinBytes}；外置站来源直接走 {@link CslSkinSource}
+     * 按名取 PNG——取不到返回 null，让启动流程说人话并回默认史蒂夫，而不是把空字节喂给游戏。
+     */
+    private static byte[] resolveOfflineSkinBytes(AccountStore.Account account) {
+        if (account == null) {
+            return null;
+        }
+        String source = SkinStore.get(account).source;
+        if (SkinStore.isCslSource(source)) {
+            CslSkinSource.CslResult result = CslSkinSource.fetchByCslName(
+                    account.name, SkinStore.cslBaseOf(source));
+            return result == null ? null : result.png();
+        }
+        try {
+            byte[] local = SkinStore.skinBytes(account);
+            return (local == null || local.length == 0) ? null : local;
+        } catch (IOException | RuntimeException ex) {
+            return null;
+        }
+    }
+
+    /** 1.4.6：离线皮肤来源的人话词，只用于提示文案，绝不拼异常类名或堆栈。 */
+    private static String offlineSkinSourceNote(AccountStore.Account account) {
+        if (account == null) {
+            return "本地皮肤";
+        }
+        return SkinStore.isCslSource(SkinStore.get(account).source)
+                ? "外置皮肤站同名角色" : "本地皮肤";
+    }
+
+    /** 1.4.6：取皮肤失败时的中文提示（原因 + 下一步），沿用 1.4.5「说人话」口径。 */
+    private static String offlineSkinMissNote(String sourceNote) {
+        return "皮肤组件没准备好（" + sourceNote
+                + "没就绪）：这一局先用默认史蒂夫皮肤，不影响进游戏。下一步：检查网络后重启启动器再试；"
+                + "如果是从朋友那儿传来的皮肤，可在皮肤管理里用「从朋友导入」重新导入皮肤礼包。";
+    }
+
     /** 离线 uuid：MC 要 32 位无横线 hex，拿玩家名直接造（官方也是这么算的）。 */
     private static String uuidOf(String player) {
+        // 1.4.6 冻结：这是存档索引（playerdata/<uuid>.dat、服务器白名单 / OP 列表都按它索引），
+        // 算法 = MD5(名字小写) 32 位无横线。勿改成 UUID.nameUUIDFromBytes("OfflinePlayer:"+name)，
+        // 否则老档找不到自己的玩家数据（背包 / 位置丢失）。行为零改动。
         try {
             byte[] digest = MessageDigest.getInstance("MD5")
                     .digest(player.trim().toLowerCase(Locale.ROOT).getBytes(StandardCharsets.UTF_8));
