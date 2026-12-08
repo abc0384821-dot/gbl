@@ -33,7 +33,6 @@ import com.mclauncher.ThemeStore;
 import com.mclauncher.TraySupport;
 import com.mclauncher.SingleInstance;
 import com.mclauncher.AccountStore;
-import com.mclauncher.CslSkinSource;
 import com.mclauncher.LittleSkinAuth;
 import com.mclauncher.LittleSkinSkin;
 import com.mclauncher.SkinStore;
@@ -945,6 +944,17 @@ public final class ShellView implements UpdateController.UpdateUi {
     // 启动加载层（v0.5）：点「启动游戏」到游戏真正起来之间盖住界面的一张卡片，
     // 挡操作、能取消。见 buildLaunchOverlay / startGame
     private Node launchLayer = null;
+    /**
+     * 1.4.7：启动层判活布尔标记。旧 launchLayer 节点永久不显示（避免双卡重影），
+     * 但看门狗仍需要一个「启动遮罩开着没」的真值源；心跳令牌 / launchAborted 全部不动。
+     */
+    private final AtomicBoolean launchOverlayActive = new AtomicBoolean(false);
+    /** 1.4.7：统一加载层（构造于 createScene，只挂 centerHost），六类加载场景唯一入口的底层。 */
+    private GblLoadingOverlay loading;
+    /** 1.4.7：账号卡 3D 头像实例；换皮 / 换账号先 dispose 再建，防共享自转泄漏。 */
+    private GblAvatar3D userHead3d;
+    /** 1.4.7：账号卡头像容器，里面放 3D 节点或 2D 兜底 ImageView。 */
+    private StackPane userHeadBox;
 
     // 账号（v0.5.2）：当前选中的账号决定进游戏用谁的身份；无账号则进不了游戏
     private AccountStore accountStore = AccountStore.load();
@@ -977,20 +987,14 @@ public final class ShellView implements UpdateController.UpdateUi {
     private String skinPendingModel = "classic";   // 当前预览模型的 classic/slim
     private Button skinClassicBtn, skinSlimBtn;    // 模型分段切换按钮（每次打开重建）
 
-    // 1.4.6：离线账号「皮肤来源」分段控件 + 说明区 + 自定义 CSL 地址（每次打开重建）
-    private Pane skinSrcDefaultBtn, skinSrcOfficialBtn, skinSrcLocalBtn,
-            skinSrcCslBtn, skinSrcCustomCslBtn;
-    private VBox skinSourceNoteBox;
-    private TextField skinCslBaseField;
-    /** 异步预览请求序号：防止慢回调把已切换的来源 / 已关闭的弹窗覆盖。 */
-    private final java.util.concurrent.atomic.AtomicInteger skinPreviewSeq =
-            new java.util.concurrent.atomic.AtomicInteger();
-
     // 1.1.3：LITTLESKIN 账号的服务器真实皮肤（按 uuid 存内存，后台拉取、主线程渲染）
     private final Map<String, LittleSkinSkin.Texture> littleSkinTextures = new HashMap<>();
     private final Set<String> littleSkinInFlight = new HashSet<>();
     private final AtomicBoolean littleSkinFailToasted = new AtomicBoolean(false);  // 失败只提示一次
-    private ImageView littleSkinServerHead;   // 皮肤管理「服务器皮肤」只读卡片的头像
+    private ImageView littleSkinServerHead;   // 皮肤管理「服务器皮肤」只读卡片的 2D 兜底头像
+    /** 1.4.7：服务器皮肤卡的 3D 头像实例与容器。 */
+    private GblAvatar3D littleSkinServerHead3d;
+    private StackPane littleSkinServerHeadBox;
     private Label littleSkinServerDetail;     // 该卡片的模型说明（刷新回来后同步更新）
     private String littleSkinServerUuid;      // 该卡片当前展示的 uuid（刷新回来后对号入座）
 
@@ -1196,6 +1200,9 @@ public final class ShellView implements UpdateController.UpdateUi {
         for (Node hiddenLayer : modalHost.getChildren()) {
             hiddenLayer.setManaged(false);
         }
+        // 1.4.7：统一加载层最后加入 centerHost —— z 序最高、setManaged(false) 不参与布局；
+        // 只盖操作区，左导航 + 顶栏保持可点（遮罩铁律）。
+        loading = new GblLoadingOverlay(centerHost);
         // 0.9.8：按钮涟漪层压在内容之上、toast 之下。整窗只此一层，鼠标完全穿透，
         // 不参与布局、默认不可见；每颗按钮按下时临时丢一个 420ms 的小圆进去。
         rippleLayer = new Pane();
@@ -1208,6 +1215,10 @@ public final class ShellView implements UpdateController.UpdateUi {
 
         // 主题：深色彩套在 shell 上，CSS 里用后代选择器覆盖，root 自己不用再动
         applyTheme();
+        // 1.4.7：首次显示加载层。节点已在 scene 树里，stage.show() 第一帧就看得见；
+        // LauncherApp 在 show() 之后投 hideLoading，300ms 最短窗口防闪。
+        showLoading(new GblLoadingOverlay.GblLoadingSpec("正在启动", "正在准备启动器",
+                "第一次打开要准备界面和资源，请稍等。", true, false, null));
         // 「跟随系统」在系统主题切换后，得等下一次窗口重新拿到焦点才重算——
         // 不做轮询，系统主题本来也不是每秒变一次
         stage.focusedProperty().addListener((obs, ov, nv) -> {
@@ -1840,13 +1851,17 @@ public final class ShellView implements UpdateController.UpdateUi {
         VBox.setVgrow(navSpacer, Priority.ALWAYS);
         nav.getChildren().add(navSpacer);
 
+        userHeadBox = new StackPane();
+        userHeadBox.setPrefSize(34, 34);
+        userHeadBox.setMinSize(34, 34);
         userHead = new ImageView();
         userHead.setFitWidth(34);
         userHead.setFitHeight(34);
         userHead.setSmooth(false);
+        userHeadBox.getChildren().add(userHead);
         userName = new Label("无账号");
         userName.getStyleClass().add("user-name");
-        userCard.getChildren().addAll(userHead, userName);
+        userCard.getChildren().addAll(userHeadBox, userName);
         userCard.setAlignment(Pos.CENTER_LEFT);
         userCard.setPadding(new Insets(10, 12, 10, 12));
         userCard.getStyleClass().add("user-card");
@@ -1928,24 +1943,113 @@ public final class ShellView implements UpdateController.UpdateUi {
         }
     }
 
-    /** 账号卡头像：按当前账号皮肤渲染头部（无账号用默认史蒂夫）。 */
+    // ------------------------------------------------ 1.4.7 统一加载入口（唯一对外出口）
+
+    /** 显示加载层。新增长时间等待场景必须调用本方法，不得各写各的转圈。 */
+    public void showLoading(GblLoadingOverlay.GblLoadingSpec spec) {
+        if (loading != null) {
+            loading.showLoading(spec);
+        }
+    }
+
+    /** 刷新加载进度。有总量走细进度条，无总量走循环条；后台线程可直接调。 */
+    public void updateLoading(String stage, int done, int total, double ratio) {
+        if (loading != null) {
+            loading.updateLoading(stage, done, total, ratio);
+        }
+    }
+
+    /** 隐藏加载层，内部走 300ms 最短显示窗口，不阻塞 FX 线程。 */
+    public void hideLoading() {
+        if (loading != null) {
+            loading.hideLoading();
+        }
+    }
+
+    /** 账号卡头像：1.4.7 走 3D 小头像（低配退 2D）；换皮前先 dispose 旧实例。 */
     private void refreshUserHead() {
-        if (userHead == null) {
+        if (userHeadBox == null) {
             return;
         }
         AccountStore.Account cur = accountStore.current();
         LittleSkinSkin.Texture tex = littleSkinTexture(cur);
-        userHead.setImage(tex != null ? SkinRender.head(tex.png) : SkinRender.headOf(cur));
+        if (userHead3d != null) {
+            userHead3d.dispose();
+            userHead3d = null;
+        }
+        userHeadBox.getChildren().clear();
+        byte[] png = tex != null ? tex.png : skinBytesOf(cur);
+        String model = tex != null ? tex.model : modelOfAccount(cur);
+        GblAvatar3D avatar = GblAvatar3D.create(png, model, 34, userHeadBox.getScene());
+        if (avatar != null) {
+            userHead3d = avatar;
+            userHeadBox.getChildren().add(avatar.node());
+        } else {
+            userHead.setImage(tex != null ? SkinRender.head(tex.png) : SkinRender.headOf(cur));
+            userHeadBox.getChildren().add(userHead);
+        }
     }
 
-    /** 通用：账号皮肤头部 ImageView（正方形、像素清晰）。 */
-    private ImageView skinHeadView(AccountStore.Account acc, int size) {
+    /** 1.4.7：账号当前皮肤字节（外置账号优先内存里已拉取的服务器皮肤），失败返回 null 走兜底。 */
+    private static byte[] skinBytesOf(AccountStore.Account acc) {
+        if (acc == null) {
+            return null;
+        }
+        try {
+            return SkinStore.skinBytes(acc);
+        } catch (Exception ignore) {
+            return null;
+        }
+    }
+
+    /** 1.4.7：账号当前模型（classic / slim），失败退 classic。 */
+    private static String modelOfAccount(AccountStore.Account acc) {
+        if (acc == null) {
+            return "classic";
+        }
+        try {
+            return SkinStore.model(acc);
+        } catch (Exception ignore) {
+            return "classic";
+        }
+    }
+
+    /** 通用：账号皮肤头部 Node（3D 小头像，低配退清晰 2D；正方形、像素清晰）。 */
+    private Node skinHeadView(AccountStore.Account acc, int size) {
         LittleSkinSkin.Texture tex = littleSkinTexture(acc);
+        byte[] png = tex != null ? tex.png : skinBytesOf(acc);
+        String model = tex != null ? tex.model : modelOfAccount(acc);
+        Scene s = root != null ? root.getScene() : null;
+        Node node = GblAvatar3D.of(png, model, size, s);
+        if (node != null) {
+            return node;
+        }
         ImageView iv = new ImageView(tex != null ? SkinRender.head(tex.png) : SkinRender.headOf(acc));
         iv.setFitWidth(size);
         iv.setFitHeight(size);
         iv.setSmooth(false);
         return iv;
+    }
+
+    /** 1.4.7：服务器皮肤卡换头像：先 dispose 旧的再建新的，低配自动退 2D。 */
+    private void setLittleSkinServerAvatar(byte[] png, String model) {
+        if (littleSkinServerHeadBox == null || littleSkinServerHead == null) {
+            return;
+        }
+        if (littleSkinServerHead3d != null) {
+            littleSkinServerHead3d.dispose();
+            littleSkinServerHead3d = null;
+        }
+        littleSkinServerHeadBox.getChildren().clear();
+        GblAvatar3D avatar = GblAvatar3D.create(png, model, 128,
+                littleSkinServerHeadBox.getScene());
+        if (avatar != null) {
+            littleSkinServerHead3d = avatar;
+            littleSkinServerHeadBox.getChildren().add(avatar.node());
+        } else {
+            littleSkinServerHead.setImage(SkinRender.head(png));
+            littleSkinServerHeadBox.getChildren().add(littleSkinServerHead);
+        }
     }
 
     /** 1.1.3：取内存里已拉到的 LITTLESKIN 真实皮肤；非外置账号 / 尚未拉到返回 null。 */
@@ -1973,6 +2077,9 @@ public final class ShellView implements UpdateController.UpdateUi {
             }
             littleSkinInFlight.add(uuid);
         }
+        // 1.4.7：后台取皮肤期间显示统一加载层（compact 文案），回调里统一隐藏。
+        showLoading(new GblLoadingOverlay.GblLoadingSpec("正在获取皮肤", "正在获取皮肤",
+                "正在从外置账号读取头像皮肤，请稍等。", true, false, null));
         Thread t = new Thread(() -> {
             LittleSkinSkin.Texture result = LittleSkinSkin.fetchTexture(acc, force);
             synchronized (littleSkinInFlight) {
@@ -1980,6 +2087,7 @@ public final class ShellView implements UpdateController.UpdateUi {
             }
             try {
                 Platform.runLater(() -> {
+                    hideLoading();
                     if (result == null) {
                         // 一段连续失败只提示一次，避免断网时每次刷新账号页都弹
                         if (littleSkinFailToasted.compareAndSet(false, true)) {
@@ -1992,8 +2100,8 @@ public final class ShellView implements UpdateController.UpdateUi {
                     refreshUserHead();
                     refreshAccountPage();
                     // 皮肤管理只读卡片正开着且是这个账号 → 同步刷新它的头像
-                    if (littleSkinServerHead != null && uuid.equals(littleSkinServerUuid)) {
-                        littleSkinServerHead.setImage(SkinRender.head(result.png));
+                    if (littleSkinServerHeadBox != null && uuid.equals(littleSkinServerUuid)) {
+                        setLittleSkinServerAvatar(result.png, result.model);
                         if (littleSkinServerDetail != null) {
                             littleSkinServerDetail.setText("当前模型："
                                     + ("slim".equals(result.model) ? "细臂（Alex）" : "经典（Steve）"));
@@ -2146,6 +2254,24 @@ public final class ShellView implements UpdateController.UpdateUi {
             scheduleQueueDrop(item.id(), () -> dropContentDone(item.id()));
         }
         refreshQueueList();
+        // 1.4.7：下载 / 安装期间显示统一加载层，进度走同一套细进度条；队列清空后隐藏。
+        int active = 0;
+        for (DownloadCenter.Item it : DownloadCenter.DEFAULT.items()) {
+            if (it.state() == DownloadCenter.State.QUEUED
+                    || it.state() == DownloadCenter.State.DOWNLOADING) {
+                active++;
+            }
+        }
+        if (active > 0) {
+            showLoading(new GblLoadingOverlay.GblLoadingSpec("正在下载内容", "正在下载或安装内容",
+                    "装完会自动从队列移出，也可以在队列里取消。", false, false, null));
+            double ratio = item.totalBytes() > 0
+                    ? Math.min(1.0, Math.max(0.0, (double) item.doneBytes() / item.totalBytes())) : -1.0;
+            updateLoading(ratio >= 0.0 ? "正在下载 " + item.title() : "正在下载或安装内容",
+                    -1, (int) Math.min(Integer.MAX_VALUE, item.totalBytes()), ratio);
+        } else {
+            hideLoading();
+        }
     }
 
     /** 到点把装完的内容项从队列拿掉（与 {@link #dropDoneItem} 对称）。 */
@@ -2258,9 +2384,16 @@ public final class ShellView implements UpdateController.UpdateUi {
             all[i].setManaged(on);
         }
         // 进游戏管理页 / 五个内容页都刷新同一批 *Body（区块已搬到新页里，方法自带守卫）。
-        if (page == Page.GAMEMGMT || page == Page.MODS || page == Page.MODPACKS
-                || page == Page.RESOURCEPACKS || page == Page.SHADERS || page == Page.WORLDS) {
+        // 1.4.7：重页刷新前显示统一加载层，就绪后隐藏；轻页不打断体验。
+        boolean heavyPage = page == Page.GAMEMGMT || page == Page.MODS || page == Page.MODPACKS
+                || page == Page.RESOURCEPACKS || page == Page.SHADERS || page == Page.WORLDS;
+        if (heavyPage) {
+            showLoading(new GblLoadingOverlay.GblLoadingSpec("正在打开页面",
+                    "正在打开" + pageLabel(page), "正在整理这一页的内容，请稍等。", true, false, null));
+        }
+        if (heavyPage) {
             refreshGameManage();
+            hideLoading();
         }
         // 首次切到多人页时后台拉起联机引擎（非阻塞），构造期绝不下发 / 下载
         if (page == Page.MULTIPLAYER && multiplayerView != null) {
@@ -2275,6 +2408,19 @@ public final class ShellView implements UpdateController.UpdateUi {
         }
         lastShownPage = page;
         fadeIn(all[page.ordinal()]);
+    }
+
+    /** 1.4.7：切页加载层的中文页名，完整显示、不省略。 */
+    private static String pageLabel(Page page) {
+        return switch (page) {
+            case GAMEMGMT -> "游戏管理";
+            case MODS -> "模组";
+            case MODPACKS -> "整合包";
+            case RESOURCEPACKS -> "资源包";
+            case SHADERS -> "光影";
+            case WORLDS -> "世界";
+            default -> "页面";
+        };
     }
 
     // ------------------------------------------------ 1.2.6 弹层跨页隐藏/恢复（全局登记表）
@@ -4001,6 +4147,9 @@ public final class ShellView implements UpdateController.UpdateUi {
         btn.setDisable(true);
         btn.setText("安装中…");
         modDetailStatus.setText("正在安装…");
+        // 1.4.7：提交下载任务前先确保统一加载层已显示，后续进度由 onContentUpdate 接管。
+        showLoading(new GblLoadingOverlay.GblLoadingSpec("正在下载内容",
+                "正在准备安装 " + worldName, "正在准备下载，请稍等。", true, false, null));
         // 0.9.0 R-01/R-02：资源包 / 光影 / 世界统一进 DownloadCenter，异常一律收敛成 FAILED。
         DownloadCenter.Category cat = switch (kind) {
             case RESOURCEPACK -> DownloadCenter.Category.RESOURCEPACK;
@@ -5594,7 +5743,25 @@ public final class ShellView implements UpdateController.UpdateUi {
         littleSkinServerHead.setFitWidth(128);
         littleSkinServerHead.setFitHeight(128);
         littleSkinServerHead.setSmooth(false);
-        VBox preview = new VBox(8, littleSkinServerHead);
+        littleSkinServerHeadBox = new StackPane();
+        littleSkinServerHeadBox.setPrefSize(128, 128);
+        littleSkinServerHeadBox.setMinSize(128, 128);
+        VBox preview = new VBox(8, littleSkinServerHeadBox);
+        // 1.4.7：服务器皮肤卡 3D 头像，低配退 2D；先 dispose 旧实例再建。
+        if (littleSkinServerHead3d != null) {
+            littleSkinServerHead3d.dispose();
+            littleSkinServerHead3d = null;
+        }
+        byte[] serverPng = tex != null ? tex.png : skinBytesOf(acc);
+        GblAvatar3D serverAvatar = GblAvatar3D.create(serverPng,
+                tex != null ? tex.model : modelOfAccount(acc), 128,
+                shell != null ? shell.getScene() : null);
+        if (serverAvatar != null) {
+            littleSkinServerHead3d = serverAvatar;
+            littleSkinServerHeadBox.getChildren().add(serverAvatar.node());
+        } else {
+            littleSkinServerHeadBox.getChildren().add(littleSkinServerHead);
+        }
         preview.setAlignment(Pos.CENTER);
         preview.setMinWidth(240);
 
@@ -5640,10 +5807,6 @@ public final class ShellView implements UpdateController.UpdateUi {
 
     /** 打开某账号的皮肤管理界面：按该账号当前记录初始化选择，并置顶显示（大界面 + 3D 预览）。 */
     private void openSkinManager(AccountStore.Account acc) {
-        System.out.println("[inspect] openSkinManager: acc=" + acc.name
-                + " type=" + acc.type + " inShell="
-                + (shell != null && skinPrompt != null && shell.getChildren().contains(skinPrompt)));
-
         // 1.1.3：外置账号皮肤由服务器管，走只读「服务器皮肤」卡片，不进本地换肤界面
         if (acc.type == AccountStore.Type.LITTLESKIN) {
             openLittleSkinServerSkin(acc);
@@ -5658,11 +5821,9 @@ public final class ShellView implements UpdateController.UpdateUi {
             skinPendingSource = skinPendingCustom != null ? "custom" : cur.source;
         } else {
             skinPendingCustom = null;
-            skinPendingSource = cur.source; // steve | alex | ari | … | gallery:xxx | csl | csl:<base>
+            skinPendingSource = cur.source; // steve | alex | ari | … | gallery:xxx | custom
         }
-        // 1.4.6：外置站同名角色的模型由异步预览回调回填，避免首次打开时网络 IO 卡住 FX 线程。
-        skinPendingModel = SkinStore.isCslSource(skinPendingSource)
-                ? "classic" : SkinStore.model(acc);
+        skinPendingModel = SkinStore.model(acc);
 
         Label title = new Label("皮肤管理 · " + acc.name);
         title.getStyleClass().add("dlg-title");
@@ -5700,56 +5861,6 @@ public final class ShellView implements UpdateController.UpdateUi {
         VBox right = new VBox(12);
         right.setMinWidth(380);
         right.setPrefWidth(420);
-
-        // 1.4.6：离线账号「皮肤来源」分段控件（沿用 .seg-btn），放在皮肤列表上方。
-        // 外置站 / 本地文件各自带一块说明区；账号类型绝不因这里的选择而改。
-        VBox sourceArea = new VBox(8);
-        if (acc.type == AccountStore.Type.OFFLINE) {
-            Label sourceTitle = new Label("皮肤来源");
-            sourceTitle.getStyleClass().add("setting-label");
-
-            HBox sourceRow = new HBox(6);
-            sourceRow.setAlignment(Pos.CENTER_LEFT);
-            skinSrcDefaultBtn = segBtn("默认");
-            skinSrcOfficialBtn = segBtn("内置官方");
-            skinSrcLocalBtn = segBtn("本地文件");
-            skinSrcCslBtn = segBtn("外置皮肤站(LittleSkin)");
-            skinSrcCustomCslBtn = segBtn("自定义CSL地址");
-            java.util.Map<Pane, String> sources = new java.util.LinkedHashMap<>();
-            sources.put(skinSrcDefaultBtn, "steve");
-            sources.put(skinSrcOfficialBtn, "alex");
-            sources.put(skinSrcLocalBtn, "custom");
-            sources.put(skinSrcCslBtn, SkinStore.SOURCE_CSL);
-            sources.put(skinSrcCustomCslBtn, SkinStore.SOURCE_CSL_PREFIX);
-            for (java.util.Map.Entry<Pane, String> e : sources.entrySet()) {
-                Pane btn = e.getKey();
-                btn.setOnMouseClicked(ev -> chooseSkinSource(acc, e.getValue()));
-                sourceRow.getChildren().add(btn);
-            }
-
-            skinCslBaseField = new TextField();
-            skinCslBaseField.setPromptText("CSL 地址，例如 https://littleskin.cn");
-            skinCslBaseField.setText(SkinStore.isCslSource(skinPendingSource)
-                    ? SkinStore.cslBaseOf(skinPendingSource)
-                    : SkinStore.cslBaseOf(SkinStore.SOURCE_CSL));
-            skinCslBaseField.setPrefWidth(300);
-            skinCslBaseField.textProperty().addListener((obs, oldText, now) -> {
-                if (skinSrcCustomCslBtn != null
-                        && skinSrcCustomCslBtn.getStyleClass().contains("selected")) {
-                    String base = now == null ? "" : now.trim();
-                    skinPendingSource = base.isEmpty()
-                            ? SkinStore.SOURCE_CSL : SkinStore.SOURCE_CSL_PREFIX + base;
-                    showSkinSourceNote();
-                    refreshSkinPreview(acc);
-                }
-            });
-            skinCslBaseField.setVisible(false);
-            skinCslBaseField.setManaged(false);
-
-            skinSourceNoteBox = new VBox(6);
-            skinSourceNoteBox.getStyleClass().add("skin-source-note-box");
-            sourceArea.getChildren().addAll(sourceTitle, sourceRow, skinCslBaseField, skinSourceNoteBox);
-        }
 
         // 1.2.8：恢复宽臂 / 细臂分段按钮（0.9.8 r5 曾因官方皮肤误用下线）。
         // 只对「我的皮肤」里自己导入的皮肤开放；官方 / gallery 仍由
@@ -5897,7 +6008,7 @@ public final class ShellView implements UpdateController.UpdateUi {
             }
         });
 
-        right.getChildren().addAll(sourceArea, officialTitle, grid,
+        right.getChildren().addAll(officialTitle, grid,
                 importBtn, customTitle, modelRow, customList, friendSkinRow);
 
         HBox content = new HBox(20, left, rightScroll);
@@ -5948,12 +6059,6 @@ public final class ShellView implements UpdateController.UpdateUi {
         VBox.setVgrow(skinBodyScroll, Priority.ALWAYS);
         skinPromptCard.getChildren().setAll(head, skinBodyScroll, status, buttons);
         syncModelBtns();
-        syncSkinSourceSeg();
-        showSkinSourceNote();
-        if (SkinStore.isCslSource(skinPendingSource)) {
-            // 1.4.6：重开弹窗时补一次异步预览，别让用户看到默认史蒂夫以为没生效。
-            refreshSkinPreview(acc);
-        }
         highlightSelection(grid, customList);
         // 置顶到所有 overlay 之上，避免被其它层盖住而「点了没反应」
         if (shell != null && skinPrompt != null) {
@@ -6126,112 +6231,6 @@ public final class ShellView implements UpdateController.UpdateUi {
         }
     }
 
-    /**
-     * 1.4.6：点「皮肤来源」分段。只改 {@link #skinPendingSource} 的取值，
-     * 绝不改 {@code account.type}——离线账号选了外置站也仍是离线账号。
-     */
-    private void chooseSkinSource(AccountStore.Account acc, String value) {
-        if (skinSrcCustomCslBtn == null) {
-            return;
-        }
-        String next = value;
-        if (SkinStore.SOURCE_CSL_PREFIX.equals(value)) {
-            String base = skinCslBaseField == null ? "" : skinCslBaseField.getText();
-            base = base == null ? "" : base.trim();
-            next = base.isEmpty() ? SkinStore.SOURCE_CSL : SkinStore.SOURCE_CSL_PREFIX + base;
-        }
-        if ("custom".equals(next) && skinPendingCustom == null) {
-            java.util.List<SkinStore.Custom> customs = SkinStore.listCustoms(acc);
-            if (customs.isEmpty()) {
-                toast("还没有本地皮肤。先点「导入自己的 PNG」添加，再选「本地文件」。");
-                return;
-            }
-            skinPendingCustom = customs.get(0);
-            skinPendingModel = skinPendingCustom.model;
-        }
-        skinPendingSource = next;
-        if (!"custom".equals(next)) {
-            skinPendingCustom = null;
-        }
-        syncSkinSourceSeg();
-        syncModelBtns();
-        showSkinSourceNote();
-        refreshSkinPreview(acc);
-    }
-
-    /** 1.4.6：把当前来源反映到分段药丸选中态与自定义地址输入框显隐。 */
-    private void syncSkinSourceSeg() {
-        if (skinSrcDefaultBtn == null) {
-            return;
-        }
-        Pane[] buttons = {skinSrcDefaultBtn, skinSrcOfficialBtn, skinSrcLocalBtn,
-                skinSrcCslBtn, skinSrcCustomCslBtn};
-        for (Pane b : buttons) {
-            b.getStyleClass().remove("selected");
-        }
-        String source = skinPendingSource == null ? "steve" : skinPendingSource;
-        Pane target;
-        if (SkinStore.SOURCE_CSL.equals(source)) {
-            target = skinSrcCslBtn;
-        } else if (source.startsWith(SkinStore.SOURCE_CSL_PREFIX)) {
-            target = skinSrcCustomCslBtn;
-        } else if ("custom".equals(source)) {
-            target = skinSrcLocalBtn;
-        } else if ("steve".equals(source)) {
-            target = skinSrcDefaultBtn;
-        } else {
-            target = skinSrcOfficialBtn;   // alex / 其它内置 key / gallery:*
-        }
-        target.getStyleClass().add("selected");
-        if (skinCslBaseField != null) {
-            boolean customCsl = source.startsWith(SkinStore.SOURCE_CSL_PREFIX);
-            skinCslBaseField.setVisible(customCsl);
-            skinCslBaseField.setManaged(customCsl);
-        }
-    }
-
-    /** 1.4.6：按来源切两块说明区。外置站两段文案逐字照抄，附 LittleSkin 直达按钮。 */
-    private void showSkinSourceNote() {
-        if (skinSourceNoteBox == null) {
-            return;
-        }
-        skinSourceNoteBox.getChildren().clear();
-        String source = skinPendingSource == null ? "steve" : skinPendingSource;
-        if (SkinStore.isCslSource(source)) {
-            Label hint1 = new Label(
-                    "你需要在皮肤站中创建并使用和该离线账户同名的角色。此时离线账户皮肤将显示为皮肤站上对应角色所设置的皮肤。");
-            Label hint2 = new Label(
-                    "要让联机时别人也看到，联机的服务器和对方也要认这一套皮肤站。");
-            for (Label label : new Label[]{hint1, hint2}) {
-                label.getStyleClass().addAll("setting-desc", "skin-source-note");
-                label.setWrapText(true);
-            }
-            Button openBtn = new Button("打开 LittleSkin");
-            openBtn.getStyleClass().add("btn-ghost");
-            openBtn.setMinHeight(30);
-            openBtn.setOnAction(e -> {
-                try {
-                    if (java.awt.Desktop.isDesktopSupported()
-                            && java.awt.Desktop.getDesktop().isSupported(
-                            java.awt.Desktop.Action.BROWSE)) {
-                        java.awt.Desktop.getDesktop().browse(new java.net.URI("https://littleskin.cn"));
-                        return;
-                    }
-                } catch (Throwable ignored) {
-                    // 走下面的系统命令兜底
-                }
-                openInBrowser("https://littleskin.cn");
-            });
-            skinSourceNoteBox.getChildren().addAll(hint1, hint2, openBtn);
-        } else if ("custom".equals(source)) {
-            Label hint = new Label(
-                    "本地皮肤只有你自己能看到。想让联机朋友也看到，请改用『外置皮肤站』");
-            hint.getStyleClass().addAll("setting-desc", "skin-source-note");
-            hint.setWrapText(true);
-            skinSourceNoteBox.getChildren().add(hint);
-        }
-    }
-
     /** 解出当前待定选择对应的皮肤字节。 */
     private byte[] resolvePendingBytes(AccountStore.Account acc) throws IOException {
         if (skinPendingCustom != null) {
@@ -6243,51 +6242,12 @@ public final class ShellView implements UpdateController.UpdateUi {
         if (skinPendingSource.startsWith("gallery:")) {
             return SkinStore.galleryBytes(skinPendingSource);
         }
-        if (SkinStore.isCslSource(skinPendingSource)) {
-            // 1.4.6：同步路径只回占位字节；真实皮肤在 refreshSkinPreview 的 worker 里取，
-            // 避免网络 IO 卡住 FX 线程。离线外置站来源不需要上传字节（只有微软账号上传）。
-            return SkinStore.defaultBytes("steve");
-        }
         return SkinStore.defaultBytes("steve");
     }
 
-    /** 把当前待定选择反映到皮肤预览。外置站来源走 worker + Platform.runLater，不卡 FX 线程。 */
+    /** 把当前待定选择反映到皮肤预览；内置 / 本地直接在 FX 线程换贴图，零网络 IO。 */
     private void refreshSkinPreview(AccountStore.Account acc) {
         if (skin3d == null) {
-            return;
-        }
-        final int seq = skinPreviewSeq.incrementAndGet();
-        if (SkinStore.isCslSource(skinPendingSource)) {
-            final String source = skinPendingSource;
-            final String base = SkinStore.cslBaseOf(source);
-            final String name = acc == null ? "" : acc.name;
-            try {
-                skin3d.setSkin(SkinStore.defaultBytes("steve"), "classic");
-            } catch (IOException ignore) {
-                // 内置资源缺失时保留上一帧预览，不让界面炸。
-            }
-            Thread worker = new Thread(() -> {
-                CslSkinSource.CslResult result = CslSkinSource.fetchByCslName(name, base);
-                javafx.application.Platform.runLater(() -> {
-                    // 来源已切 / 弹窗已关 / 有更新的预览请求：丢弃这次回调，避免串场。
-                    if (seq != skinPreviewSeq.get() || skin3d == null || !source.equals(skinPendingSource)) {
-                        return;
-                    }
-                    if (result == null) {
-                        toast("这次没连上外置皮肤站，预览先保持原样；联网后再点一次皮肤来源重试。");
-                        return;
-                    }
-                    skinPendingModel = "slim".equals(result.model()) ? "slim" : "classic";
-                    syncModelBtns();
-                    try {
-                        skin3d.setSkin(result.png(), skinPendingModel);
-                    } catch (RuntimeException ignore) {
-                        // 站上返回的 PNG 解不开就保留原预览，不把异常甩到 FX 线程。
-                    }
-                });
-            }, "gbl-skin-csl-preview");
-            worker.setDaemon(true);
-            worker.start();
             return;
         }
         try {
@@ -6385,9 +6345,7 @@ public final class ShellView implements UpdateController.UpdateUi {
                 refreshAccountPage();
                 status.setStyle(successTextStyle());
                 String savedNote;
-                if (SkinStore.isCslSource(skinPendingSource)) {
-                    savedNote = "已保存外置皮肤站同名角色（启动游戏时按名字取皮肤，账号类型仍是离线账号）。";
-                } else if ("custom".equals(skinPendingSource)) {
+                if ("custom".equals(skinPendingSource)) {
                     savedNote = "已保存本地皮肤（启动游戏时注入，只有你自己能看到）。";
                 } else {
                     savedNote = "已保存内置皮肤（启动游戏时注入，只有你自己能看到）。";
@@ -6421,6 +6379,12 @@ public final class ShellView implements UpdateController.UpdateUi {
 
     private void closeSkinManager() {
         cancelAllRipples();   // 1.0.5
+        // 1.4.7：服务器皮肤卡 3D 头像先 dispose，共享自转 timer 不再持有已关闭的节点。
+        if (littleSkinServerHead3d != null) {
+            littleSkinServerHead3d.dispose();
+            littleSkinServerHead3d = null;
+        }
+        littleSkinServerHeadBox = null;
         // 1.1.3：服务器皮肤卡片的引用及时摘掉，后台返回时就不会刷到已关闭的界面
         littleSkinServerHead = null;
         littleSkinServerDetail = null;
@@ -6565,6 +6529,8 @@ public final class ShellView implements UpdateController.UpdateUi {
                     if (!launchProgressActive || launchStage == null || launchFill == null) {
                         return;   // 对话框已关 / 节点已重建：丢弃迟到帧，不碰旧 UI
                     }
+                    // 1.4.7：同一帧喂给统一加载层（有总量→细进度条，无总量→循环条）。
+                    updateLoading(stage, done, total, ratio);
                     if (ratio >= 0) {
                         // 确定态：数值比例驱动 fill 宽度，文案带文件数与人类可读字节。
                         stopLaunchIndeterminate();
@@ -6622,20 +6588,24 @@ public final class ShellView implements UpdateController.UpdateUi {
         launchTitle.setText("正在启动 " + versionId);
         launchStage.setText("正在准备…");
         launchRatio.set(0.12);
+        // 1.4.7：启动准备只显示统一加载层（按钮 / Esc 都进 cancelLaunch）。旧 launchLayer
+        // 节点不再 show（双卡重影已修），但对象保留给标题/阶段字段引用；判活改走布尔标记。
+        showLoading(new GblLoadingOverlay.GblLoadingSpec("正在启动 " + versionId,
+                "正在准备游戏", "第一次启动要补依赖库和资源，可能要几分钟；不放心可以点取消。",
+                true, true, this::cancelLaunch));
         // 1.2：新一轮启动从这一刻开始计「无进度」宽限，避免沿用上一轮的旧心跳。
         lastLaunchProgressAt.set(System.nanoTime());
         stopLaunchIndeterminate();       // 上次若停在不确定态，先复位动画
         wireLaunchProgress();            // r4：订阅服务层数值进度总线（关闭时 clear）
         cancelActiveRipplesBeforeOpenModal();   // 1.0.6：开启动层前先清涟漪
-        showOverlayLayer(launchLayer, "launch-overlay");
+        launchOverlayActive.set(true);          // 1.4.7：看门狗判活（旧层永不 show，避免双卡）
     }
 
     /** 收起加载层：进程拉起来（或准备失败）之后调用。 */
     private void closeLaunchOverlay() {
         cancelAllRipples();   // 1.0.5
-        if (launchLayer != null) {
-            hideOverlayLayer(launchLayer, "launch-overlay");
-        }
+        hideLoading();                         // 1.4.7：统一加载层同关（300ms 最短显示由组件兜底）
+        launchOverlayActive.set(false);        // 1.4.7：判活标记同关（旧层本就未显示）
         // r4：所有关闭路径（正常 / 取消 / 异常）都从这里退订，避免 Sink 泄漏持有旧 UI。
         launchProgressActive = false;
         LaunchProgress.clear();
@@ -10938,6 +10908,10 @@ public final class ShellView implements UpdateController.UpdateUi {
             modDetailDescLink.setCursor(javafx.scene.Cursor.DEFAULT);
             modDetailDescLink.setUnderline(false);
         }
+        // 1.4.7：翻译等待期间显示统一加载层（compact），回填 / 失败时隐藏；
+        // 原「翻译中…」入口文字保持不变，双反馈不冲突。
+        showLoading(new GblLoadingOverlay.GblLoadingSpec("正在翻译简介", "正在翻译简介",
+                "正在把上面的外文翻成中文，请稍等。", true, false, null));
 
         // 后台只做网络；一切 Text / children / toast 变更都在 FX 线程
         Thread worker = new Thread(() -> {
@@ -10965,6 +10939,7 @@ public final class ShellView implements UpdateController.UpdateUi {
             final com.mclauncher.TranslationService.Result r = result;
             try {
                 Platform.runLater(() -> {
+                    hideLoading();
                     if (mySeq != modDetailDescSeq) {
                         return;   // 切项目 / 关框 / 重新回填 → 丢弃
                     }
@@ -16879,8 +16854,8 @@ public final class ShellView implements UpdateController.UpdateUi {
 
         // 1.2：看门狗不再按墙钟 90 秒误杀。补依赖 / 补资源 / 全量校验都可能合理超过 90 秒；
         // 现在每 5 秒看一次「进度心跳新鲜度」，只有连续 5 分钟没有任何进度帧/阶段推进才判真卡死。
-        // 真卡死仍走 1.0.9/1.1.1 的 FX 线程强制收尾：判 launchLayer.isVisible() 真实界面状态，
-        // launchEpoch / launchCancelled / launchTimedOut 去重令牌全部保留。
+        // 真卡死仍走 1.0.9/1.1.1 的 FX 线程强制收尾：判 launchOverlayActive 布尔标记
+        // （旧 launchLayer 节点已永不显示），launchEpoch / launchCancelled / launchTimedOut 令牌全部保留。
         Thread watchdog = new Thread(() -> {
             long idleNanos;
             try {
@@ -16910,7 +16885,7 @@ public final class ShellView implements UpdateController.UpdateUi {
                 if (token != launchEpoch || launchCancelled.get() || launchTimedOut.get()) {
                     return;
                 }
-                boolean overlayVisible = launchLayer != null && launchLayer.isVisible();
+                boolean overlayVisible = launchOverlayActive.get();
                 if (!overlayVisible && !launching) {
                     return;   // 遮罩已关、启动中已复位：真的收尾干净了，不误报超时
                 }
