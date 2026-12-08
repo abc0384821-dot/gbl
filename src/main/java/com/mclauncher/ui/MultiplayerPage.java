@@ -114,6 +114,8 @@ public final class MultiplayerPage {
     private final VBox playerListBox = new VBox(6);
     private final Label playerListTitle = new Label("玩家列表");
     private final VBox playerListRows = new VBox(4);
+    /** 1.4.7：房间列表 3D 头像按宿主登记；重建列表 / 离页先 dispose，防共享自转泄漏。 */
+    private final java.util.Map<StackPane, GblAvatar3D> roomAvatars = new java.util.IdentityHashMap<>();
     private final Label playerListEmpty = new Label("等待其他玩家加入…");
 
     // 1.2.4 忙态遮罩：只盖操作区，取消是遮罩层内唯一出口
@@ -478,6 +480,8 @@ public final class MultiplayerPage {
             subscribed = false;
         }
         stopBusyClock();
+        // 1.4.7：离开房间页统一 dispose 房间 3D 头像，再清 RoomSkinCache（老逻辑不动）。
+        disposeRoomAvatars();
         for (Animation a : new ArrayList<>(toastAnimations)) {
             a.stop();
         }
@@ -630,7 +634,7 @@ public final class MultiplayerPage {
         // 不动 RoomSkinCache 调用，也不动 .mp-player-dot 绿点占位门禁。
         Label skinHint = new Label(
                 "头像按玩家名从外置站取；游戏世界里互相看到皮肤，需要双方认同一套皮肤站认证。");
-        skinHint.getStyleClass().addAll("setting-desc", "mp-skin-hint");
+        skinHint.getStyleClass().add("setting-desc");
         skinHint.setWrapText(true);
         playerListBox.getChildren().addAll(playerListTitle, playerListRows, skinHint, playerListEmpty);
         setShown(playerListEmpty, false);
@@ -1131,6 +1135,8 @@ public final class MultiplayerPage {
     private void renderPlayerList(List<String> players, RoomState.State state) {
         List<String> safe = players == null ? List.of() : players;
         setTextIfChanged(playerListTitle, "玩家列表（" + safe.size() + " 人）");
+        // 1.4.7：重建玩家列表前先 dispose 上一批 3D 头像，避免共享自转持有旧节点。
+        disposeRoomAvatars();
         playerListRows.getChildren().clear();
         if (safe.isEmpty()) {
             setShown(playerListEmpty, true);
@@ -1146,24 +1152,21 @@ public final class MultiplayerPage {
             dot.getStyleClass().add("mp-player-dot");
             StackPane avatar = new StackPane(dot);
             avatar.setAlignment(Pos.CENTER);
-            ImageView head = new ImageView();
-            head.getStyleClass().add("mp-player-head");
-            head.setFitWidth(18);
-            head.setFitHeight(18);
-            head.setPreserveRatio(true);
-            head.setSmooth(false);
-            head.setMouseTransparent(true);
-            head.setVisible(false);
-            avatar.getChildren().add(head);
+            // 1.4.7：18px 房间头像也走 3D 小头像（低配退 2D）；绿点占位门禁原样保留。
+            StackPane headBox = new StackPane();
+            headBox.getStyleClass().add("mp-player-head");
+            headBox.setPrefSize(18, 18);
+            headBox.setMinSize(18, 18);
+            headBox.setMaxSize(18, 18);
+            headBox.setMouseTransparent(true);
+            avatar.getChildren().add(headBox);
             byte[] cached = RoomSkinCache.get(name);
             if (cached != null) {
-                head.setImage(SkinRender.head(cached));
-                head.setVisible(true);
+                attachRoomAvatar(headBox, cached);
             } else {
                 RoomSkinCache.loadAsync(name, bytes -> {
-                    if (bytes != null && head.getScene() != null) {
-                        head.setImage(SkinRender.head(bytes));
-                        head.setVisible(true);
+                    if (bytes != null && headBox.getScene() != null) {
+                        attachRoomAvatar(headBox, bytes);
                     }
                 });
             }
@@ -1177,6 +1180,38 @@ public final class MultiplayerPage {
             row.getChildren().add(tag);
             playerListRows.getChildren().add(row);
         }
+    }
+
+    /** 1.4.7：房间 18px 头像换 3D（低配自动退清晰 2D）；换皮先 dispose 旧实例。 */
+    private void attachRoomAvatar(StackPane host, byte[] png) {
+        GblAvatar3D old = roomAvatars.remove(host);
+        if (old != null) {
+            old.dispose();
+        }
+        host.getChildren().clear();
+        GblAvatar3D av = GblAvatar3D.create(png, null, 18, host.getScene());
+        if (av != null) {
+            roomAvatars.put(host, av);
+            host.getChildren().add(av.node());
+        } else {
+            ImageView iv = new ImageView(SkinRender.head(png));
+            iv.setFitWidth(18);
+            iv.setFitHeight(18);
+            iv.setPreserveRatio(true);
+            iv.setSmooth(false);
+            iv.setMouseTransparent(true);
+            host.getChildren().add(iv);
+        }
+    }
+
+    /** 1.4.7：统一 dispose 房间头像（重建列表 / 离页 / 换房都走这里）。 */
+    private void disposeRoomAvatars() {
+        for (GblAvatar3D av : roomAvatars.values()) {
+            if (av != null) {
+                av.dispose();
+            }
+        }
+        roomAvatars.clear();
     }
 
     private static String playerTag(String name, String me, int index, RoomState.State state) {
