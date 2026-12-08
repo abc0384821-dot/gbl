@@ -35,7 +35,10 @@ public final class IdentityBridge {
             String token = account.accessToken == null ? "" : account.accessToken;
             AccountStore.Type type = account.type == null ? AccountStore.Type.OFFLINE : account.type;
             if (type == AccountStore.Type.OFFLINE) {
-                // 离线账号只报名字，不伪造 uuid / 令牌
+                // 离线账号只报名字，不伪造 uuid / 令牌。
+                // 1.4.6 冻结说明：这里清空只供联机引擎（MultiplayerPage）作玩家身份使用；
+                // 游戏内皮肤注入由 GameLauncher 从 account 直接构造，不经过本类，
+                // 所以联机时本地皮肤不因这里的清空而回退。行为零改动，勿动。
                 uuid = "";
                 token = "";
             }
