@@ -307,7 +307,11 @@ public final class Skin3D {
      * 最近邻硬边放大到 512×512：JavaFX 3D 对贴图做双线性过滤，直接喂 64×64 会糊成肉色块。
      * 高清皮肤（128×64 / 256×128）只取标准 64×64 区域，绝不越界写；失败给中性灰占位（非 null）。
      */
-    private static WritableImage sharpTexture(byte[] png) {
+    /**
+     * 1.4.7：提为 public 供轻量 3D 小头像 {@code GblAvatar3D} 复用贴图口径。
+     * 行为零改动：最近邻硬边放大 512×512 + 超大图拒解码 + 灰底兜底全保留。
+     */
+    public static WritableImage sharpTexture(byte[] png) {
         java.awt.image.BufferedImage bi;
         // 0.9.9 P3：ImageIO 解码超大 PNG 抛的是 OutOfMemoryError（Error，catch(Exception) 抓不到），
         // 会直接打爆 JVM。先读 PNG IHDR（字节 16..23 大端宽高）预检，任一维 > 4096 直接放弃解码，
