@@ -29,6 +29,10 @@ import java.util.function.Consumer;
  *
  * <p>jar 从 GitHub 下载一次缓存在 {@code ~/.gbl/cache/}，带 SHA-256 校验，之后都走缓存。
  * 这东西能读到游戏的网络 / 账号交互，必须可信，所以下载后逐字节校验官方发布摘要。
+ *
+ * <p><b>1.4.6 冻结声明：</b>本类下载 / 校验 / {@code javaAgentArg} 行为零改动。离线账号的
+ * 外置站同名角色皮肤经 {@code LocalSkinServer.baseUrl()} 走 {@code javaAgentArg(apiUrl, ...)}
+ * 重载指向本机；外置账号仍走 YGGDRASIL_URL 那一套，两条链路互不影响。
  */
 public final class AuthlibInjector {
 
