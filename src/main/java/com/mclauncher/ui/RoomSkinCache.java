@@ -16,6 +16,9 @@ import java.util.function.Consumer;
 /**
  * 1.3.1：离线联机「玩家列表头像」旁路缓存。
  *
+ * <p>1.4.7 冻结：{@link #loadFromCsl} / {@link #CSL_BASE} / 全部 ForTests 钩子是房间头像能力，
+ * 勿随「离线账号皮肤来源」一起删。
+ *
  * <p>只服务 UI 头像，不碰联机引擎协议、不改 {@code RoomState.StateSnapshot.players}（仍是 List&lt;String&gt;）。
  * key = 规范化玩家名（trim + 小写），{@link ConcurrentHashMap} 保证并发安全。
  *
