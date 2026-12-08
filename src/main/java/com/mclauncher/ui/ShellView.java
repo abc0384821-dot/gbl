@@ -949,11 +949,8 @@ public final class ShellView implements UpdateController.UpdateUi {
      * 但看门狗仍需要一个「启动遮罩开着没」的真值源；心跳令牌 / launchAborted 全部不动。
      */
     private final AtomicBoolean launchOverlayActive = new AtomicBoolean(false);
-    /** 1.4.7：统一加载层（构造于 createScene，只挂 centerHost），六类加载场景唯一入口的底层。 */
-    private GblLoadingOverlay loading;
-    /** 1.4.7：账号卡 3D 头像实例；换皮 / 换账号先 dispose 再建，防共享自转泄漏。 */
-    private GblAvatar3D userHead3d;
-    /** 1.4.7：账号卡头像容器，里面放 3D 节点或 2D 兜底 ImageView。 */
+    // 1.4.8：统一加载层撤除（回 1.4.6）；showLoading/updateLoading/hideLoading 保留空壳不实例化。
+    /** 1.4.8：账号卡头像容器，固定放 2D 平面 SkinRender 头像。 */
     private StackPane userHeadBox;
 
     // 账号（v0.5.2）：当前选中的账号决定进游戏用谁的身份；无账号则进不了游戏
@@ -991,9 +988,7 @@ public final class ShellView implements UpdateController.UpdateUi {
     private final Map<String, LittleSkinSkin.Texture> littleSkinTextures = new HashMap<>();
     private final Set<String> littleSkinInFlight = new HashSet<>();
     private final AtomicBoolean littleSkinFailToasted = new AtomicBoolean(false);  // 失败只提示一次
-    private ImageView littleSkinServerHead;   // 皮肤管理「服务器皮肤」只读卡片的 2D 兜底头像
-    /** 1.4.7：服务器皮肤卡的 3D 头像实例与容器。 */
-    private GblAvatar3D littleSkinServerHead3d;
+    private ImageView littleSkinServerHead;   // 皮肤管理「服务器皮肤」只读卡片的 2D 头像
     private StackPane littleSkinServerHeadBox;
     private Label littleSkinServerDetail;     // 该卡片的模型说明（刷新回来后同步更新）
     private String littleSkinServerUuid;      // 该卡片当前展示的 uuid（刷新回来后对号入座）
@@ -1200,9 +1195,7 @@ public final class ShellView implements UpdateController.UpdateUi {
         for (Node hiddenLayer : modalHost.getChildren()) {
             hiddenLayer.setManaged(false);
         }
-        // 1.4.7：统一加载层最后加入 centerHost —— z 序最高、setManaged(false) 不参与布局；
-        // 只盖操作区，左导航 + 顶栏保持可点（遮罩铁律）。
-        loading = new GblLoadingOverlay(centerHost);
+        // 1.4.8：统一加载层不再实例化（用户要求撤除加载动画，回 1.4.6 行为）。
         // 0.9.8：按钮涟漪层压在内容之上、toast 之下。整窗只此一层，鼠标完全穿透，
         // 不参与布局、默认不可见；每颗按钮按下时临时丢一个 420ms 的小圆进去。
         rippleLayer = new Pane();
@@ -1215,8 +1208,7 @@ public final class ShellView implements UpdateController.UpdateUi {
 
         // 主题：深色彩套在 shell 上，CSS 里用后代选择器覆盖，root 自己不用再动
         applyTheme();
-        // 1.4.7：首次显示加载层。节点已在 scene 树里，stage.show() 第一帧就看得见；
-        // LauncherApp 在 show() 之后投 hideLoading，300ms 最短窗口防闪。
+        // 1.4.8：showLoading 已空实现，这里保留调用点不动（回 1.4.6：启动等待不再有统一遮罩）。
         showLoading(new GblLoadingOverlay.GblLoadingSpec("正在启动", "正在准备启动器",
                 "第一次打开要准备界面和资源，请稍等。", true, false, null));
         // 「跟随系统」在系统主题切换后，得等下一次窗口重新拿到焦点才重算——
@@ -1943,87 +1935,41 @@ public final class ShellView implements UpdateController.UpdateUi {
         }
     }
 
-    // ------------------------------------------------ 1.4.7 统一加载入口（唯一对外出口）
+    // ------------------------------------------------ 1.4.8 加载入口空壳（回 1.4.6）
 
-    /** 显示加载层。新增长时间等待场景必须调用本方法，不得各写各的转圈。 */
+    /**
+     * 1.4.8 用户要求撤除加载动画，回到 1.4.6；保留空壳以免改所有调用点。
+     * 等待场景原本的异步任务照常执行，只是不再显示统一遮罩。
+     */
     public void showLoading(GblLoadingOverlay.GblLoadingSpec spec) {
-        if (loading != null) {
-            loading.showLoading(spec);
-        }
+        // no-op
     }
 
-    /** 刷新加载进度。有总量走细进度条，无总量走循环条；后台线程可直接调。 */
+    /** 1.4.8 no-op：进度不再有统一加载层呈现，调用点保留。 */
     public void updateLoading(String stage, int done, int total, double ratio) {
-        if (loading != null) {
-            loading.updateLoading(stage, done, total, ratio);
-        }
+        // no-op
     }
 
-    /** 隐藏加载层，内部走 300ms 最短显示窗口，不阻塞 FX 线程。 */
+    /** 1.4.8 no-op：无需隐藏任何加载层，调用点保留。 */
     public void hideLoading() {
-        if (loading != null) {
-            loading.hideLoading();
-        }
+        // no-op
     }
 
-    /** 账号卡头像：1.4.7 走 3D 小头像（低配退 2D）；换皮前先 dispose 旧实例。 */
+    /** 1.4.8：账号卡头像固定 2D 平面头像（真机 3D 小头像大量空白）。 */
     private void refreshUserHead() {
         if (userHeadBox == null) {
             return;
         }
         AccountStore.Account cur = accountStore.current();
         LittleSkinSkin.Texture tex = littleSkinTexture(cur);
-        if (userHead3d != null) {
-            userHead3d.dispose();
-            userHead3d = null;
-        }
         userHeadBox.getChildren().clear();
-        byte[] png = tex != null ? tex.png : skinBytesOf(cur);
-        String model = tex != null ? tex.model : modelOfAccount(cur);
-        GblAvatar3D avatar = GblAvatar3D.create(png, model, 34, userHeadBox.getScene());
-        if (avatar != null) {
-            userHead3d = avatar;
-            userHeadBox.getChildren().add(avatar.node());
-        } else {
-            userHead.setImage(tex != null ? SkinRender.head(tex.png) : SkinRender.headOf(cur));
-            userHeadBox.getChildren().add(userHead);
-        }
+        userHead.setImage(tex != null ? SkinRender.head(tex.png) : SkinRender.headOf(cur));
+        userHeadBox.getChildren().add(userHead);
     }
 
-    /** 1.4.7：账号当前皮肤字节（外置账号优先内存里已拉取的服务器皮肤），失败返回 null 走兜底。 */
-    private static byte[] skinBytesOf(AccountStore.Account acc) {
-        if (acc == null) {
-            return null;
-        }
-        try {
-            return SkinStore.skinBytes(acc);
-        } catch (Exception ignore) {
-            return null;
-        }
-    }
-
-    /** 1.4.7：账号当前模型（classic / slim），失败退 classic。 */
-    private static String modelOfAccount(AccountStore.Account acc) {
-        if (acc == null) {
-            return "classic";
-        }
-        try {
-            return SkinStore.model(acc);
-        } catch (Exception ignore) {
-            return "classic";
-        }
-    }
-
-    /** 通用：账号皮肤头部 Node（3D 小头像，低配退清晰 2D；正方形、像素清晰）。 */
+    /** 通用：账号皮肤头部 Node（1.4.8 固定 2D 平面头像；正方形、像素清晰）。 */
     private Node skinHeadView(AccountStore.Account acc, int size) {
         LittleSkinSkin.Texture tex = littleSkinTexture(acc);
-        byte[] png = tex != null ? tex.png : skinBytesOf(acc);
-        String model = tex != null ? tex.model : modelOfAccount(acc);
-        Scene s = root != null ? root.getScene() : null;
-        Node node = GblAvatar3D.of(png, model, size, s);
-        if (node != null) {
-            return node;
-        }
         ImageView iv = new ImageView(tex != null ? SkinRender.head(tex.png) : SkinRender.headOf(acc));
         iv.setFitWidth(size);
         iv.setFitHeight(size);
@@ -2031,25 +1977,14 @@ public final class ShellView implements UpdateController.UpdateUi {
         return iv;
     }
 
-    /** 1.4.7：服务器皮肤卡换头像：先 dispose 旧的再建新的，低配自动退 2D。 */
+    /** 1.4.8：服务器皮肤卡换头像固定 2D（model 参数保留，调用点不改）。 */
     private void setLittleSkinServerAvatar(byte[] png, String model) {
         if (littleSkinServerHeadBox == null || littleSkinServerHead == null) {
             return;
         }
-        if (littleSkinServerHead3d != null) {
-            littleSkinServerHead3d.dispose();
-            littleSkinServerHead3d = null;
-        }
         littleSkinServerHeadBox.getChildren().clear();
-        GblAvatar3D avatar = GblAvatar3D.create(png, model, 128,
-                littleSkinServerHeadBox.getScene());
-        if (avatar != null) {
-            littleSkinServerHead3d = avatar;
-            littleSkinServerHeadBox.getChildren().add(avatar.node());
-        } else {
-            littleSkinServerHead.setImage(SkinRender.head(png));
-            littleSkinServerHeadBox.getChildren().add(littleSkinServerHead);
-        }
+        littleSkinServerHead.setImage(SkinRender.head(png));
+        littleSkinServerHeadBox.getChildren().add(littleSkinServerHead);
     }
 
     /** 1.1.3：取内存里已拉到的 LITTLESKIN 真实皮肤；非外置账号 / 尚未拉到返回 null。 */
@@ -5747,21 +5682,12 @@ public final class ShellView implements UpdateController.UpdateUi {
         littleSkinServerHeadBox.setPrefSize(128, 128);
         littleSkinServerHeadBox.setMinSize(128, 128);
         VBox preview = new VBox(8, littleSkinServerHeadBox);
-        // 1.4.7：服务器皮肤卡 3D 头像，低配退 2D；先 dispose 旧实例再建。
-        if (littleSkinServerHead3d != null) {
-            littleSkinServerHead3d.dispose();
-            littleSkinServerHead3d = null;
-        }
-        byte[] serverPng = tex != null ? tex.png : skinBytesOf(acc);
-        GblAvatar3D serverAvatar = GblAvatar3D.create(serverPng,
-                tex != null ? tex.model : modelOfAccount(acc), 128,
-                shell != null ? shell.getScene() : null);
-        if (serverAvatar != null) {
-            littleSkinServerHead3d = serverAvatar;
-            littleSkinServerHeadBox.getChildren().add(serverAvatar.node());
-        } else {
-            littleSkinServerHeadBox.getChildren().add(littleSkinServerHead);
-        }
+        // 1.4.8：服务器皮肤卡头像回退 2D 平面（原来 3D 小头像真机空白）。
+        littleSkinServerHeadBox.getChildren().clear();
+        littleSkinServerHead.setImage(tex != null
+                ? SkinRender.head(tex.png)
+                : SkinRender.headOf(acc));
+        littleSkinServerHeadBox.getChildren().add(littleSkinServerHead);
         preview.setAlignment(Pos.CENTER);
         preview.setMinWidth(240);
 
@@ -6379,11 +6305,7 @@ public final class ShellView implements UpdateController.UpdateUi {
 
     private void closeSkinManager() {
         cancelAllRipples();   // 1.0.5
-        // 1.4.7：服务器皮肤卡 3D 头像先 dispose，共享自转 timer 不再持有已关闭的节点。
-        if (littleSkinServerHead3d != null) {
-            littleSkinServerHead3d.dispose();
-            littleSkinServerHead3d = null;
-        }
+        // 1.4.8：头像已固定 2D，无 3D 自转资源需要释放。
         littleSkinServerHeadBox = null;
         // 1.1.3：服务器皮肤卡片的引用及时摘掉，后台返回时就不会刷到已关闭的界面
         littleSkinServerHead = null;
