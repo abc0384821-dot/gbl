@@ -33,6 +33,7 @@ import com.mclauncher.ThemeStore;
 import com.mclauncher.TraySupport;
 import com.mclauncher.SingleInstance;
 import com.mclauncher.AccountStore;
+import com.mclauncher.CslSkinSource;
 import com.mclauncher.LittleSkinAuth;
 import com.mclauncher.LittleSkinSkin;
 import com.mclauncher.SkinStore;
@@ -975,6 +976,15 @@ public final class ShellView implements UpdateController.UpdateUi {
     private SkinStore.Custom skinPendingCustom;     // 选中「我的皮肤」里的某条时非空
     private String skinPendingModel = "classic";   // 当前预览模型的 classic/slim
     private Button skinClassicBtn, skinSlimBtn;    // 模型分段切换按钮（每次打开重建）
+
+    // 1.4.6：离线账号「皮肤来源」分段控件 + 说明区 + 自定义 CSL 地址（每次打开重建）
+    private Pane skinSrcDefaultBtn, skinSrcOfficialBtn, skinSrcLocalBtn,
+            skinSrcCslBtn, skinSrcCustomCslBtn;
+    private VBox skinSourceNoteBox;
+    private TextField skinCslBaseField;
+    /** 异步预览请求序号：防止慢回调把已切换的来源 / 已关闭的弹窗覆盖。 */
+    private final java.util.concurrent.atomic.AtomicInteger skinPreviewSeq =
+            new java.util.concurrent.atomic.AtomicInteger();
 
     // 1.1.3：LITTLESKIN 账号的服务器真实皮肤（按 uuid 存内存，后台拉取、主线程渲染）
     private final Map<String, LittleSkinSkin.Texture> littleSkinTextures = new HashMap<>();
@@ -5648,9 +5658,11 @@ public final class ShellView implements UpdateController.UpdateUi {
             skinPendingSource = skinPendingCustom != null ? "custom" : cur.source;
         } else {
             skinPendingCustom = null;
-            skinPendingSource = cur.source; // steve | alex | ari | … | gallery:xxx
+            skinPendingSource = cur.source; // steve | alex | ari | … | gallery:xxx | csl | csl:<base>
         }
-        skinPendingModel = SkinStore.model(acc);
+        // 1.4.6：外置站同名角色的模型由异步预览回调回填，避免首次打开时网络 IO 卡住 FX 线程。
+        skinPendingModel = SkinStore.isCslSource(skinPendingSource)
+                ? "classic" : SkinStore.model(acc);
 
         Label title = new Label("皮肤管理 · " + acc.name);
         title.getStyleClass().add("dlg-title");
@@ -5688,6 +5700,56 @@ public final class ShellView implements UpdateController.UpdateUi {
         VBox right = new VBox(12);
         right.setMinWidth(380);
         right.setPrefWidth(420);
+
+        // 1.4.6：离线账号「皮肤来源」分段控件（沿用 .seg-btn），放在皮肤列表上方。
+        // 外置站 / 本地文件各自带一块说明区；账号类型绝不因这里的选择而改。
+        VBox sourceArea = new VBox(8);
+        if (acc.type == AccountStore.Type.OFFLINE) {
+            Label sourceTitle = new Label("皮肤来源");
+            sourceTitle.getStyleClass().add("setting-label");
+
+            HBox sourceRow = new HBox(6);
+            sourceRow.setAlignment(Pos.CENTER_LEFT);
+            skinSrcDefaultBtn = segBtn("默认");
+            skinSrcOfficialBtn = segBtn("内置官方");
+            skinSrcLocalBtn = segBtn("本地文件");
+            skinSrcCslBtn = segBtn("外置皮肤站(LittleSkin)");
+            skinSrcCustomCslBtn = segBtn("自定义CSL地址");
+            java.util.Map<Pane, String> sources = new java.util.LinkedHashMap<>();
+            sources.put(skinSrcDefaultBtn, "steve");
+            sources.put(skinSrcOfficialBtn, "alex");
+            sources.put(skinSrcLocalBtn, "custom");
+            sources.put(skinSrcCslBtn, SkinStore.SOURCE_CSL);
+            sources.put(skinSrcCustomCslBtn, SkinStore.SOURCE_CSL_PREFIX);
+            for (java.util.Map.Entry<Pane, String> e : sources.entrySet()) {
+                Pane btn = e.getKey();
+                btn.setOnMouseClicked(ev -> chooseSkinSource(acc, e.getValue()));
+                sourceRow.getChildren().add(btn);
+            }
+
+            skinCslBaseField = new TextField();
+            skinCslBaseField.setPromptText("CSL 地址，例如 https://littleskin.cn");
+            skinCslBaseField.setText(SkinStore.isCslSource(skinPendingSource)
+                    ? SkinStore.cslBaseOf(skinPendingSource)
+                    : SkinStore.cslBaseOf(SkinStore.SOURCE_CSL));
+            skinCslBaseField.setPrefWidth(300);
+            skinCslBaseField.textProperty().addListener((obs, oldText, now) -> {
+                if (skinSrcCustomCslBtn != null
+                        && skinSrcCustomCslBtn.getStyleClass().contains("selected")) {
+                    String base = now == null ? "" : now.trim();
+                    skinPendingSource = base.isEmpty()
+                            ? SkinStore.SOURCE_CSL : SkinStore.SOURCE_CSL_PREFIX + base;
+                    showSkinSourceNote();
+                    refreshSkinPreview(acc);
+                }
+            });
+            skinCslBaseField.setVisible(false);
+            skinCslBaseField.setManaged(false);
+
+            skinSourceNoteBox = new VBox(6);
+            skinSourceNoteBox.getStyleClass().add("skin-source-note-box");
+            sourceArea.getChildren().addAll(sourceTitle, sourceRow, skinCslBaseField, skinSourceNoteBox);
+        }
 
         // 1.2.8：恢复宽臂 / 细臂分段按钮（0.9.8 r5 曾因官方皮肤误用下线）。
         // 只对「我的皮肤」里自己导入的皮肤开放；官方 / gallery 仍由
@@ -5835,7 +5897,7 @@ public final class ShellView implements UpdateController.UpdateUi {
             }
         });
 
-        right.getChildren().addAll(officialTitle, grid,
+        right.getChildren().addAll(sourceArea, officialTitle, grid,
                 importBtn, customTitle, modelRow, customList, friendSkinRow);
 
         HBox content = new HBox(20, left, rightScroll);
@@ -5886,6 +5948,12 @@ public final class ShellView implements UpdateController.UpdateUi {
         VBox.setVgrow(skinBodyScroll, Priority.ALWAYS);
         skinPromptCard.getChildren().setAll(head, skinBodyScroll, status, buttons);
         syncModelBtns();
+        syncSkinSourceSeg();
+        showSkinSourceNote();
+        if (SkinStore.isCslSource(skinPendingSource)) {
+            // 1.4.6：重开弹窗时补一次异步预览，别让用户看到默认史蒂夫以为没生效。
+            refreshSkinPreview(acc);
+        }
         highlightSelection(grid, customList);
         // 置顶到所有 overlay 之上，避免被其它层盖住而「点了没反应」
         if (shell != null && skinPrompt != null) {
@@ -6058,6 +6126,112 @@ public final class ShellView implements UpdateController.UpdateUi {
         }
     }
 
+    /**
+     * 1.4.6：点「皮肤来源」分段。只改 {@link #skinPendingSource} 的取值，
+     * 绝不改 {@code account.type}——离线账号选了外置站也仍是离线账号。
+     */
+    private void chooseSkinSource(AccountStore.Account acc, String value) {
+        if (skinSrcCustomCslBtn == null) {
+            return;
+        }
+        String next = value;
+        if (SkinStore.SOURCE_CSL_PREFIX.equals(value)) {
+            String base = skinCslBaseField == null ? "" : skinCslBaseField.getText();
+            base = base == null ? "" : base.trim();
+            next = base.isEmpty() ? SkinStore.SOURCE_CSL : SkinStore.SOURCE_CSL_PREFIX + base;
+        }
+        if ("custom".equals(next) && skinPendingCustom == null) {
+            java.util.List<SkinStore.Custom> customs = SkinStore.listCustoms(acc);
+            if (customs.isEmpty()) {
+                toast("还没有本地皮肤。先点「导入自己的 PNG」添加，再选「本地文件」。");
+                return;
+            }
+            skinPendingCustom = customs.get(0);
+            skinPendingModel = skinPendingCustom.model;
+        }
+        skinPendingSource = next;
+        if (!"custom".equals(next)) {
+            skinPendingCustom = null;
+        }
+        syncSkinSourceSeg();
+        syncModelBtns();
+        showSkinSourceNote();
+        refreshSkinPreview(acc);
+    }
+
+    /** 1.4.6：把当前来源反映到分段药丸选中态与自定义地址输入框显隐。 */
+    private void syncSkinSourceSeg() {
+        if (skinSrcDefaultBtn == null) {
+            return;
+        }
+        Pane[] buttons = {skinSrcDefaultBtn, skinSrcOfficialBtn, skinSrcLocalBtn,
+                skinSrcCslBtn, skinSrcCustomCslBtn};
+        for (Pane b : buttons) {
+            b.getStyleClass().remove("selected");
+        }
+        String source = skinPendingSource == null ? "steve" : skinPendingSource;
+        Pane target;
+        if (SkinStore.SOURCE_CSL.equals(source)) {
+            target = skinSrcCslBtn;
+        } else if (source.startsWith(SkinStore.SOURCE_CSL_PREFIX)) {
+            target = skinSrcCustomCslBtn;
+        } else if ("custom".equals(source)) {
+            target = skinSrcLocalBtn;
+        } else if ("steve".equals(source)) {
+            target = skinSrcDefaultBtn;
+        } else {
+            target = skinSrcOfficialBtn;   // alex / 其它内置 key / gallery:*
+        }
+        target.getStyleClass().add("selected");
+        if (skinCslBaseField != null) {
+            boolean customCsl = source.startsWith(SkinStore.SOURCE_CSL_PREFIX);
+            skinCslBaseField.setVisible(customCsl);
+            skinCslBaseField.setManaged(customCsl);
+        }
+    }
+
+    /** 1.4.6：按来源切两块说明区。外置站两段文案逐字照抄，附 LittleSkin 直达按钮。 */
+    private void showSkinSourceNote() {
+        if (skinSourceNoteBox == null) {
+            return;
+        }
+        skinSourceNoteBox.getChildren().clear();
+        String source = skinPendingSource == null ? "steve" : skinPendingSource;
+        if (SkinStore.isCslSource(source)) {
+            Label hint1 = new Label(
+                    "你需要在皮肤站中创建并使用和该离线账户同名的角色。此时离线账户皮肤将显示为皮肤站上对应角色所设置的皮肤。");
+            Label hint2 = new Label(
+                    "要让联机时别人也看到，联机的服务器和对方也要认这一套皮肤站。");
+            for (Label label : new Label[]{hint1, hint2}) {
+                label.getStyleClass().addAll("setting-desc", "skin-source-note");
+                label.setWrapText(true);
+            }
+            Button openBtn = new Button("打开 LittleSkin");
+            openBtn.getStyleClass().add("btn-ghost");
+            openBtn.setMinHeight(30);
+            openBtn.setOnAction(e -> {
+                try {
+                    if (java.awt.Desktop.isDesktopSupported()
+                            && java.awt.Desktop.getDesktop().isSupported(
+                            java.awt.Desktop.Action.BROWSE)) {
+                        java.awt.Desktop.getDesktop().browse(new java.net.URI("https://littleskin.cn"));
+                        return;
+                    }
+                } catch (Throwable ignored) {
+                    // 走下面的系统命令兜底
+                }
+                openInBrowser("https://littleskin.cn");
+            });
+            skinSourceNoteBox.getChildren().addAll(hint1, hint2, openBtn);
+        } else if ("custom".equals(source)) {
+            Label hint = new Label(
+                    "本地皮肤只有你自己能看到。想让联机朋友也看到，请改用『外置皮肤站』");
+            hint.getStyleClass().addAll("setting-desc", "skin-source-note");
+            hint.setWrapText(true);
+            skinSourceNoteBox.getChildren().add(hint);
+        }
+    }
+
     /** 解出当前待定选择对应的皮肤字节。 */
     private byte[] resolvePendingBytes(AccountStore.Account acc) throws IOException {
         if (skinPendingCustom != null) {
@@ -6069,12 +6243,51 @@ public final class ShellView implements UpdateController.UpdateUi {
         if (skinPendingSource.startsWith("gallery:")) {
             return SkinStore.galleryBytes(skinPendingSource);
         }
+        if (SkinStore.isCslSource(skinPendingSource)) {
+            // 1.4.6：同步路径只回占位字节；真实皮肤在 refreshSkinPreview 的 worker 里取，
+            // 避免网络 IO 卡住 FX 线程。离线外置站来源不需要上传字节（只有微软账号上传）。
+            return SkinStore.defaultBytes("steve");
+        }
         return SkinStore.defaultBytes("steve");
     }
 
-    /** 把当前待定选择反映到皮肤预览。 */
+    /** 把当前待定选择反映到皮肤预览。外置站来源走 worker + Platform.runLater，不卡 FX 线程。 */
     private void refreshSkinPreview(AccountStore.Account acc) {
         if (skin3d == null) {
+            return;
+        }
+        final int seq = skinPreviewSeq.incrementAndGet();
+        if (SkinStore.isCslSource(skinPendingSource)) {
+            final String source = skinPendingSource;
+            final String base = SkinStore.cslBaseOf(source);
+            final String name = acc == null ? "" : acc.name;
+            try {
+                skin3d.setSkin(SkinStore.defaultBytes("steve"), "classic");
+            } catch (IOException ignore) {
+                // 内置资源缺失时保留上一帧预览，不让界面炸。
+            }
+            Thread worker = new Thread(() -> {
+                CslSkinSource.CslResult result = CslSkinSource.fetchByCslName(name, base);
+                javafx.application.Platform.runLater(() -> {
+                    // 来源已切 / 弹窗已关 / 有更新的预览请求：丢弃这次回调，避免串场。
+                    if (seq != skinPreviewSeq.get() || skin3d == null || !source.equals(skinPendingSource)) {
+                        return;
+                    }
+                    if (result == null) {
+                        toast("这次没连上外置皮肤站，预览先保持原样；联网后再点一次皮肤来源重试。");
+                        return;
+                    }
+                    skinPendingModel = "slim".equals(result.model()) ? "slim" : "classic";
+                    syncModelBtns();
+                    try {
+                        skin3d.setSkin(result.png(), skinPendingModel);
+                    } catch (RuntimeException ignore) {
+                        // 站上返回的 PNG 解不开就保留原预览，不把异常甩到 FX 线程。
+                    }
+                });
+            }, "gbl-skin-csl-preview");
+            worker.setDaemon(true);
+            worker.start();
             return;
         }
         try {
@@ -6095,6 +6308,12 @@ public final class ShellView implements UpdateController.UpdateUi {
         } catch (IOException ex) {
             status.setStyle("-fx-text-fill:#d92d20;");
             status.setText("读取皮肤数据失败：" + ex.getMessage());
+            status.setVisible(true);
+            return;
+        }
+        if ("custom".equals(skinPendingSource) && skinPendingCustom == null) {
+            status.setStyle("-fx-text-fill:#d92d20;");
+            status.setText("先选一张本地皮肤再应用：点「导入自己的 PNG」添加，或在「我的皮肤」里选一张。");
             status.setVisible(true);
             return;
         }
@@ -6165,7 +6384,15 @@ public final class ShellView implements UpdateController.UpdateUi {
                 refreshUserHead();
                 refreshAccountPage();
                 status.setStyle(successTextStyle());
-                status.setText("已保存本地皮肤（启动游戏时注入，仅本机可见）。");
+                String savedNote;
+                if (SkinStore.isCslSource(skinPendingSource)) {
+                    savedNote = "已保存外置皮肤站同名角色（启动游戏时按名字取皮肤，账号类型仍是离线账号）。";
+                } else if ("custom".equals(skinPendingSource)) {
+                    savedNote = "已保存本地皮肤（启动游戏时注入，只有你自己能看到）。";
+                } else {
+                    savedNote = "已保存内置皮肤（启动游戏时注入，只有你自己能看到）。";
+                }
+                status.setText(savedNote);
                 status.setVisible(true);
                 toast("皮肤已保存");
             } catch (Exception ex) {
