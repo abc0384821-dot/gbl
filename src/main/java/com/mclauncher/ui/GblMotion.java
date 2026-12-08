@@ -74,6 +74,9 @@ public final class GblMotion {
 
     /**
      * 当前场景是否允许播放新动效。设置项与系统偏好任一要求减少动效即返回 false。
+     *
+     * <p>1.4.7 起所有新动画（加载动效 / 3D 头像自转 / 循环滚动条）以本方法为唯一降级真源：
+     * 新组件一律调它，禁止自己读 SettingsStore 或另写判断。本方法行为零改动。
      */
     public static boolean allowed(Scene scene) {
         try {
