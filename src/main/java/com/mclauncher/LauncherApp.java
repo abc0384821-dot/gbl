@@ -13,10 +13,10 @@ import java.nio.file.Path;
 public class LauncherApp extends Application {
 
     /** 版本号。界面状态栏与打包脚本的 APP_VERSION 都以此为准，改版本只改这一处。 */
-    public static final String VERSION = "1.4.5";
+    public static final String VERSION = "1.4.6";
 
     /** 构建批次号。用于自动更新判断新旧，用户无需关心。 */
-    public static final String BUILD = "1.4.5";
+    public static final String BUILD = "1.4.6";
 
     /** 界面展示版本号：带 v 前缀的完整版本号（如 v1.0.1），窗口标题与状态栏都用它。 */
     public static final String DISPLAY_VERSION = "v" + VERSION;
@@ -445,6 +445,14 @@ public class LauncherApp extends Application {
     public static final String FP_1_4_5 =
             "GBL 1.4.5 启动说人话·内存自动分配";
     static { System.err.println("[app] " + FP_1_4_5); }
+
+    /**
+     * 1.4.6 指纹：离线账号皮肤自己可见（含联机不掉）+ 外置皮肤站同名角色入口与说明。
+     * 独立真实字符串常量（进 class 常量池），历史指纹一条不删不改。勿改这串字。
+     */
+    public static final String FP_1_4_6 =
+            "GBL 1.4.6 离线皮肤联机可见·外置站同名角色";
+    static { System.err.println("[app] " + FP_1_4_6); }
 
     private static final double MIN_WIDTH = 680;
     private static final double MIN_HEIGHT = 460;
