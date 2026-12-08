@@ -526,27 +526,6 @@
     -fx-text-fill: #667085;
 }
 
-/* 1.4.6 皮肤来源说明：承载「同名角色 / 联机前提」的实质信息，浅底用 #667085
-   （对白底 4.97:1，达 WCAG AA），不压成低对比灰。深色覆盖见 .dark 段。 */
-.setting-desc.skin-source-note {
-    -fx-text-fill: #667085;
-    -fx-font-size: 11.5px;
-}
-
-.skin-source-note-box {
-    -fx-background-color: #f8fafc;
-    -fx-border-color: #e4e9f0;
-    -fx-background-radius: 8;
-    -fx-border-radius: 8;
-    -fx-padding: 8 10 8 10;
-}
-
-/* 1.4.6 房间玩家列表下方的浅色说明，不与绿点占位抢视觉。 */
-.setting-desc.mp-skin-hint {
-    -fx-text-fill: #667085;
-    -fx-font-size: 11px;
-}
-
 /* Region 默认不占位：不显式给 1px 高，这条分隔线等于没插 */
 .setting-sep {
     -fx-background-color: #eef1f6;
@@ -1365,21 +1344,6 @@
     -fx-text-fill: #a7b2c0;
 }
 
-/* 1.4.6 皮肤来源说明：深底沿用等级灰 #a7b2c0（约 7.88:1），卡片底色压一档。 */
-.dark .setting-desc.skin-source-note {
-    -fx-text-fill: #a7b2c0;
-}
-
-.dark .skin-source-note-box {
-    -fx-background-color: #1b222c;
-    -fx-border-color: #2c3542;
-}
-
-/* 1.4.6 房间玩家列表下方的浅色说明：深底同样提亮，别用低对比灰。 */
-.dark .setting-desc.mp-skin-hint {
-    -fx-text-fill: #a7b2c0;
-}
-
 /* 状态字在两套主题下都是绿的，只是深浅各取一个：浅底要压得住、深底要提得亮。 */
 .dark .status-text {
     -fx-text-fill: #7ee2a0;
@@ -1994,6 +1958,130 @@
 
 .dark .queue-progress-fill.unknown {
     -fx-background-color: #2f5c40;
+}
+
+/* -------------------------------------------- 1.4.7 GBL 自有加载层（六场景统一）
+   只盖操作区（挂 centerHost），左导航 / 顶栏照常可点。深浅两套全部复用现有色板：
+   正文 / 标题对浅底 >= 4.5:1、对深底 >= 4.5:1；不新增 token，不改既有值。 */
+.gbl-loading-layer {
+    -fx-alignment: center;
+}
+
+.gbl-loading-backdrop {
+    -fx-background-color: rgba(23, 29, 38, 0.30);
+}
+
+/* 低配降级：关半透明模糊感，退实底，但文字 / 进度 / 取消全保留。 */
+.gbl-loading-layer.reduced .gbl-loading-backdrop {
+    -fx-background-color: #eef1f6;
+}
+
+.gbl-loading-card {
+    -fx-background-color: #ffffff;
+    -fx-background-radius: 10;
+    -fx-border-color: #e4e9f0;
+    -fx-border-radius: 10;
+    -fx-border-width: 1;
+    -fx-spacing: 10;
+    -fx-alignment: top-center;
+    -fx-padding: 22 24 20 24;
+    -fx-effect: dropshadow(gaussian, rgba(16, 24, 40, 0.16), 18, 0.2, 0, 6);
+}
+
+.gbl-loading-title {
+    -fx-font-size: 16px;
+    -fx-font-weight: bold;
+    -fx-text-fill: #101828;
+}
+
+.gbl-loading-stage {
+    -fx-font-size: 13px;
+    -fx-text-fill: #344054;
+}
+
+.gbl-loading-note {
+    -fx-font-size: 11.5px;
+    -fx-text-fill: #667085;   /* 对白底 4.97:1，WCAG AA；别压成低对比灰 */
+}
+
+.gbl-loading-progress,
+.gbl-loading-loop {
+    -fx-background-color: #eaecf0;
+    -fx-background-radius: 3;
+}
+
+.gbl-loading-fill,
+.gbl-loading-loop-bar {
+    -fx-background-color: #37a85a;
+    -fx-background-radius: 3;
+}
+
+.gbl-loading-cancel {
+    -fx-font-size: 12px;
+}
+
+/* 自绘动效：方块 + 晶体 + 双环轨道，颜色跟主题强调色走。 */
+.gbl-spin-cube {
+    -fx-fill: #37a85a;
+    -fx-stroke: #237a44;
+    -fx-stroke-width: 1.5;
+}
+
+.gbl-spin-crystal {
+    -fx-fill: #7ee2a0;
+}
+
+.gbl-spin-orbit {
+    -fx-stroke: #98a2b3;
+    -fx-stroke-width: 1.5;
+}
+
+.dark .gbl-loading-backdrop {
+    -fx-background-color: rgba(0, 0, 0, 0.52);
+}
+
+.dark .gbl-loading-layer.reduced .gbl-loading-backdrop {
+    -fx-background-color: #171d26;
+}
+
+.dark .gbl-loading-card {
+    -fx-background-color: #1b222c;
+    -fx-border-color: #2c3542;
+}
+
+.dark .gbl-loading-title {
+    -fx-text-fill: #f2f4f7;
+}
+
+.dark .gbl-loading-stage {
+    -fx-text-fill: #d0d5dd;
+}
+
+.dark .gbl-loading-note {
+    -fx-text-fill: #a7b2c0;   /* 对 #171d26 约 7.88:1 */
+}
+
+.dark .gbl-loading-progress,
+.dark .gbl-loading-loop {
+    -fx-background-color: #2b3440;
+}
+
+.dark .gbl-loading-fill,
+.dark .gbl-loading-loop-bar {
+    -fx-background-color: #4cbf72;
+}
+
+.dark .gbl-spin-cube {
+    -fx-fill: #4cbf72;
+    -fx-stroke: #7ee2a0;
+}
+
+.dark .gbl-spin-crystal {
+    -fx-fill: #7ee2a0;
+}
+
+.dark .gbl-spin-orbit {
+    -fx-stroke: #667085;
 }
 
 /* -------------------------------------------- 启动加载层（v0.5，点启动到游戏起来之间）
