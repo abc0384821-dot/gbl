@@ -1,20 +1,14 @@
 package com.mclauncher.ui;
 
 import com.mclauncher.AccountStore;
-import com.mclauncher.Json;
-import com.mclauncher.SkinRender;
+import com.mclauncher.CslSkinSource;
 import com.mclauncher.SkinStore;
 
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
-import java.io.InputStream;
-import java.net.HttpURLConnection;
-import java.net.URI;
-import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
-import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
@@ -37,7 +31,6 @@ public final class RoomSkinCache {
 
     /** 可配置 CSL 根地址：系统属性 -Dgbl.room.csl=... 覆盖，默认 LittleSkin。 */
     private static final String CSL_BASE = System.getProperty("gbl.room.csl", "https://littleskin.cn");
-    private static final int TIMEOUT_MS = 4000;
 
     private static final ConcurrentHashMap<String, byte[]> CACHE = new ConcurrentHashMap<>();
     /** 已经尝试过加载的名字：失败也记入，避免每帧重复网络 IO。 */
@@ -193,81 +186,13 @@ public final class RoomSkinCache {
         }
     }
 
-    /** CSL：GET /csl/<name>.json → textures.default|slim.hash → GET /textures/<hash>。失败返回 null。 */
+    /**
+     * CSL：统一委托 {@link CslSkinSource}，与 SkinStore / 皮肤管理预览共用一份取皮肤逻辑。
+     * 根地址仍走 {@link #CSL_BASE}（-Dgbl.room.csl 可覆盖），失败返回 null，
+     * 由 {@link #loadFromWorker} 继续走「名字稳定默认头」兜底。
+     */
     private static byte[] loadFromCsl(String name) {
-        HttpURLConnection jsonConn = null;
-        try {
-            String jsonUrl = CSL_BASE + "/csl/" + URLEncoder.encode(name, StandardCharsets.UTF_8) + ".json";
-            jsonConn = open(jsonUrl);
-            if (jsonConn == null) {
-                return null;
-            }
-            byte[] body = readLimit(jsonConn.getInputStream(), 128 * 1024);
-            Object parsed = Json.parse(new String(body, StandardCharsets.UTF_8));
-            if (!(parsed instanceof Map<?, ?> root)) {
-                return null;
-            }
-            Object texturesObj = root.get("textures");
-            if (!(texturesObj instanceof Map<?, ?> textures)) {
-                return null;
-            }
-            String hash = layerHash(textures, "default");
-            if (hash == null) {
-                hash = layerHash(textures, "slim");
-            }
-            if (hash == null || hash.isBlank()) {
-                return null;
-            }
-            HttpURLConnection texConn = open(CSL_BASE + "/textures/" + hash);
-            if (texConn == null) {
-                return null;
-            }
-            try {
-                return readLimit(texConn.getInputStream(), 4 * 1024 * 1024);
-            } finally {
-                texConn.disconnect();
-            }
-        } catch (Throwable ignored) {
-            return null;
-        } finally {
-            if (jsonConn != null) {
-                jsonConn.disconnect();
-            }
-        }
-    }
-
-    private static String layerHash(Map<?, ?> textures, String layer) {
-        Object o = textures.get(layer);
-        if (!(o instanceof Map<?, ?> layerMap)) {
-            return null;
-        }
-        Object hash = layerMap.get("hash");
-        return hash == null ? null : String.valueOf(hash);
-    }
-
-    /** 打开一个 GET 连接；非 200 返回 null。 */
-    private static HttpURLConnection open(String url) throws IOException {
-        // URL(String) 只抛 MalformedURLException（IOException 子类），无 URI 的受检 URISyntaxException
-        HttpURLConnection conn = (HttpURLConnection) new java.net.URL(url).openConnection();
-        conn.setConnectTimeout(TIMEOUT_MS);
-        conn.setReadTimeout(TIMEOUT_MS);
-        conn.setRequestMethod("GET");
-        conn.setInstanceFollowRedirects(true);
-        conn.setRequestProperty("User-Agent", "GBL/1.3.1 RoomSkin");
-        return conn.getResponseCode() == 200 ? conn : null;
-    }
-
-    /** 带上限读取，避免畸形响应把内存打爆。 */
-    private static byte[] readLimit(InputStream in, int limit) throws IOException {
-        java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
-        byte[] buf = new byte[8192];
-        int n;
-        while ((n = in.read(buf)) != -1) {
-            if (bos.size() + n > limit) {
-                break;
-            }
-            bos.write(buf, 0, n);
-        }
-        return bos.toByteArray();
+        CslSkinSource.CslResult result = CslSkinSource.fetchByCslName(name, CSL_BASE);
+        return result == null ? null : result.png();
     }
 }
