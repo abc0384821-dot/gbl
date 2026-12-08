@@ -42,6 +42,11 @@ public final class SkinStore {
     public static final Path GALLERY_DIR =
             Paths.get(System.getProperty("user.home"), ".gbl", "skins", "defaults");
 
+    /** 1.4.6 皮肤来源：外置皮肤站同名角色（默认 LittleSkin），离线账号仍保持 OFFLINE。 */
+    public static final String SOURCE_CSL = "csl";
+    /** 1.4.6 皮肤来源前缀：自定义 CSL 根，例 {@code csl:https://example.com}。 */
+    public static final String SOURCE_CSL_PREFIX = "csl:";
+
     /** 内置官方皮肤（打进 jar 的 /skins/ 下）：key → 英文名。顺序即展示顺序。 */
     private static final Map<String, String> BUILTIN = new LinkedHashMap<>();
     static {
@@ -96,6 +101,10 @@ public final class SkinStore {
         return o == null ? d : String.valueOf(o);
     }
 
+    /**
+     * 1.4.6：source 不做白名单校验，未知取值（含 csl / csl:&lt;base&gt;）原样读回，
+     * 老配置与新配置互不干扰；{@link #save()} 同样原样落盘。
+     */
     @SuppressWarnings("unchecked")
     private static void load() {
         CACHE.clear();
@@ -198,7 +207,39 @@ public final class SkinStore {
         if (acc == null || acc.type != AccountStore.Type.OFFLINE) {
             return false; // 微软走 Mojang 上传；LittleSkin 由服务器管
         }
-        return !"steve".equals(get(acc).source);
+        String source = get(acc).source;
+        // 1.4.6：外置站来源也必须走本地注入——取到的 PNG 要喂给 LocalSkinServer 才自己可见。
+        if (isCslSource(source)) {
+            return true;
+        }
+        return !"steve".equals(source);
+    }
+
+    /** 1.4.6：source 是否为外置 CSL 同名角色（默认站或自定义根）。 */
+    public static boolean isCslSource(String source) {
+        return SOURCE_CSL.equals(source)
+                || (source != null && source.startsWith(SOURCE_CSL_PREFIX));
+    }
+
+    /**
+     * 1.4.6：把 source 解析成 CSL 根地址。默认站读系统属性 {@code -Dgbl.room.csl}
+     * （与 RoomSkinCache 同一口径），自定义根取 {@code csl:<base>} 冒号后的部分；
+     * 空值一律回默认站 {@link CslSkinSource#CSL_DEFAULT}。
+     */
+    public static String cslBaseOf(String source) {
+        if (source != null && source.startsWith(SOURCE_CSL_PREFIX)) {
+            String base = source.substring(SOURCE_CSL_PREFIX.length()).trim();
+            if (!base.isEmpty()) {
+                return base;
+            }
+        }
+        String override = System.getProperty("gbl.room.csl");
+        return (override == null || override.isBlank()) ? CslSkinSource.CSL_DEFAULT : override.trim();
+    }
+
+    /** 账号当前记录对应的 CSL 根地址。 */
+    private static String baseOf(AccountStore.Account acc) {
+        return cslBaseOf(get(acc).source);
     }
 
     /** 当前皮肤的模型（classic/slim）；内置官方按 key 判定，custom 用记录的 model。 */
@@ -209,6 +250,13 @@ public final class SkinStore {
         }
         if (BUILTIN.containsKey(e.source)) {
             return officialModel(e.source);   // 0.9.4：官方 Alex 纹理不靠透明列判细臂
+        }
+        if (isCslSource(e.source)) {
+            // 1.4.6：外置站模型由 CSL 结果给；调用方先取字节会填热缓存，这里不额外联网。
+            // 无结果时保持记录里的模型，不抛异常（失败说人话由启动链路负责）。
+            CslSkinSource.CslResult r = CslSkinSource.fetchByCslName(acc.name, baseOf(acc));
+            return r == null ? (e.model == null ? "classic" : e.model)
+                    : ("slim".equals(r.model()) ? "slim" : "classic");
         }
         try {
             return SkinRender.isSlim(skinBytes(acc)) ? "slim" : "classic";
@@ -390,6 +438,11 @@ public final class SkinStore {
         }
         if (BUILTIN.containsKey(e.source)) {
             return officialBytes(e.source);
+        }
+        if (isCslSource(e.source)) {
+            // 1.4.6：按玩家名从外置站取同名角色皮肤；失败回默认史蒂夫，游戏照常进。
+            CslSkinSource.CslResult r = CslSkinSource.fetchByCslName(acc.name, baseOf(acc));
+            return r == null ? defaultBytes("steve") : r.png();
         }
         if (e.source != null && e.source.startsWith("gallery:")) {
             return galleryBytes(e.source);
