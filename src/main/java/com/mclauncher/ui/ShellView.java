@@ -4613,17 +4613,53 @@ public final class ShellView implements UpdateController.UpdateUi {
         String size = item.totalBytes() > 0
                 ? humanSize(item.doneBytes()) + " / " + humanSize(item.totalBytes())
                 : (item.doneBytes() > 0 ? humanSize(item.doneBytes()) : "—");
-        String speed = item.bytesPerSecond() > 0 ? GameScanner.sizeText(item.bytesPerSecond()) + "/s" : "";
-        return src + " · " + size + (speed.isEmpty() ? "" : " · " + speed);
+        String speed = item.bytesPerSecond() > 0 ? humanSize(item.bytesPerSecond()) + "/s" : "";
+        // 1.4.9：同一处补「剩余 Y分Z秒」，与内容下载行同一口径（速率 × 剩余字节）。
+        String remain = item.bytesPerSecond() > 0 && item.totalBytes() > item.doneBytes()
+                ? remainingText((item.totalBytes() - item.doneBytes()) / item.bytesPerSecond())
+                : "";
+        return src + " · " + size
+                + (speed.isEmpty() ? "" : " · " + speed)
+                + (remain.isEmpty() ? "" : " · 剩余 " + remain);
     }
 
-    /** r13：内容任务副信息。DownloadCenter.Item 没有速率字段，只给来源与已下/总量。 */
+    /**
+     * r13：内容任务副信息「来源 · 已下/总量」。
+     *
+     * <p>1.4.9：下载中再补「· X.X MB/s · 剩余 Y分Z秒」（DownloadCenter 现成的
+     * {@code bytesPerSecond} / {@code remainingSeconds}），不再只有一串字节数让人猜还要等多久。
+     * 速度没量到 / 总量未知时这两段自动不写，不留「0 B/s」这种噪音。
+     */
     private static String contentQueueSubText(DownloadCenter.Item item) {
         String src = item.category() == null ? "内容" : item.category().label();
         String size = item.totalBytes() > 0
                 ? humanSize(item.doneBytes()) + " / " + humanSize(item.totalBytes())
                 : (item.doneBytes() > 0 ? humanSize(item.doneBytes()) : "—");
-        return src + " · " + size;
+        String speed = item.hasSpeed() ? humanSize(item.bytesPerSecond()) + "/s" : "";
+        String remain = item.hasRemaining() ? remainingText(item.remainingSeconds()) : "";
+        return src + " · " + size
+                + (speed.isEmpty() ? "" : " · " + speed)
+                + (remain.isEmpty() ? "" : " · 剩余 " + remain);
+    }
+
+    /**
+     * 1.4.9：剩余秒数的人话形状——「Y分Z秒」；不到一分钟只写秒，超过一小时写「X小时Y分」。
+     * 与下载行的速率同源（剩余字节 ÷ 平滑速率），不另开一份估算口径。
+     */
+    private static String remainingText(long seconds) {
+        if (seconds <= 0) {
+            return "";
+        }
+        long hours = seconds / 3600;
+        long minutes = (seconds % 3600) / 60;
+        long secs = seconds % 60;
+        if (hours > 0) {
+            return hours + "小时" + (minutes > 0 ? minutes + "分" : "");
+        }
+        if (minutes > 0) {
+            return minutes + "分" + (secs < 10 ? "0" + secs : String.valueOf(secs)) + "秒";
+        }
+        return secs + "秒";
     }
 
     /** 内容队列行右侧状态文案（r13：百分比已进进度条，这里只留状态）。 */
@@ -6510,8 +6546,15 @@ public final class ShellView implements UpdateController.UpdateUi {
         launchTitle.setText("正在启动 " + versionId);
         launchStage.setText("正在准备…");
         launchRatio.set(0.12);
-        // 1.4.7：启动准备只显示统一加载层（按钮 / Esc 都进 cancelLaunch）。旧 launchLayer
-        // 节点不再 show（双卡重影已修），但对象保留给标题/阶段字段引用；判活改走布尔标记。
+        // 1.4.9：用户要的「点启动弹出来的那张卡」回来了。
+        // 1.4.7 把这层换成统一加载层、1.4.8 又撤成空壳，两头落空导致卡片再也不出现；
+        // 这里把 1.4.5 的卡片原样显示（卡片尺寸 / 文案 / 颜色 / 进度条一律沿用既有实现）。
+        // visible 与 managed 必须成对：modalHost 建场景时把所有初始隐藏层 setManaged(false)
+        // （见 createScene 末尾那个 for 循环），只 setVisible 不 setManaged 的话
+        // StackPane 不为它排布 → 层停在 0 尺寸、卡照样看不见。
+        launchLayer.setVisible(true);
+        launchLayer.setManaged(true);
+        // 1.4.7 的 showLoading 调用点保留（1.4.8 起是 no-op 空壳，用户明确要撤加载动画）。
         showLoading(new GblLoadingOverlay.GblLoadingSpec("正在启动 " + versionId,
                 "正在准备游戏", "第一次启动要补依赖库和资源，可能要几分钟；不放心可以点取消。",
                 true, true, this::cancelLaunch));
@@ -6520,14 +6563,20 @@ public final class ShellView implements UpdateController.UpdateUi {
         stopLaunchIndeterminate();       // 上次若停在不确定态，先复位动画
         wireLaunchProgress();            // r4：订阅服务层数值进度总线（关闭时 clear）
         cancelActiveRipplesBeforeOpenModal();   // 1.0.6：开启动层前先清涟漪
-        launchOverlayActive.set(true);          // 1.4.7：看门狗判活（旧层永不 show，避免双卡）
+        launchOverlayActive.set(true);          // 1.4.7 起的看门狗判活标记，保留不动
     }
 
     /** 收起加载层：进程拉起来（或准备失败）之后调用。 */
     private void closeLaunchOverlay() {
         cancelAllRipples();   // 1.0.5
-        hideLoading();                         // 1.4.7：统一加载层同关（300ms 最短显示由组件兜底）
-        launchOverlayActive.set(false);        // 1.4.7：判活标记同关（旧层本就未显示）
+        // 1.4.9：卡片退场（与 openLaunchOverlay 成对）；managed 摘掉，
+        // 定宽卡不再参与 centerHost 尺寸计算，900/700 断点照旧能触发。
+        if (launchLayer != null) {
+            launchLayer.setVisible(false);
+            launchLayer.setManaged(false);
+        }
+        hideLoading();                         // 1.4.8 起 no-op，调用点保留
+        launchOverlayActive.set(false);        // 1.4.7 起的判活标记同关
         // r4：所有关闭路径（正常 / 取消 / 异常）都从这里退订，避免 Sink 泄漏持有旧 UI。
         launchProgressActive = false;
         LaunchProgress.clear();
