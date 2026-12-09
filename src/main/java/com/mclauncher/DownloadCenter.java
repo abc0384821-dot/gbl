@@ -55,6 +55,16 @@ public final class DownloadCenter {
      * 所以 {@code finally} 里那次 emit 不受这个限制。
      */
     private static final long THROTTLE_MS = 150L;
+    /**
+     * 1.4.9：速率统计窗口。每 {@value #SPEED_WINDOW_MS} 毫秒按「窗口内增量 / 窗口时长」算一次
+     * 瞬时速率，再用 {@link #SPEED_EMA} 的权做指数平滑——只用瞬时值会让界面跳字（模组几百 KB
+     * 一秒就下完，剩下一片 0），窗口 + EMA 之后「12.3 MB/s」这种数字才是稳的、可信的。
+     */
+    private static final long SPEED_WINDOW_MS = 600L;
+    /** 1.4.9：速率平滑系数（0.35 = 新样本占 35%，旧值 65%）。 */
+    private static final double SPEED_EMA = 0.35;
+    /** 1.4.9：这么久没收到任何进度帧就把速率归零（别留一个「2.1 MB/s」骗人）。 */
+    private static final long SPEED_STALE_MS = 3000L;
     /** 看门狗：连续这么久没收到任何进度帧就判失败，留足「无代理裸直连慢线」的余量。 */
     private static final long STALE_PROGRESS_MS = TimeUnit.MINUTES.toMillis(5);
     /** 看门狗：单个任务整体最长耗时，与 0.9.2 整合包 latch.await(20, MINUTES) 同口径。 */
@@ -140,9 +150,10 @@ public final class DownloadCenter {
      * <p>字段做温和归一化：外部（自测 / 界面）直接 new 一个 Item 时传 null 也不会炸。
      */
     public record Item(String id, String title, Category category, String icon,
-                       State state, long doneBytes, long totalBytes, String note) {
+                       State state, long doneBytes, long totalBytes,
+                       long bytesPerSecond, long remainingSeconds, String note) {
 
-        /** 字段归一化，避免 null 流进界面渲染。 */
+        /** 字段归一化，避免 null / 负数流进界面渲染。 */
         public Item {
             if (id == null) {
                 id = "";
@@ -162,6 +173,22 @@ public final class DownloadCenter {
             if (note == null) {
                 note = "";
             }
+            if (bytesPerSecond < 0) {
+                bytesPerSecond = 0;      // 速率没量到就是 0，界面据此不显示「MB/s」
+            }
+            if (remainingSeconds < 0) {
+                remainingSeconds = -1;   // -1 = 剩余时间未知（总量或速率缺失）
+            }
+        }
+
+        /** 1.4.9：有没有可信的实时速率（>0 才值得在界面上写「X.X MB/s」）。 */
+        public boolean hasSpeed() {
+            return bytesPerSecond > 0 && state == State.DOWNLOADING;
+        }
+
+        /** 1.4.9：是否有可用的剩余时间（-1 / 0 都不显示）。 */
+        public boolean hasRemaining() {
+            return remainingSeconds > 0 && state == State.DOWNLOADING;
         }
 
         /** totalBytes&lt;=0 返回 -1（不确定态），否则 0~100。 */
@@ -200,6 +227,11 @@ public final class DownloadCenter {
          *
          * <p>实现里会先检查取消标记：任务已被 {@link #remove} 掉时抛
          * {@link CancellationException}，调用方不必自己判断，只要别吞掉这个异常即可。
+         *
+         * <p><b>1.4.9：</b>调用方照旧只报「已下 / 总量」两个数；实时速率与剩余时间由本类
+         * 在回调实现里按 600ms 窗口 + 指数平滑自己算（{@link Item#bytesPerSecond()} /
+         * {@link Item#remainingSeconds()}），不必让每个 Work 各算一份、口径才不会两样。
+         * 因此这个方法签名保持不变，历史调用点一行都不用改。
          */
         void onProgress(long doneBytes, long totalBytes);
     }
@@ -233,6 +265,14 @@ public final class DownloadCenter {
         volatile long lastProgressMs;
         /** 进入 DOWNLOADING 的时间，看门狗据此判「整体耗时」。 */
         volatile long startedMs;
+        /**
+         * 1.4.9 速率窗口：最近一个统计窗口的起点与起点时的字节数。
+         * 只在下载线程上写（{@link #runJob} 的 progress 回调），界面侧只读 {@link #bps}。
+         */
+        volatile long speedWindowStartMs;
+        volatile long speedWindowBytes;
+        /** 1.4.9 平滑后的实时速率（字节/秒），界面「X.X MB/s」直接用它。 */
+        volatile long bps;
         /** 取消是跨线程给的：进度回调每次都要问一句。 */
         final AtomicBoolean cancelled = new AtomicBoolean();
         /**
@@ -425,6 +465,10 @@ public final class DownloadCenter {
             job.note = "下载中…";
             job.startedMs = start;       // 整体 20 分钟计时起点（从被拉起算）
             job.lastProgressMs = start;  // 新鲜度起点：还没收到任何进度帧，从这一刻开始等
+            // 1.4.9：速率窗口一并归零，这一项重新起跑时不继承上一轮（或上一行）的速率。
+            job.speedWindowStartMs = 0L;
+            job.speedWindowBytes = 0L;
+            job.bps = 0L;
             try {
                 // 只在这里提交；Work.run 绝不在这把锁里跑（否则界面查队列会被下载卡住）。
                 job.future = pool.submit(() -> execute(job));
@@ -475,6 +519,23 @@ public final class DownloadCenter {
             job.totalBytes = totalBytes;
             long now = System.currentTimeMillis();
             job.lastProgressMs = now;   // 每收到一帧就刷新新鲜度（含被 150ms 节流挡掉的帧）
+            // 1.4.9：速率统计走「600ms 窗口 + EMA 平滑」，不做瞬时值——瞬时值在界面就是跳字。
+            // 窗口计数回退（整合包解压阶段把 done 重置成 0 这类）直接丢弃这一窗，不产生负速率。
+            if (job.speedWindowStartMs == 0L) {
+                job.speedWindowStartMs = now;
+                job.speedWindowBytes = doneBytes;
+            } else if (now - job.speedWindowStartMs >= SPEED_WINDOW_MS) {
+                long elapsed = now - job.speedWindowStartMs;
+                long delta = doneBytes - job.speedWindowBytes;
+                if (delta >= 0 && elapsed > 0) {
+                    double instant = delta * 1000.0 / elapsed;
+                    job.bps = job.bps <= 0L
+                            ? (long) instant
+                            : (long) (job.bps * (1.0 - SPEED_EMA) + instant * SPEED_EMA);
+                }
+                job.speedWindowStartMs = now;
+                job.speedWindowBytes = doneBytes;
+            }
             if (now - job.lastEmitMs >= THROTTLE_MS) {
                 job.lastEmitMs = now;
                 emit(job);
@@ -625,8 +686,22 @@ public final class DownloadCenter {
 
     /** 从 volatile 字段现取一份快照，不抢锁也能拿到自洽的一行。 */
     private static Item snapshotOf(Job job) {
+        // 1.4.9：速率长时间没更新就归零（任务卡住时别继续显示一个过期的「2.1 MB/s」）；
+        // 剩余时间 = 剩余字节 / 速率，两者缺一个就给 -1（界面不显示）。
+        long bps = job.bps;
+        long now = System.currentTimeMillis();
+        if (bps > 0L && job.lastProgressMs > 0L && now - job.lastProgressMs > SPEED_STALE_MS) {
+            bps = 0L;
+        }
+        long remaining = -1L;
+        if (bps > 0L && job.totalBytes > 0L && job.doneBytes < job.totalBytes) {
+            remaining = (job.totalBytes - job.doneBytes) / bps;
+            if (remaining <= 0L) {
+                remaining = 1L;   // 差一点点也算「还有 1 秒」，别显示「剩余 0 秒」还不动
+            }
+        }
         return new Item(job.id, job.title, job.category, job.icon, job.state,
-                job.doneBytes, job.totalBytes, job.note);
+                job.doneBytes, job.totalBytes, bps, remaining, job.note);
     }
 
     /** 异常说明：有消息用消息，没有就退回滚类名，别让 note 变成 null 或空串。 */
