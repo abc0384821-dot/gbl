@@ -655,6 +655,16 @@ public final class LibFetcher {
      * {@code downloads.artifact.size}；单流档<b>边下边算 sha1</b>，落盘后直接 {@code digest()}
      * 比对，不再整文件重读（照抄 {@code FileFetch.fetchStream} 的范式）。
      * 分段并发档完成顺序不定、无法流式顺序算哈希，仍退回落盘后重读校验。
+     *
+     * <p><b>1.4.9 断点续传（补依赖库这条链）：</b>上次失败留下的 {@code .part} 不再白费——
+     * <ul>
+     *   <li>单流档（大多数库）：{@code .part} 就是「文件前缀」，用
+     *       {@code Range: bytes=<已有字节>-} 接着要剩下的，一次请求补完；</li>
+     *   <li>多段并发档（≥16MB 的大库）：各段乱序落盘、没有分段锚点，无法判定哪截可用，
+     *       <b>整份作废重下</b>（先删 .part，避免旧尾巴把新文件撑大）；</li>
+     *   <li>续传后 sha1 仍对不上 → 立刻删掉半成品：坏前缀留着的话，后面每个源都会接着坏数据下，
+     *       那一行就永远装不好了。</li>
+     * </ul>
      */
     private static boolean downloadFrom(Lib lib, Path root, String url) throws IOException {
         Path target = root.resolve(lib.path());
@@ -662,11 +672,28 @@ public final class LibFetcher {
         Path part = target.resolveSibling(target.getFileName() + ".part");
         long total = lib.size();
         // 与 writeInto 的 segments 判据一致：只有「整文件单流」才流式算 sha1
-        boolean single = total <= SEGMENT_MIN
-                || (int) Math.min(GameDownloader.SEGMENTS, total / SEGMENT_MIN) == 1;
-        MessageDigest digest = single ? newSha1() : null;
-        if (!writeInto(url, lib, part, total, digest)) {
-            return false;
+        int segments = total <= SEGMENT_MIN ? 1
+                : (int) Math.min(GameDownloader.SEGMENTS, total / SEGMENT_MIN);
+        boolean single = segments == 1;
+        if (!single) {
+            deleteQuietly(part);   // 1.4.9：多段档无法续，先清干净，免得多余尾巴撑大文件
+        }
+        long prefix = single ? resumePrefix(part, total) : 0L;
+        if (prefix > 0L) {
+            System.out.println("[libfetch] 「" + lib.name() + "」断点续传：已有 "
+                    + prefix + " / " + total + " 字节，只补剩余部分");
+        }
+        // 续传时不能用流式 sha1（前缀没喂过 digest），落盘后重读校验，口径不变
+        MessageDigest digest = single && prefix == 0L ? newSha1() : null;
+        boolean ok = prefix > 0L
+                ? writeOnce(url, part, prefix, 0L, null)
+                : writeInto(url, lib, part, total, digest);
+        if (!ok) {
+            if (prefix > 0L) {
+                // 接着补没成：可能服务端不认 Range / 前缀本身是坏的。作废，让下一个源干净地从零下。
+                deleteQuietly(part);
+            }
+            return false;   // 其余情况 .part 留着，下次点重试才有得续
         }
         if (total > 0 && Files.size(part) != total) {
             System.err.println("[libfetch] 「" + lib.name() + "」只收到 "
@@ -677,12 +704,45 @@ public final class LibFetcher {
         if (!want.isEmpty()) {
             String got = digest != null ? toHex(digest.digest()) : sha1Of(part);
             if (!want.equals(got)) {
-                System.err.println("[libfetch] 「" + lib.name() + "」sha1 对不上，当没下");
+                System.err.println("[libfetch] 「" + lib.name() + "」sha1 对不上，作废半成品");
+                deleteQuietly(part);   // 1.4.9：坏半成品绝不能留，否则每个源都接着它下、永远装不好
                 return false;
             }
         }
         Files.move(part, target, StandardCopyOption.REPLACE_EXISTING);
         return true;
+    }
+
+    /**
+     * 1.4.9：{@code .part} 已落盘的可续前缀长度。
+     *
+     * <p>只有「0 &lt; 已有 &lt; 总长」才值得续：等于总长说明文件已经完整（走 size 校验后直接挪位），
+     * 大于总长说明上一轮数据不可信（换过文件 / 源给了错误页），都得作废重来。
+     */
+    private static long resumePrefix(Path part, long total) {
+        if (!Files.isRegularFile(part)) {
+            return 0L;
+        }
+        try {
+            long size = Files.size(part);
+            if (total > 0L && size >= total) {
+                return 0L;
+            }
+            return size;
+        } catch (IOException ex) {
+            return 0L;
+        }
+    }
+
+    /** 1.4.9：删半成品，失败只记日志（磁盘不让删不该把下载判成失败）。 */
+    private static void deleteQuietly(Path file) {
+        try {
+            if (file != null && Files.exists(file)) {
+                Files.delete(file);
+            }
+        } catch (IOException | RuntimeException ex) {
+            System.err.println("[libfetch] 清半成品失败（不影响使用）: " + ex);
+        }
     }
 
     /**
@@ -800,6 +860,12 @@ public final class LibFetcher {
             throw new IOException("下载被中断", ex);
         }
         int code = response.statusCode();
+        if (code == 200 && start > 0) {
+            // 1.4.9：请求了 Range 却收到整文件——照写会把整份内容灌到偏移处，衔接处全是错位。
+            // 直接判失败，让上层（续传判废 / 换源 / 下次从零）自己收敛。
+            response.body().close();
+            throw new IOException("服务端忽略 Range（HTTP 200），这段作废");
+        }
         if (code < 200 || code >= 300) {
             throw new IOException("服务器返回 HTTP " + code);
         }
