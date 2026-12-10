@@ -61,6 +61,24 @@ public final class Skin3D {
     public static final String FP_098_R5_SKIN = "0.9.8 r5 皮肤几何与UV整套移植HMCL";
     static { System.err.println("[skin3d] " + FP_098_R5_SKIN); }
 
+    /**
+     * 1.5 指纹：细臂（Alex，宽 3）外层壳按臂宽等比例收薄，与大臂（Steve，宽 4）的相对悬浮量对齐。
+     * 构建门禁扫常量池，勿改这串字。
+     */
+    public static final String FP_1_5_SLIM_FIT = "GBL 1.5 细臂外层壳按臂宽等比例收薄对齐HMCL";
+    static { System.err.println("[skin3d] " + FP_1_5_SLIM_FIT); }
+
+    /**
+     * 细臂外层壳的 per-pixel 缩放：HMCL 对大臂用 1.0625，让 0.2 厚的壳悬浮在皮肤表面约
+     * {@code (1.0625-1)*depth/2 = 0.125} 单位之上（避免与内层共面 z-fighting）。
+     * 但同样 0.125 的绝对悬浮量，落在只有 3 宽的细臂上占比更大（0.125/3 vs 0.125/4），
+     * 本机又被迫用 {@link ParallelCamera}（PerspectiveCamera 零渲染），正交投影不缩近距离，
+     * 于是这层壳在斜视角下被读成「一层悬浮薄板」，正是用户说的「细臂显示还是不对」。
+     * 按臂宽等比例收薄：{@code 1 + (1.0625-1) * (3/4) = 1.046875}，细臂壳的相对悬浮量与
+     * 大臂一致、观感对齐 HMCL；仍 ≥1，永远落在皮肤外侧、绝不与内层共面。
+     */
+    private static final double SLIM_OUTER_LENGTH = 1.046875;
+
     /** 开场偏航：HMCL 的 yRotate 初值就是 180（正对镜头）。0 会看到后脑勺。 */
     private static final double INITIAL_SPIN = 180;
 
@@ -259,8 +277,12 @@ public final class Skin3D {
 
         headOuter = new SkinMultiCubes(8, 8, 8, 32F / 64F, 0F, 1.125, 0.2);
         bodyOuter = new SkinMultiCubes(8, 12, 4, 16F / 64F, 32F / 64F, 1, 0.2);
-        larmOuter = new SkinMultiCubes(slim ? 3 : 4, 12, 4, 48F / 64F, 48F / 64F, 1.0625, 0.2);
-        rarmOuter = new SkinMultiCubes(slim ? 3 : 4, 12, 4, 40F / 64F, 32F / 64F, 1.0625, 0.2);
+        // 1.5：细臂外层壳 per-pixel 缩放按臂宽等比例收薄（3 宽用 1.046875，4 宽沿用 HMCL 的 1.0625），
+        // 让「壳相对细臂的悬浮量」和大臂一致 —— 正交相机下不再像一层悬浮薄板。见 SLIM_OUTER_LENGTH 注释。
+        larmOuter = new SkinMultiCubes(slim ? 3 : 4, 12, 4, 48F / 64F, 48F / 64F,
+                slim ? SLIM_OUTER_LENGTH : 1.0625, 0.2);
+        rarmOuter = new SkinMultiCubes(slim ? 3 : 4, 12, 4, 40F / 64F, 32F / 64F,
+                slim ? SLIM_OUTER_LENGTH : 1.0625, 0.2);
         llegOuter = new SkinMultiCubes(4, 12, 4, 0F / 64F, 48F / 64F, 1.0625, 0.2);
         rlegOuter = new SkinMultiCubes(4, 12, 4, 0F / 64F, 32F / 64F, 1.0625, 0.2);
 
