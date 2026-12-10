@@ -41,6 +41,7 @@ import com.mclauncher.Skin3D;
 import com.mclauncher.LaunchProgress;
 import javafx.animation.Animation;
 import javafx.animation.FadeTransition;
+import javafx.animation.Interpolator;
 import javafx.animation.KeyFrame;
 import javafx.animation.KeyValue;
 import javafx.animation.PauseTransition;
@@ -116,6 +117,7 @@ import javafx.scene.paint.Color;
 import javafx.scene.shape.Circle;
 import javafx.scene.shape.Rectangle;
 import javafx.scene.shape.SVGPath;
+import javafx.scene.transform.Scale;
 import javafx.stage.Screen;
 import javafx.stage.Stage;
 import javafx.stage.FileChooser;
@@ -255,6 +257,18 @@ public final class ShellView implements UpdateController.UpdateUi {
     public static final String FP_1_5_1_SELECT_RADIO = "GBL 1.5.1 账号与版本列表圆形单选标记";
     static {
         System.err.println("[shell] 1.5.1: " + FP_1_5_1_SELECT_RADIO);
+    }
+
+    /** 1.5.2 指纹：下载删圆点·游戏列表圆形·账号特效·显示全部胶囊·涟漪还原1.5。构建门禁扫 class 常量池，勿改这串字。 */
+    public static final String FP_1_5_2_UI = "GBL 1.5.2 下载删圆点·游戏列表圆形·账号特效·显示全部胶囊·涟漪还原1.5";
+    static {
+        System.err.println("[shell] 1.5.2: " + FP_1_5_2_UI);
+    }
+
+    /** 1.5.2 指纹：涟漪还原 1.5 的 420ms 缩放淡出。构建门禁扫 class 常量池，勿改这串字。 */
+    public static final String FP_1_5_2_RIPPLE = "GBL 1.5.2 涟漪还原1.5的420ms缩放淡出";
+    static {
+        System.err.println("[shell] 1.5.2: " + FP_1_5_2_RIPPLE);
     }
 
     /** 0.9.4 r2 指纹组：常量池硬校验，勿改这几串字。 */
@@ -846,7 +860,7 @@ public final class ShellView implements UpdateController.UpdateUi {
      */
     private String manifestSummary = "正在取官方清单…";
     /** 「显示全部 917 个版本」那个开关。留引用是为了列表刷新时别把它一起冲掉。 */
-    private ToggleSwitch showAllSwitch;
+    private PillSwitch showAllSwitch;
     /** 开关拨到「全部」了没有—存字段不存控件：切 tab 会重建控件，只存控件上的话拨过就白拨。 */
     private boolean showAllAll = false;
     /** 有一趟官方清单同步正在飞（见 {@link #requestManifestSync}）。 */
@@ -1359,6 +1373,44 @@ public final class ShellView implements UpdateController.UpdateUi {
             return;   // 鼠标实际落点在按钮之外（含 clip 外的情况），不播
         }
 
+        spawnRipple(host, bx, by, w, h, dx, dy);
+    }
+
+    /**
+     * 1.5.2 修复3：给任意 Node 播一次涟漪（账号 / 游戏列表的圆形单选标记用）。
+     *
+     * <p>radio 圆点是 20×20 的 Pane，不在 1.0.8 的按钮白名单里，走不了
+     * {@link #playButtonRipple(MouseEvent)} 的宿主查找；这里直接按节点布局范围算几何，
+     * 其余（rippleLayer、并发上限 8、420ms 动画、退场清缓存）与按钮涟漪完全共用。
+     *
+     * @param node 涟漪宿主节点
+     * @param x    相对宿主左上角的点击 x（传 -1 用节点中心）
+     * @param y    相对宿主左上角的点击 y（传 -1 用节点中心）
+     */
+    private void playNodeRipple(Node node, double x, double y) {
+        if (node == null || rippleLayer == null || !settings.buttonEffects()
+                || node.getScene() == null
+                || rippleLayer.getChildren().size() > 8) {
+            return;
+        }
+        Bounds bounds = node.localToScene(node.getLayoutBounds());
+        if (bounds == null || bounds.getWidth() < 14 || bounds.getHeight() < 12) {
+            return;
+        }
+        Point2D origin = shell.sceneToLocal(bounds.getMinX(), bounds.getMinY());
+        double w = bounds.getWidth();
+        double h = bounds.getHeight();
+        double dx = Math.max(0.0, Math.min(w, x < 0.0 ? w / 2.0 : x));
+        double dy = Math.max(0.0, Math.min(h, y < 0.0 ? h / 2.0 : y));
+        spawnRipple(node, origin.getX(), origin.getY(), w, h, dx, dy);
+    }
+
+    /**
+     * 建一颗涟漪圆并挂 1.5 原始的 420ms Scale+Fade 并行动画。
+     * 圆心直接落在点击点 (dx,dy)，不再用 1.5.1 的 translate 支点写法。
+     */
+    private void spawnRipple(Node host, double bx, double by,
+                             double w, double h, double dx, double dy) {
         Pane holder = new Pane();
         holder.setTranslateX(bx);
         holder.setTranslateY(by);
@@ -1374,20 +1426,11 @@ public final class ShellView implements UpdateController.UpdateUi {
         clip.setArcHeight(arc);
         holder.setClip(clip);
 
-        // 1.3.3：高光颜色跟着主题色走（深色主题仍是白光，浅色主题用主题色的淡圈）
-        // 1.4.1 帧率优化：圆按「最终半径」只建一次，靠 scale 从 0.02 放大到 1，
-        // 不再每帧改 radiusProperty —— radius 是几何属性，每帧都要重生成圆形状并重算
-        // holder 的裁剪区；scale 是 transform 级属性，每帧只做 GPU 纹理变换。
-        // 缓存按最终尺寸（2R x 2R）生成，避免「小纹理放大」糊成马赛克。
-        // 1.5.1 修正：缩放支点必须落在点击点。旧写法 Circle(dx, dy, r) 让 scale 围绕
-        // 节点局部原点 (0,0) 放大，圆心会随 scale 从 holder 左上角滑向 (dx,dy)——
-        // 视觉上就是「先跳一下再拖过去」，在 60Hz 脉冲下被用户读成掉帧。
-        // 改成圆心固定在 (0,0)、用 translate 定位：T(dx,dy)·S(0.02→1) 下圆心恒在
-        // 点击点，只有半径在长；每帧仍只是缓存纹理的 scale，没有任何几何重建。
+        // 1.3.3：高光颜色跟着主题色走（深色主题仍是白光，浅色主题用主题色的淡圈）。
+        // 1.5.2 还原 1.5 原始写法：圆按最终半径只建一次，圆心直接建在点击点 (dx,dy)，
+        // setCache(true) + CacheHint.SCALE；没有 translate 偏移，没有额外的定位支点。
         double radius = Math.hypot(Math.max(dx, w - dx), Math.max(dy, h - dy)) + 6;
-        Circle dot = new Circle(0.0, 0.0, radius, rippleColor());
-        dot.setTranslateX(dx);
-        dot.setTranslateY(dy);
+        Circle dot = new Circle(dx, dy, radius, rippleColor());
         dot.setCache(true);
         dot.setCacheHint(CacheHint.SCALE);
         holder.getChildren().add(dot);
@@ -1395,19 +1438,15 @@ public final class ShellView implements UpdateController.UpdateUi {
         rippleLayer.setVisible(true);
 
         final Animation[] rippleRef = new Animation[1];
-        // 1.4.1：ScaleTransition + FadeTransition 并行；1.5.1 起两条都读 RIPPLE_DURATION，
-        // 数值仍是原来的 420ms —— 只提流畅度，绝不加速（时长是这个需求的硬约束）。
-        // 淡出挂在 holder（非缓存容器）上：dot 的缓存纹理只被 scale 变换，
-        // 不因 opacity 每帧变化而反复失效；两条子动画共用同一条 JavaFX 脉冲，
-        // 不开线程、不在 FX 线程做像素级重活。
-        // 「立即停止」由 cancelAllRipples() 在内容子页/弹层开关时统一 stop，见 showPage /
-        // showOverlayLayer / hideOverlayLayer —— 这是以后所有新界面都要遵守的规范。
+        // 1.5 原始：ScaleTransition + FadeTransition 并行，两条都是 420ms（RIPPLE_DURATION），
+        // scale 从 0 到 1，fade 挂在 dot 上从 1 到 0。「立即停止」仍由 cancelAllRipples()
+        // 在内容子页/弹层开关时统一 stop，见 showPage / showOverlayLayer / hideOverlayLayer。
         ScaleTransition grow = new ScaleTransition(RIPPLE_DURATION, dot);
-        grow.setFromX(0.02);
-        grow.setFromY(0.02);
+        grow.setFromX(0.0);
+        grow.setFromY(0.0);
         grow.setToX(1.0);
         grow.setToY(1.0);
-        FadeTransition fade = new FadeTransition(RIPPLE_DURATION, holder);
+        FadeTransition fade = new FadeTransition(RIPPLE_DURATION, dot);
         fade.setFromValue(1.0);
         fade.setToValue(0.0);
         rippleRef[0] = new ParallelTransition(grow, fade);
@@ -1568,9 +1607,27 @@ public final class ShellView implements UpdateController.UpdateUi {
         return activeRipples.size();
     }
 
-    /** 1.5.1 QA：涟漪总时长（ms）固定为 420 —— 证明本版只提帧率、没有加速。 */
+    /** 1.5.1 QA：涟漪总时长（ms）固定为 420 —— 证明本版只提帧率、没有加速。历史钩子保留兼容。 */
     public static double rippleDurationMillisForTests151() {
         return RIPPLE_DURATION.toMillis();
+    }
+
+    /** 1.5.2 QA：涟漪总时长仍是 1.5 原始的 420ms —— 还原动画，不加速。 */
+    public static double rippleDurationMillisForTests152() {
+        return RIPPLE_DURATION.toMillis();
+    }
+
+    /** 1.5.2 QA：账号 / 游戏列表圆点 core 弹出动画累计触发次数。 */
+    private static volatile int radioPopCountForTests152 = 0;
+
+    /** 1.5.2 QA：读取圆点弹出动画触发次数。 */
+    public static int radioPopCountForTests152() {
+        return radioPopCountForTests152;
+    }
+
+    /** 1.5.2 QA：清零圆点弹出动画计数（自测每例开头调用）。 */
+    public static void resetRadioPopCountForTests152() {
+        radioPopCountForTests152 = 0;
     }
 
     private void cancelAllRipples() {
@@ -3069,7 +3126,8 @@ public final class ShellView implements UpdateController.UpdateUi {
         manifestState.getStyleClass().add("manifest-state");
         HBox.setHgrow(manifestState, Priority.ALWAYS);
 
-        ToggleSwitch all = new ToggleSwitch(false);
+        // 1.5.2：用户要「显示全部」回到以前的胶囊——1.5.1 已有的 PillSwitch（API 与父类一致）。
+        PillSwitch all = new PillSwitch(false);
         all.getStyleClass().add("show-all");
         // 初值必须走 setSelected 而不是构造参数：和状态条一个病根，
         // 「显示全部」也得跨 body 重建留住，切走再切回来不该变回几十条
@@ -3236,7 +3294,7 @@ public final class ShellView implements UpdateController.UpdateUi {
         highlightVersionRow(selectedVersionId);
     }
 
-    /** 绿色选中条贴到指定版本那一行上；行上的圆形单选标记同步换选。 */
+    /** 绿色选中条贴到指定版本那一行上。1.5.2：下载页不再有圆点，整行只翻 .selected。 */
     private void highlightVersionRow(String id) {
         for (Node row : versionList.getChildren()) {
             // v0.3.2 踩过：selected 是往类名表里 add 的，不清干净连点会攒成一片
@@ -3245,17 +3303,13 @@ public final class ShellView implements UpdateController.UpdateUi {
             if (on) {
                 row.getStyleClass().add("selected");
             }
-            // 标记已经挂在行上，换选只翻类名：900+ 行不重建节点、不挂监听
-            Object marker = row.getProperties().get(VERSION_RADIO_KEY);
-            if (marker instanceof Pane radio) {
-                setRadioSelected(radio, on);
-            }
         }
     }
 
-    // ---- 1.5.1 圆形单选标记（账号 / 版本列表） ----
+    // ---- 圆形单选标记（1.5.1 账号 / 版本列表；1.5.2 版本列表撤掉、换成游戏列表） ----
     // 语义是 radio 不是 toggle：同一组里永远恰有一个选中，点已选中的那枚不会被取消。
-    // 实现只用一个 20×20 的 Pane 装两枚 Circle，零动画、零监听，900+ 行滚动不加负担。
+    // 实现只用一枚 20×20 的 Pane 装两枚 Circle；下载页 900+ 行不再建它，
+    // 账号 / 游戏列表行数少，1.5.2 起点击未选项时挂轻量涟漪 + core 弹出反馈。
     /** 单选标记外框边长。 */
     private static final double RADIO_BOX = 20;
     /** 单选标记外环半径（描边 2，外缘直径 16，框内留 2px）。 */
@@ -3266,17 +3320,14 @@ public final class ShellView implements UpdateController.UpdateUi {
     private static final Color RADIO_ACCENT = Color.web("#37a85a");
     /** 未选灰环（浅色），深色由 theme.css 的 .dark 规则改写为 #4a5665。 */
     private static final Color RADIO_OFF_RING = Color.web("#c9d2dd");
-    /** 版本行把单选标记挂在 UserData 上，换选时按行直接取，不再遍历子树。 */
-    private static final String VERSION_RADIO_KEY = "versionRadioDot";
-
     /**
      * 建一枚圆形单选标记：未选 = 空心灰环，选中 = 绿环 + 中心绿点。
      *
      * <p>初值同时写进 Circle 的颜色与外层类名：CSS 没加载时也不会出现黑点，
      * CSS 加载后深浅主题与选中态都由 theme.css 的 .account-radio-dot /
-     * .version-radio-dot 规则接管。
+     * .game-radio-dot 规则接管。
      *
-     * @param baseClass 该场景的独立样式类（account-radio-dot / version-radio-dot）
+     * @param baseClass 该场景的独立样式类（account-radio-dot / game-radio-dot）
      * @param selected  初始是否被选中
      * @return 轻量标记节点
      */
@@ -3320,6 +3371,51 @@ public final class ShellView implements UpdateController.UpdateUi {
     }
 
     /**
+     * 1.5.2 修复3：账号 / 游戏列表圆点点击时，core 圆点做一次 1.5 那种弹出动画。
+     *
+     * <p>scale 0.001 → 1.1（110ms）→ 1.0（再 70ms，合计 180ms），
+     * pivot 落在 20×20 标记的中心，纯 transform 动画。播完 stop 并清缓存，
+     * 不挂 AnimationTimer、不留常驻动画。
+     *
+     * @param marker    圆点外层 Pane
+     * @param baseClass 场景类名前缀（account-radio-dot / game-radio-dot）
+     */
+    private static void playRadioCorePop(Pane marker, String baseClass) {
+        if (marker == null) {
+            return;
+        }
+        for (Node child : marker.getChildren()) {
+            if (!child.getStyleClass().contains(baseClass + "-core")) {
+                continue;
+            }
+            child.setCache(true);
+            child.setCacheHint(CacheHint.SCALE);
+            double pivot = RADIO_BOX / 2.0;
+            // ScaleTransition 在 JavaFX 21 没有 pivot 属性：core 是以 (10,10) 为圆心的 Circle，
+            // 直接 scale 会让圆点从左上角飞进来。挂一枚带 pivot 的 Scale transform，
+            // 动画只改它的 x/y，圆心恒在标记中心。
+            Scale scale = new Scale(1.0, 1.0, pivot, pivot);
+            child.getTransforms().add(scale);
+            Timeline pop = new Timeline(
+                    new KeyFrame(Duration.ZERO,
+                            new KeyValue(scale.xProperty(), 0.001),
+                            new KeyValue(scale.yProperty(), 0.001)),
+                    new KeyFrame(Duration.millis(110),
+                            new KeyValue(scale.xProperty(), 1.1, Interpolator.EASE_OUT),
+                            new KeyValue(scale.yProperty(), 1.1, Interpolator.EASE_OUT)),
+                    new KeyFrame(Duration.millis(180),
+                            new KeyValue(scale.xProperty(), 1.0, Interpolator.EASE_BOTH),
+                            new KeyValue(scale.yProperty(), 1.0, Interpolator.EASE_BOTH)));
+            pop.setOnFinished(e -> {
+                child.getTransforms().remove(scale);
+                child.setCache(false);
+            });
+            pop.play();
+            radioPopCountForTests152++;
+        }
+    }
+
+    /**
      * 一行官方版本。整行点击＝选中（左边的绿条 + 浅绿底），右边的「下载」才是真正动手的地方。
      *
      * <p>v0.3.5 起这里的数据全是 Mojang 官方清单：真实版本号、真实类型、真实发布日期。
@@ -3340,10 +3436,7 @@ public final class ShellView implements UpdateController.UpdateUi {
         // 选中态靠 id 认，不是靠行对象：列表整个重建过，对象早就不是原来那个了
         row.setUserData(v.id());
 
-        // 1.5.1：版本号左侧的圆形单选标记——选中绿环绿点、未选空心灰环。
-        // 整行的 .selected 绿条仍是选中态的权威来源，这里只做视觉同步，不改选中数据流。
-        Pane radio = radioDot("version-radio-dot", v.id().equals(selectedVersionId));
-        row.getProperties().put(VERSION_RADIO_KEY, radio);
+        // 1.5.2：下载页版本行的圆点按用户要求删掉；选中态只由整行 .selected 绿条表达。
 
         // 第一行：版本号 + 「新」+ 类型标签；第二行：日期（灰字小号）。
         // 之前版本号 / 标签 / 日期全摊在同一行，再加一枚按钮就把行撑成一张大卡，又大又花。
@@ -3398,8 +3491,8 @@ public final class ShellView implements UpdateController.UpdateUi {
         });
 
         // 图标按 HMCL 口径放大到 24（原来 20 摆在单行里偏小）
-        // 单选标记放在版本号左边，整行点击就选中它（radio：点已选中的行也不会取消）
-        row.getChildren().addAll(radio, versionBlockIcon(v.kind(), 24), text, add);
+        // 1.5.2：radio 已撤，整行点击就选中（radio 语义：点已选中的行也不会取消）
+        row.getChildren().addAll(versionBlockIcon(v.kind(), 24), text, add);
         row.setOnMouseClicked(e -> selectVersionRow(id));
         return row;
     }
@@ -5101,8 +5194,9 @@ public final class ShellView implements UpdateController.UpdateUi {
     /**
      * 一行游戏。左边的圆点是「当前游戏」的开关，点整行也是同一个意思。
      *
-     * <p>圆点用 {@link Circle} 而不是图标按钮：它是状态（哪个是当前的），不是动作，
-     * 换类名最直白，深色下的描边也由 CSS 管。
+     * <p>1.5.2：圆点换成新版 {@code radioDot("game-radio-dot", current)} 圆形单选标记
+     * （与账号同款），不再是纯 {@link Circle}。它是状态（哪个是当前的），不是动作，
+     * 深色下的描边由 theme.css 成对规则管。
      */
     private Node gameRow(GameEntry game) {
         boolean current = game.id().equals(currentGameId);
@@ -5118,10 +5212,14 @@ public final class ShellView implements UpdateController.UpdateUi {
         row.setCursor(Cursor.HAND);
         HBox.setHgrow(row, Priority.ALWAYS);
 
-        Circle dot = new Circle(5);
-        dot.getStyleClass().setAll("game-dot");
-        if (current) {
-            dot.getStyleClass().add("on");
+        // 1.5.2：换成新版圆形单选标记（与账号同款），选中绿环绿点、未选空心灰环。
+        Pane dot = radioDot("game-radio-dot", current);
+        if (!current) {
+            dot.setOnMouseClicked(e -> {
+                // 只做视觉反馈：涟漪 + core 弹出。不 consume，整行的 setCurrentGame 照旧执行。
+                playNodeRipple(dot, e.getX(), e.getY());
+                playRadioCorePop(dot, "game-radio-dot");
+            });
         }
         row.getChildren().add(dot);
 
@@ -15234,18 +15332,29 @@ public final class ShellView implements UpdateController.UpdateUi {
 
         // 1.5.1：圆形单选标记——当前账号绿环 + 中心绿点，其余空心灰环。
         // radio 语义：点未选的切过去；点已选的直接返回，绝不出现「零个当前账号」。
-        Pane dot = radioDot("account-radio-dot", current);
+        Pane marker = radioDot("account-radio-dot", current);
         if (!current) {
-            dot.setCursor(Cursor.HAND);
+            marker.setCursor(Cursor.HAND);
         }
-        dot.setOnMouseClicked(e -> {
+        marker.setOnMouseClicked(e -> {
             if (current) {
                 return;
             }
+            // 1.5.2 真机修复：切账号会同步重建整列表，旧 marker/core 随即被 clear() 摘出场景。
+            // 若弹出动画挂在旧 core 上，真机只有涟漪（挂 shell/ripple 层）可见，圆点经常「完全不动」；
+            // 密集刷新还会阻塞 pulse，让 180ms 动画在首帧采样前就跳到终点。
+            // 因此先完成切换 / 落盘 / 重建 / hero 刷新这些重活，再在重建后有场景的新行圆点上播放，
+            // 动画节点全程驻留场景；radio 语义与选中数据流不变，计数仍是点击一次 +1。
             accountStore = accountStore.withCurrent(acc.id);
             accountStore.save();
             refreshAccountPage();
             refreshHero();
+            Pane dot = currentAccountRadioDot();
+            if (dot == null) {
+                return;
+            }
+            playNodeRipple(dot, e.getX(), e.getY());
+            playRadioCorePop(dot, "account-radio-dot");
         });
 
         VBox info = new VBox(4);
@@ -15268,7 +15377,7 @@ public final class ShellView implements UpdateController.UpdateUi {
 
         Region gap = filler();
         HBox.setHgrow(gap, Priority.ALWAYS);
-        row.getChildren().addAll(dot, info, gap);
+        row.getChildren().addAll(marker, info, gap);
 
         // 1.5：外置（LittleSkin）账号那枚「服务器皮肤」入口按用户要求撤掉，只留「删除」。
         // 只读的「服务器皮肤」卡片类（openLittleSkinServerSkin）保留，但没有入口就不会被打开；
@@ -15288,6 +15397,47 @@ public final class ShellView implements UpdateController.UpdateUi {
         del.setOnAction(e -> removeAccount(acc.id));
         row.getChildren().add(del);
         return row;
+    }
+
+    /**
+     * 重建账号行后定位「当前账号」那一枚圆点。
+     *
+     * <p>账号列表每次切换都会 {@code clear()} 并新建行，动画必须挂在新节点上，
+     * 否则旧 core 被摘出场景，弹出只发生在看不见的旧节点上。radio 语义恒恰一选中，
+     * 因此按 {@code on} 类名定位唯一新圆点即可。
+     *
+     * @return 新行的当前圆点；列表尚未建好时返回 {@code null}
+     */
+    private Pane currentAccountRadioDot() {
+        if (accountRows == null) {
+            return null;
+        }
+        for (Node row : accountRows.getChildren()) {
+            Node marker = findRadioDot(row, "account-radio-dot");
+            if (marker instanceof Pane pane && pane.getStyleClass().contains("on")) {
+                return pane;
+            }
+        }
+        return null;
+    }
+
+    /** 深度优先查找指定样式类的圆点标记，找不到返回 {@code null}。 */
+    private static Pane findRadioDot(Node node, String baseClass) {
+        if (node == null) {
+            return null;
+        }
+        if (node instanceof Pane pane && pane.getStyleClass().contains(baseClass)) {
+            return pane;
+        }
+        if (node instanceof javafx.scene.Parent parent) {
+            for (Node child : parent.getChildrenUnmodifiable()) {
+                Pane found = findRadioDot(child, baseClass);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
     }
 
     private void removeAccount(String id) {
