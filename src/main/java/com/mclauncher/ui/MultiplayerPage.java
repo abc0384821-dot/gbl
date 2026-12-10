@@ -17,6 +17,7 @@ import javafx.application.Platform;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
+import javafx.scene.image.Image;
 import javafx.scene.image.ImageView;
 import javafx.scene.image.WritableImage;
 import javafx.scene.control.Button;
@@ -1160,11 +1161,11 @@ public final class MultiplayerPage {
             avatar.getChildren().add(headBox);
             byte[] cached = RoomSkinCache.get(name);
             if (cached != null) {
-                attachRoomAvatar(headBox, cached);
+                attachRoomAvatar(headBox, name, cached);
             } else {
                 RoomSkinCache.loadAsync(name, bytes -> {
-                    // 取不到字节也照画 Steve 兜底，绝不留空白头像；按名取皮肤链不动。
-                    attachRoomAvatar(headBox, bytes);
+                    // 取不到字节也照画立体 Steve 兜底，绝不留空白头像；按名取皮肤链不动。
+                    attachRoomAvatar(headBox, name, bytes);
                 });
             }
             Label label = new Label(name);
@@ -1179,17 +1180,21 @@ public final class MultiplayerPage {
         }
     }
 
-    /** 1.4.8：房间 18px 头像固定 2D；无皮肤字节时用 Steve 默认头兜底，绝不留空白。 */
-    private void attachRoomAvatar(StackPane host, byte[] png) {
-        byte[] bytes = png;
-        if (bytes == null || bytes.length == 0) {
-            try {
-                bytes = SkinStore.defaultBytes("steve");
-            } catch (Exception ignore) {
-                bytes = null;   // SkinRender.head(null) 自身有灰块兜底，不会留空白
-            }
+    /**
+     * 1.4.8 / 1.5：房间 18px 头像。1.5 起改用 {@link HmclAvatar} 画「带顶面 + 侧面明暗」的立体头像
+     * （HMCL 那种手绘立体感，纯 2D 像素、无 SubScene，真机不空白）。model 从取到的皮肤自动判定
+     * slim/default；取不到字节时用 {@code headOf(name)} 兜底，绝不留空白。
+     * 「按名取皮肤」链（RoomSkinCache / fetchByCslName）一条不动，只换「取到字节后怎么画」。
+     */
+    private void attachRoomAvatar(StackPane host, String name, byte[] png) {
+        String model = (png != null && png.length > 0 && SkinRender.isSlim(png))
+                ? HmclAvatar.MODEL_SLIM
+                : HmclAvatar.MODEL_DEFAULT;
+        Image img = HmclAvatar.head(model, png);
+        if (img == null) {
+            img = HmclAvatar.headOf(name);   // 极端兜底：head 保证非空，这里再保险一层
         }
-        ImageView iv = new ImageView(SkinRender.head(bytes));
+        ImageView iv = new ImageView(img);
         iv.setFitWidth(18);
         iv.setFitHeight(18);
         iv.setPreserveRatio(true);
