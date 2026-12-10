@@ -116,8 +116,10 @@ import javafx.scene.paint.Color;
 import javafx.scene.shape.Circle;
 import javafx.scene.shape.Rectangle;
 import javafx.scene.shape.SVGPath;
+import javafx.stage.Screen;
 import javafx.stage.Stage;
 import javafx.stage.FileChooser;
+import javafx.geometry.Rectangle2D;
 import javafx.util.Duration;
 
 import java.io.IOException;
@@ -156,9 +158,11 @@ public final class ShellView implements UpdateController.UpdateUi {
     public static final String FP_098_R3_UI = "0.9.8 r3 界面文案精简";
     static { System.err.println("[ui] " + FP_098_R3_UI); }
 
-    private static final double NAV_WIDE = 232;
+    private static final double NAV_WIDE = 244;
     private static final double NAV_NARROW = 76;
     private static final double NAV_BREAK = 900;    // 侧边栏收成图标条的断点
+    /** 1.5：左下角账号卡的头像边长（旧版口径；居中那版是被 StackPane 拉宽的，尺寸没变过）。 */
+    private static final double USER_HEAD_PX = 34;
     // 游戏行菜单的框大小：定位时要拿它算「会不会越出窗口」，写死比问布局早一帧
     private static final double MENU_W = 196;
     private static final double MENU_H = 156;
@@ -758,6 +762,11 @@ public final class ShellView implements UpdateController.UpdateUi {
     private final List<PlayCardBody> playBodies = new ArrayList<>();
     private final VBox userCard = new VBox(8);
     private Label userName;
+    /**
+     * 1.5：最大化之前的窗口 bounds（x / y / w / h）。TRANSPARENT 窗口最大化后会被夹到工作区，
+     * 平台自己不再保留「还原尺寸」，所以还原必须靠这份记录。每次最大化时重新记。
+     */
+    private double[] preMaxBounds;
 
     // ---------------------------------------------------------------- 下载页（v0.3）
 
@@ -1629,11 +1638,24 @@ public final class ShellView implements UpdateController.UpdateUi {
                         + " target=" + e.getTarget());
                 new Exception("MAXBTN CLICK").printStackTrace();
             }
-            stage.setMaximized(!stage.isMaximized());
+            toggleMaximize(stage);
         });
         stage.maximizedProperty().addListener((obs, ov, nv) -> {
             maxIcon.setVisible(!nv);
             restoreIcon.setVisible(nv);
+            if (nv) {
+                // 1.5：平台的「最大化」对 TRANSPARENT 窗口是整块屏幕 bounds，会盖住任务栏，
+                // 落地是异步的（我们的夹取可能先跑），所以排队再夹一次。
+                Platform.runLater(() -> clampToWorkArea(stage));
+            } else {
+                restorePreMaxBounds(stage);
+            }
+        });
+        // 平台在最大化期间可能再同步一次 bounds（多屏 / DPI 变化），重新夹回工作区
+        stage.heightProperty().addListener((obs, ov, nv) -> {
+            if (stage.isMaximized()) {
+                Platform.runLater(() -> clampToWorkArea(stage));
+            }
         });
 
         Pane close = winBtn("win-btn win-btn-close", Icons.strokeScaled(Icons.WIN_CLOSE, WIN_ICON, 1.8),
@@ -1643,6 +1665,81 @@ public final class ShellView implements UpdateController.UpdateUi {
 
         box.getChildren().addAll(min, max, close);
         return box;
+    }
+
+    /**
+     * 1.5：最大化 / 还原（任务栏必须还在）。
+     *
+     * <p>为什么不能只写 {@code stage.setMaximized(true)}：本窗口是 {@code StageStyle.TRANSPARENT}
+     * （自绘无边框），平台把它「最大化」到的是整块屏幕 bounds，而不是工作区 visual bounds，
+     * 于是底部任务栏被整条盖住——这就是用户截图里「全屏模式下任务栏不显示」。
+     * 现在最大化之后再夹一次到工作区；还原时用自己记下的 bounds 复位
+     * （实测：最大化期间被改过尺寸后，平台不会自己还原，会一直停在最大化尺寸）。
+     */
+    private void toggleMaximize(Stage stage) {
+        if (stage == null) {
+            return;
+        }
+        if (!stage.isMaximized()) {
+            preMaxBounds = new double[]{stage.getX(), stage.getY(), stage.getWidth(), stage.getHeight()};
+            stage.setMaximized(true);
+            clampToWorkArea(stage);
+        } else {
+            stage.setMaximized(false);
+            restorePreMaxBounds(stage);
+        }
+    }
+
+    /** 把已最大化的窗口夹进所在屏幕的工作区（工作区 = 屏幕 bounds 减去任务栏）。 */
+    private static void clampToWorkArea(Stage stage) {
+        if (stage == null || !stage.isMaximized()) {
+            return;
+        }
+        Rectangle2D work = workAreaOf(stage);
+        if (work == null) {
+            return;
+        }
+        // 已经在工作区里就一个字都别写：反复写会跟平台的 bounds 同步互相触发
+        if (Math.abs(stage.getX() - work.getMinX()) < 0.5
+                && Math.abs(stage.getY() - work.getMinY()) < 0.5
+                && Math.abs(stage.getWidth() - work.getWidth()) < 0.5
+                && Math.abs(stage.getHeight() - work.getHeight()) < 0.5) {
+            return;
+        }
+        stage.setX(work.getMinX());
+        stage.setY(work.getMinY());
+        stage.setWidth(work.getWidth());
+        stage.setHeight(work.getHeight());
+    }
+
+    /** 窗口当前所在屏幕的工作区；多屏按窗口中心点归属，找不到就退回主屏。 */
+    private static Rectangle2D workAreaOf(Stage stage) {
+        double cx = stage.getX() + stage.getWidth() / 2;
+        double cy = stage.getY() + stage.getHeight() / 2;
+        for (Screen screen : Screen.getScreens()) {
+            if (screen.getVisualBounds().contains(cx, cy)) {
+                return screen.getVisualBounds();
+            }
+        }
+        return Screen.getPrimary().getVisualBounds();
+    }
+
+    /** 还原到最大化之前的 bounds（还没记过就保持现状，不硬猜尺寸）。 */
+    private void restorePreMaxBounds(Stage stage) {
+        if (stage == null || preMaxBounds == null) {
+            return;
+        }
+        final double[] b = preMaxBounds;
+        applyBounds(stage, b);
+        // 平台有可能晚一步再同步一次 bounds，排队用同一份再落一次（幂等，不重复记）
+        Platform.runLater(() -> applyBounds(stage, b));
+    }
+
+    private static void applyBounds(Stage stage, double[] b) {
+        stage.setX(b[0]);
+        stage.setY(b[1]);
+        stage.setWidth(b[2]);
+        stage.setHeight(b[3]);
     }
 
     /**
@@ -1733,7 +1830,7 @@ public final class ShellView implements UpdateController.UpdateUi {
     }
 
     /** 标题栏拖动窗口；双击（非按钮上）切换最大化。最大化时交给系统去 snap，不再自己挪。 */
-    private static void installTitleBarDrag(HBox bar, Stage stage) {
+    private void installTitleBarDrag(HBox bar, Stage stage) {
         final double[] grab = new double[2];
         bar.setOnMousePressed(e -> {
             bar.setCursor(Cursor.MOVE);
@@ -1750,7 +1847,8 @@ public final class ShellView implements UpdateController.UpdateUi {
         bar.setOnMouseClicked(e -> {
             if (e.getButton() != MouseButton.PRIMARY || e.getClickCount() != 2) return;
             if (isOverWindowButton(e.getPickResult().getIntersectedNode())) return;
-            stage.setMaximized(!stage.isMaximized());
+            // 1.5：双击标题栏与最大化按钮走同一条路（都要夹到工作区，别绕过任务栏修复）
+            toggleMaximize(stage);
         });
     }
 
@@ -1843,19 +1941,27 @@ public final class ShellView implements UpdateController.UpdateUi {
         VBox.setVgrow(navSpacer, Priority.ALWAYS);
         nav.getChildren().add(navSpacer);
 
+        // 1.5：账号卡回旧版布局——头像居左、名字在头像正下方靠左，卡片撑满侧栏宽度。
+        // 上一版头像之所以「居中偏上」，是因为 StackPane 被 VBox 拉满整行宽度后自己把 34px
+        // 的图摆到了正中间；把头像框的 max 尺寸锁死在 34×34，StackPane 就只有 34 宽，居左成立。
         userHeadBox = new StackPane();
-        userHeadBox.setPrefSize(34, 34);
-        userHeadBox.setMinSize(34, 34);
+        userHeadBox.setPrefSize(USER_HEAD_PX, USER_HEAD_PX);
+        userHeadBox.setMinSize(USER_HEAD_PX, USER_HEAD_PX);
+        userHeadBox.setMaxSize(USER_HEAD_PX, USER_HEAD_PX);
         userHead = new ImageView();
-        userHead.setFitWidth(34);
-        userHead.setFitHeight(34);
+        userHead.setFitWidth(USER_HEAD_PX);
+        userHead.setFitHeight(USER_HEAD_PX);
         userHead.setSmooth(false);
         userHeadBox.getChildren().add(userHead);
         userName = new Label("无账号");
         userName.getStyleClass().add("user-name");
+        // 卡片加宽后名字跟着放宽（Java 侧显式给值，覆盖 theme.css 里那条 160px 上限），
+        // 超长仍走 ellipsis，不会把卡片顶宽
+        userName.setMaxWidth(Double.MAX_VALUE);
         userCard.getChildren().addAll(userHeadBox, userName);
-        userCard.setAlignment(Pos.CENTER_LEFT);
+        userCard.setAlignment(Pos.TOP_LEFT);
         userCard.setPadding(new Insets(10, 12, 10, 12));
+        userCard.setMaxWidth(Double.MAX_VALUE);
         userCard.getStyleClass().add("user-card");
         // v0.5.3：这张卡就是账号页的入口（侧边栏没有「账号」项了）
         userCard.setCursor(Cursor.HAND);
@@ -1955,35 +2061,86 @@ public final class ShellView implements UpdateController.UpdateUi {
         // no-op
     }
 
-    /** 1.4.8：账号卡头像固定 2D 平面头像（真机 3D 小头像大量空白）。 */
+    /**
+     * 1.5：账号卡头像统一走 {@link HmclAvatar}（2D 贴图画出顶面 / 侧面明暗的立体感，
+     * 不用 SubScene）。取皮肤的顺序与 1.4.9 完全一致：外置账号先服务器皮肤 → 本地皮肤 → 默认头像。
+     */
     private void refreshUserHead() {
         if (userHeadBox == null) {
             return;
         }
         AccountStore.Account cur = accountStore.current();
-        LittleSkinSkin.Texture tex = littleSkinTexture(cur);
         userHeadBox.getChildren().clear();
-        userHead.setImage(tex != null ? SkinRender.head(tex.png) : SkinRender.headOf(cur));
+        userHead.setImage(avatarHead(cur));
         userHeadBox.getChildren().add(userHead);
     }
 
-    /** 通用：账号皮肤头部 Node（1.4.8 固定 2D 平面头像；正方形、像素清晰）。 */
+    /** 通用：账号皮肤头部 Node（1.5 起统一由 {@link HmclAvatar} 出图，正方形、像素清晰）。 */
     private Node skinHeadView(AccountStore.Account acc, int size) {
-        LittleSkinSkin.Texture tex = littleSkinTexture(acc);
-        ImageView iv = new ImageView(tex != null ? SkinRender.head(tex.png) : SkinRender.headOf(acc));
+        ImageView iv = new ImageView(avatarHead(acc));
         iv.setFitWidth(size);
         iv.setFitHeight(size);
         iv.setSmooth(false);
         return iv;
     }
 
-    /** 1.4.8：服务器皮肤卡换头像固定 2D（model 参数保留，调用点不改）。 */
+    /**
+     * 1.5：账号头像图（所有画头像的地方都从这里取，别再各自 new ImageView）。
+     *
+     * @param acc 账号，可为 {@code null}（无账号时给默认头像）
+     * @return 头像图，永远非 {@code null}
+     */
+    private Image avatarHead(AccountStore.Account acc) {
+        LittleSkinSkin.Texture tex = littleSkinTexture(acc);
+        if (tex != null && tex.png != null && tex.png.length > 0) {
+            return HmclAvatar.head(avatarModel(tex.model), tex.png);
+        }
+        if (acc == null) {
+            return HmclAvatar.headOf(null);
+        }
+        try {
+            byte[] png = SkinStore.skinBytes(acc);
+            if (png != null && png.length > 0) {
+                return HmclAvatar.head(avatarModel(SkinStore.model(acc)), png);
+            }
+        } catch (IOException | RuntimeException ignored) {
+            // 皮肤文件缺失 / 坏图：落到默认头像，绝不把异常抛到 UI 线程
+        }
+        return HmclAvatar.headOf(acc.name);
+    }
+
+    /**
+     * {@link HmclAvatar} 的 model 只认 {@code "slim"} / {@code "default"}，这里把 "classic" 等口径归一。
+     *
+     * <p>刻意写字符串字面量、不引用 {@code HmclAvatar.MODEL_*} 常量：绘制层那边只要保住
+     * {@code head(String, byte[])} / {@code headOf(String)} 两个方法，本文件就不用跟着改。
+     */
+    private static String avatarModel(String raw) {
+        return raw != null && raw.toLowerCase(Locale.ROOT).contains("slim") ? "slim" : "default";
+    }
+
+    /**
+     * 只有皮肤字节、没有账号时的头像（皮肤管理网格 / 「我的皮肤」列表用）。
+     *
+     * @param png 整张皮肤 PNG 字节，可为 {@code null}
+     * @return 头像图，永远非 {@code null}
+     */
+    private static Image headImage(byte[] png) {
+        if (png == null || png.length == 0) {
+            return HmclAvatar.headOf(null);
+        }
+        return HmclAvatar.head(avatarModel(SkinRender.isSlim(png) ? "slim" : "classic"), png);
+    }
+
+    /** 1.5：服务器皮肤卡换头像也走 {@link HmclAvatar}（model 参数保留，调用点不改）。 */
     private void setLittleSkinServerAvatar(byte[] png, String model) {
         if (littleSkinServerHeadBox == null || littleSkinServerHead == null) {
             return;
         }
         littleSkinServerHeadBox.getChildren().clear();
-        littleSkinServerHead.setImage(SkinRender.head(png));
+        littleSkinServerHead.setImage(png != null && png.length > 0
+                ? HmclAvatar.head(avatarModel(model), png)
+                : HmclAvatar.headOf(null));
         littleSkinServerHeadBox.getChildren().add(littleSkinServerHead);
     }
 
@@ -2824,7 +2981,10 @@ public final class ShellView implements UpdateController.UpdateUi {
 
         bar.getChildren().addAll(buildManifestBar());
 
-        versionList = new VBox(2);
+        // 1.5：版本列表从「一行一张卡」改成 HMCL 那种一整张列表：容器负责底色，
+        // 行只留一条细分隔线（见 theme.css .version-list / .version-row）
+        versionList = new VBox(0);
+        versionList.getStyleClass().add("version-list");
         refreshVersionList();
 
         VBox body = new VBox(14);
@@ -3044,30 +3204,37 @@ public final class ShellView implements UpdateController.UpdateUi {
         HBox row = new HBox(12);
         row.getStyleClass().add("version-row");
         row.setAlignment(Pos.CENTER_LEFT);
-        row.setPadding(new Insets(10, 14, 10, 16));
+        // 1.5（HMCL 化）：行高收到 8/14，整行不再是一张「大卡」，只剩底部一条细分隔线
+        row.setPadding(new Insets(8, 14, 8, 14));
         row.setCursor(Cursor.HAND);
         // 选中态靠 id 认，不是靠行对象：列表整个重建过，对象早就不是原来那个了
         row.setUserData(v.id());
 
-        VBox text = new VBox(2);
+        // 第一行：版本号 + 「新」+ 类型标签；第二行：日期（灰字小号）。
+        // 之前版本号 / 标签 / 日期全摊在同一行，再加一枚按钮就把行撑成一张大卡，又大又花。
         Label number = new Label(v.id());
         number.getStyleClass().add("ver-num");
-        text.getChildren().add(number);
 
-        Label badge = new Label(v.kind().label());
-        badge.getStyleClass().addAll("type-badge", "type-" + cssKind(v.kind()));
-
-        Region gap = filler();
-        HBox.setHgrow(gap, Priority.ALWAYS);
-
-        List<Node> middle = new ArrayList<>();
+        HBox titleLine = new HBox(8);
+        titleLine.setAlignment(Pos.CENTER_LEFT);
+        titleLine.getChildren().add(number);
         if (officialFresh.contains(v.id())) {
             Label fresh = new Label("新");
             fresh.getStyleClass().add("fresh-badge");
-            middle.add(fresh);
+            titleLine.getChildren().add(fresh);
         }
+        Label badge = new Label(v.kind().label());
+        badge.getStyleClass().addAll("type-badge", "type-" + cssKind(v.kind()));
+        titleLine.getChildren().add(badge);
+
         Label date = new Label(dateText(v));
         date.getStyleClass().add("ver-date");
+
+        VBox text = new VBox(2, titleLine, date);
+        text.setAlignment(Pos.CENTER_LEFT);
+        text.setMinWidth(0);
+        // 文本块吃掉富余宽度：右侧「下载 / 已安装」按钮才一直贴右，行尾不飘
+        HBox.setHgrow(text, Priority.ALWAYS);
 
         String id = v.id();
         GameDownloader.Item queued = GameDownloader.DEFAULT.item(id);
@@ -3095,12 +3262,8 @@ public final class ShellView implements UpdateController.UpdateUi {
 
         });
 
-        // 徽标那几项数量不定（「新」有时有有时没有），先攒成 List 再整批挂，
-        // 别为了可变的项数去写两份 addAll
-        middle.add(date);
-        row.getChildren().addAll(versionBlockIcon(v.kind(), 20), text, badge, gap);
-        row.getChildren().addAll(middle);
-        row.getChildren().add(add);
+        // 图标按 HMCL 口径放大到 24（原来 20 摆在单行里偏小）
+        row.getChildren().addAll(versionBlockIcon(v.kind(), 24), text, add);
         row.setOnMouseClicked(e -> selectVersionRow(id));
         return row;
     }
@@ -5710,7 +5873,7 @@ public final class ShellView implements UpdateController.UpdateUi {
         LittleSkinSkin.Texture tex = littleSkinTexture(acc);
         littleSkinServerUuid = acc.uuid;
         littleSkinServerHead = new ImageView(
-                tex != null ? SkinRender.head(tex.png) : SkinRender.headOf(acc));
+                tex != null ? HmclAvatar.head(avatarModel(tex.model), tex.png) : HmclAvatar.headOf(acc.name));
         littleSkinServerHead.setFitWidth(128);
         littleSkinServerHead.setFitHeight(128);
         littleSkinServerHead.setSmooth(false);
@@ -5718,11 +5881,11 @@ public final class ShellView implements UpdateController.UpdateUi {
         littleSkinServerHeadBox.setPrefSize(128, 128);
         littleSkinServerHeadBox.setMinSize(128, 128);
         VBox preview = new VBox(8, littleSkinServerHeadBox);
-        // 1.4.8：服务器皮肤卡头像回退 2D 平面（原来 3D 小头像真机空白）。
+        // 1.5：服务器皮肤卡头像同样走 HmclAvatar（1.4.8 起已不用重度 3D，真机不会空白）。
         littleSkinServerHeadBox.getChildren().clear();
         littleSkinServerHead.setImage(tex != null
-                ? SkinRender.head(tex.png)
-                : SkinRender.headOf(acc));
+                ? HmclAvatar.head(avatarModel(tex.model), tex.png)
+                : HmclAvatar.headOf(acc.name));
         littleSkinServerHeadBox.getChildren().add(littleSkinServerHead);
         preview.setAlignment(Pos.CENTER);
         preview.setMinWidth(240);
@@ -6041,9 +6204,9 @@ public final class ShellView implements UpdateController.UpdateUi {
         final byte[][] hold = {null};
         try {
             hold[0] = key.startsWith("gallery:") ? SkinStore.galleryBytes(key) : SkinStore.officialBytes(key);
-            hv.setImage(SkinRender.head(hold[0]));
+            hv.setImage(headImage(hold[0]));
         } catch (IOException ignore) {
-            hv.setImage(SkinRender.headOf(acc));
+            hv.setImage(HmclAvatar.headOf(acc == null ? null : acc.name));
         }
         hv.setFitWidth(48);
         hv.setFitHeight(48);
@@ -6083,9 +6246,9 @@ public final class ShellView implements UpdateController.UpdateUi {
             row.setUserData(c.file);
             ImageView hv = new ImageView();
             try {
-                hv.setImage(SkinRender.head(java.nio.file.Files.readAllBytes(java.nio.file.Path.of(c.file))));
+                hv.setImage(headImage(java.nio.file.Files.readAllBytes(java.nio.file.Path.of(c.file))));
             } catch (IOException ignore) {
-                hv.setImage(SkinRender.headOf(acc));
+                hv.setImage(HmclAvatar.headOf(acc == null ? null : acc.name));
             }
             hv.setFitWidth(32);
             hv.setFitHeight(32);
@@ -14970,14 +15133,17 @@ public final class ShellView implements UpdateController.UpdateUi {
         HBox.setHgrow(gap, Priority.ALWAYS);
         row.getChildren().addAll(dot, info, gap);
 
-        // 1.1.3：LittleSkin 账号也给它入口，但进去是只读「服务器皮肤」卡片（无本地导入/导出）
-        Button skinBtn = new Button(
-                acc.type == AccountStore.Type.LITTLESKIN ? "服务器皮肤" : "皮肤");
-        skinBtn.getStyleClass().add("btn-ghost");
-        skinBtn.setMinHeight(34);
-        skinBtn.setMinWidth(acc.type == AccountStore.Type.LITTLESKIN ? 92 : 60);
-        skinBtn.setOnAction(e -> openSkinManager(acc));
-        row.getChildren().add(skinBtn);
+        // 1.5：外置（LittleSkin）账号那枚「服务器皮肤」入口按用户要求撤掉，只留「删除」。
+        // 只读的「服务器皮肤」卡片类（openLittleSkinServerSkin）保留，但没有入口就不会被打开；
+        // 房间头像按名取皮肤那条链（MultiplayerPage / CslSkinSource）完全不受影响。
+        if (acc.type != AccountStore.Type.LITTLESKIN) {
+            Button skinBtn = new Button("皮肤");
+            skinBtn.getStyleClass().add("btn-ghost");
+            skinBtn.setMinHeight(34);
+            skinBtn.setMinWidth(60);
+            skinBtn.setOnAction(e -> openSkinManager(acc));
+            row.getChildren().add(skinBtn);
+        }
 
         Button del = new Button("删除");
         del.getStyleClass().add("btn-danger");
