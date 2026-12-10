@@ -1114,44 +1114,45 @@
     -fx-stroke: #37a85a;
 }
 
-/* 1.5.1 圆形单选标记（账号行 / 版本行）：选择场景与 ToggleSwitch 的圆形选中态同配色。
-   未选 = 空心灰环，选中 = 绿环 + 中心绿点；只靠 .on 切类名，不建动画。
-   这两组类是新增的独立样式类，既有 .account-dot / .version-row 规则不动。 */
+/* 圆形单选标记（账号行 / 游戏列表行）：选择场景与 ToggleSwitch 的圆形选中态同配色。
+   未选 = 空心灰环（浅 #c9d2dd / 深 #4a5665），选中 = 绿环 + 中心绿点 #37a85a；
+   只靠 .on 切类名，点击时的 core 弹出动画由 ShellView 负责。
+   1.5.2：下载页版本行的旧圆点样式已整组撤掉；既有 .account-dot / .version-row 规则不动。 */
 .account-radio-dot-ring,
-.version-radio-dot-ring {
+.game-radio-dot-ring {
     -fx-fill: transparent;
     -fx-stroke: #c9d2dd;
     -fx-stroke-width: 2;
 }
 
 .account-radio-dot-core,
-.version-radio-dot-core {
+.game-radio-dot-core {
     -fx-fill: transparent;
     -fx-stroke: transparent;
 }
 
 .account-radio-dot.on .account-radio-dot-ring,
-.version-radio-dot.on .version-radio-dot-ring {
+.game-radio-dot.on .game-radio-dot-ring {
     -fx-stroke: #37a85a;
 }
 
 .account-radio-dot.on .account-radio-dot-core,
-.version-radio-dot.on .version-radio-dot-core {
+.game-radio-dot.on .game-radio-dot-core {
     -fx-fill: #37a85a;
 }
 
 .dark .account-radio-dot-ring,
-.dark .version-radio-dot-ring {
+.dark .game-radio-dot-ring {
     -fx-stroke: #4a5665;
 }
 
 .dark .account-radio-dot.on .account-radio-dot-ring,
-.dark .version-radio-dot.on .version-radio-dot-ring {
+.dark .game-radio-dot.on .game-radio-dot-ring {
     -fx-stroke: #37a85a;
 }
 
 .dark .account-radio-dot.on .account-radio-dot-core,
-.dark .version-radio-dot.on .version-radio-dot-core {
+.dark .game-radio-dot.on .game-radio-dot-core {
     -fx-fill: #37a85a;
 }
 
