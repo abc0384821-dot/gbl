@@ -33,12 +33,32 @@ import java.util.function.Consumer;
  */
 public final class UpdateChecker {
 
+    /**
+     * 1.5：Gitee releases/latest API 作为<b>首选</b>版本源。
+     *
+     * <p>用户反馈「学校网不可访问官网（Cloudflare Pages）/ GitHub，只能上 Gitee」，旧版把官网 json
+     * 排在首位、GitHub raw 兜底，于是校园网里自动更新几乎永远查不到。Gitee 的 releases API
+     * 返回的是真 JSON（{@code tag_name} + {@code assets} + {@code body}），在校园网里能直连，
+     * 且 {@code assets} 里就带 {@code <版本>-update.zip} 的 Gitee 直链，一举解决「查版本」和
+     * 「从哪下」两件事，无需在 Gitee 上另建一份 version.json。
+     */
+    public static final String GITEE_API_URL =
+            "https://gitee.com/api/v5/repos/abc0384821-dot/gbl/releases/latest";
+    /** Gitee 发布仓库（拼 <版本>-update.zip 直链用；与发布脚本一致）。 */
+    private static final String GITEE_REPO = "abc0384821-dot/gbl";
     /** 主版本源：官网静态 json。 */
     public static final String VERSION_URL = "https://gbl-website.pages.dev/version.json";
     /** 0.9.9 r9 兜底版本源：GitHub raw 静态 version.json（真 JSON，与官网同源镜像）。常量名保留以免外部引用断裂。 */
     public static final String FALLBACK_URL = "https://raw.githubusercontent.com/abc0384821-dot/gbl-website/main/version.json";
-    /** 0.9.9 r9：真正返回 JSON 的版本源列表，数组顺序即回退顺序：主源在前，GitHub raw 备源在后。 */
-    private static final String[] VERSION_SOURCES = { VERSION_URL, FALLBACK_URL };
+    /**
+     * 1.5：版本源回退顺序 —— <b>Gitee 优先</b>，官网 / GitHub raw 兜底。
+     * 每一项单独处理：Gitee 走专属解析（releases API 结构），另两源走 version.json 解析。
+     */
+    private static final String[] VERSION_SOURCES = { GITEE_API_URL, VERSION_URL, FALLBACK_URL };
+
+    /** 1.5 指纹：自动更新优先走 Gitee 源（校园网可访问）。构建门禁扫常量池，勿改这串字。 */
+    public static final String FP_1_5_UPDATE_GITEE = "GBL 1.5 自动更新优先Gitee源";
+    static { System.err.println("[update] " + FP_1_5_UPDATE_GITEE); }
 
     private static final HttpClient CLIENT = HttpClient.newBuilder()
             .followRedirects(HttpClient.Redirect.NORMAL)
@@ -153,7 +173,8 @@ public final class UpdateChecker {
      */
     private static UpdateInfo checkAllSources(Failure f) {
         for (String url : VERSION_SOURCES) {
-            UpdateInfo info = parseWithRetry(url, true, f);
+            // 1.5：Gitee releases API 结构与 version.json 不同，走专属解析；其余仍走 version.json。
+            UpdateInfo info = GITEE_API_URL.equals(url) ? parseGiteeWithRetry(f) : parseWithRetry(url, true, f);
             if (info != null) {
                 return info;
             }
@@ -412,6 +433,9 @@ public final class UpdateChecker {
 
     /** 0.9.9 r9：给失败原因加可读的源标签，让用户知道是哪个源、为什么失败。 */
     private static String sourceLabel(String url) {
+        if (GITEE_API_URL.equals(url)) {
+            return "Gitee源";
+        }
         if (VERSION_URL.equals(url)) {
             return "官网源";
         }
@@ -419,6 +443,136 @@ public final class UpdateChecker {
             return "GitHub备源";
         }
         return "版本源";
+    }
+
+    // ---------------------------------------------------------------- Gitee releases API 解析（1.5）
+
+    /** 更新包 sha256：从 release body 里「更新包：<64hex>」处提取（发布脚本把两个包的 sha 写在 body）。 */
+    private static final java.util.regex.Pattern UPDATE_SHA =
+            java.util.regex.Pattern.compile("更新包[^0-9a-fA-F]{0,12}([0-9a-fA-F]{64})");
+
+    /** Gitee 源同样最多尝试 3 次、递增退避（与 version.json 源同一套容灾口径）。 */
+    private static UpdateInfo parseGiteeWithRetry(Failure f) {
+        for (int attempt = 0; attempt < 3; attempt++) {
+            UpdateInfo info = parseGitee(f);
+            if (info != null) {
+                return info;
+            }
+            if (attempt < 2) {
+                System.err.println("[update] Gitee 源第 " + (attempt + 1) + " 次没拉到，退避 "
+                        + (200L * (attempt + 1)) + "ms 后重试");
+                try {
+                    Thread.sleep(200L * (attempt + 1));
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    f.record("检查更新被中断");
+                    f.note("Gitee源：检查被中断");
+                    return null;
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 解析 Gitee {@code releases/latest}：{@code tag_name} → 版本号，{@code assets} 里取
+     * {@code <版本>-update.zip} 的 Gitee 直链（Gitee 优先下载），body 里抽更新包 sha256，
+     * 同时按同路径换域名得到 GitHub 备源（{@code altUrl}）。字段缺失 / 结构不符一律记日志后跳过。
+     */
+    private static UpdateInfo parseGitee(Failure f) {
+        String body = fetch(GITEE_API_URL, f);   // Gitee API 的 Content-Type 是 application/json，能过 json 门禁
+        if (body == null) {
+            return null;
+        }
+        String trimmed = body.trim();
+        if (!trimmed.startsWith("{")) {
+            System.err.println("[update] Gitee 源返回的不是 JSON 对象，已跳过");
+            f.record("Gitee 源返回的不是 JSON 对象");
+            f.note("Gitee源：返回的不是 JSON 对象");
+            return null;
+        }
+        try {
+            Object parsed = Json.parse(trimmed);
+            if (!(parsed instanceof Map<?, ?> map)) {
+                f.record("Gitee 源返回的不是 JSON 对象");
+                f.note("Gitee源：返回的不是 JSON 对象");
+                return null;
+            }
+            String tag = str(map.get("tag_name"));            // 形如 "v1.4.9"
+            String version = stripLeadingV(tag);
+            if (version == null || version.isBlank()) {
+                System.err.println("[update] Gitee 源缺少 tag_name，已跳过");
+                f.record("Gitee 源缺少版本号");
+                f.note("Gitee源：缺少 tag_name");
+                return null;
+            }
+            String giteeUrl = null;
+            long size = 0L;
+            Object assetsObj = map.get("assets");
+            if (assetsObj instanceof java.util.List<?> assets) {
+                for (Object o : assets) {
+                    if (!(o instanceof Map<?, ?> a)) {
+                        continue;
+                    }
+                    String name = str(a.get("name"));
+                    if (name != null && name.endsWith("-update.zip")) {
+                        giteeUrl = str(a.get("browser_download_url"));
+                        Object sz = a.get("size");
+                        if (sz instanceof Number n) {
+                            size = n.longValue();
+                        }
+                        break;
+                    }
+                }
+            }
+            // assets 里没带直链就按发布约定拼（与 tools/ 发布脚本一致的路径结构）。
+            if (giteeUrl == null || giteeUrl.isBlank()) {
+                giteeUrl = giteeUpdateUrl(tag, version);
+            }
+            String sha = extractUpdateSha(str(map.get("body")));
+            String github = toGithubUrl(giteeUrl);
+            return new UpdateInfo(version, null, giteeUrl, sha, size, github);
+        } catch (RuntimeException ex) {
+            System.err.println("[update] 解析 Gitee 源失败（已忽略）: " + ex);
+            f.record("解析 Gitee 版本数据失败");
+            f.note("Gitee源：解析 JSON 失败");
+            return null;
+        }
+    }
+
+    /** 去掉版本 tag 的前导 v/V：{@code v1.4.9 → 1.4.9}。 */
+    private static String stripLeadingV(String tag) {
+        if (tag == null) {
+            return null;
+        }
+        String t = tag.trim();
+        if (!t.isEmpty() && (t.charAt(0) == 'v' || t.charAt(0) == 'V')) {
+            return t.substring(1);
+        }
+        return t;
+    }
+
+    /** 拼 Gitee 更新包直链：{@code https://gitee.com/<repo>/releases/download/<tag>/<version>-update.zip}。 */
+    private static String giteeUpdateUrl(String tag, String version) {
+        String v = (tag != null && !tag.isBlank()) ? tag.trim() : ("v" + version);
+        return "https://gitee.com/" + GITEE_REPO + "/releases/download/" + v + "/" + version + "-update.zip";
+    }
+
+    /** 由 Gitee 直链换域名得到 GitHub 备源（同 tag、同文件名）。 */
+    private static String toGithubUrl(String giteeUrl) {
+        if (giteeUrl == null || giteeUrl.isBlank()) {
+            return null;
+        }
+        return giteeUrl.replace("https://gitee.com/", "https://github.com/");
+    }
+
+    /** 从 release body 抽「更新包」的 sha256；没有则返回 null（安装器会退化为结构校验）。 */
+    private static String extractUpdateSha(String body) {
+        if (body == null) {
+            return null;
+        }
+        java.util.regex.Matcher m = UPDATE_SHA.matcher(body);
+        return m.find() ? m.group(1) : null;
     }
 
     private static UpdateInfo parse(String url, boolean trusted, Failure f) {
@@ -460,7 +614,20 @@ public final class UpdateChecker {
             }
             // 0.9.8：把 version.json 里一直没人读的 github 备源接进更新链路。
             String alt = trusted ? str(map.get("github")) : null;
-            return new UpdateInfo(version, build, dlUrl, sha, size, alt);
+            // 1.5：下载也优先 Gitee 直链。version.json 的 url 若已是 Gitee 直链就用它；
+            // 否则（比如指到官网/其它 CDN）按版本号改写成 Gitee 直链作主源，原 url 降为备源，
+            // 让校园网（通 Gitee、不通官网/GitHub）也能直接下更新包。
+            String giteeDirect = giteeUpdateUrl("v" + version, version);
+            String primary;
+            String fallbackAlt;
+            if (dlUrl.contains("gitee.com")) {
+                primary = dlUrl;                                   // 已是 Gitee 直链
+                fallbackAlt = alt;                                 // 备源沿用 github
+            } else {
+                primary = giteeDirect;                             // 改写为 Gitee 直链（优先）
+                fallbackAlt = (alt != null && !alt.isBlank()) ? alt : dlUrl;  // 原 url/github 作后备
+            }
+            return new UpdateInfo(version, build, primary, sha, size, fallbackAlt);
         } catch (RuntimeException ex) {
             // JSON 解析失败保护：HTML 页面、半截响应、畸形字段都只记日志，不抛给界面。
             System.err.println("[update] 解析版本源失败（已忽略）: " + url + " -> " + ex);
