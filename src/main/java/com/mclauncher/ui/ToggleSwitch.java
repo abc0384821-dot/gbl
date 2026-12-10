@@ -7,7 +7,6 @@ import javafx.animation.Timeline;
 import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.SimpleBooleanProperty;
 import javafx.collections.ListChangeListener;
-import javafx.scene.CacheHint;
 import javafx.scene.Cursor;
 import javafx.scene.Parent;
 import javafx.scene.Scene;
@@ -15,7 +14,6 @@ import javafx.scene.input.KeyCode;
 import javafx.scene.layout.Pane;
 import javafx.scene.paint.Color;
 import javafx.scene.shape.Circle;
-import javafx.scene.transform.Scale;
 import javafx.util.Duration;
 
 /**
@@ -42,11 +40,10 @@ import javafx.util.Duration;
  * {@link #selectedProperty()}，{@code ShellView} 里的大量调用点无需改动。程序赋值与构造初值
  * 一律瞬间落位（开屏不会一屏开关一起弹）。键盘可达：Tab 聚焦、空格 / 回车切换。
  *
- * <p><b>1.5.1 动画修复</b>：见 {@link #FP_1_5_1_TOGGLE}。旧实现直接改 {@code dot.scaleXProperty()}
- * 会让圆点绕「节点局部原点 (0,0)」缩放 —— 而圆点几何中心在 (11,11)，于是缩放时圆心被一起拖走，
- * 视觉上是从左上角甩进来而不是从圆心弹出，用户感受就是「动画看不见」。现改为带 pivot 的
- * {@link Scale} 变换（pivot 固定在圆心），并给圆点开纹理缓存 + {@link CacheHint#SCALE}：
- * 缩放走 GPU 纹理、不每帧重新栅格化圆形，连点也不再「卡卡的」。
+ * <p><b>1.5.2 动画还原</b>：按用户要求，动画逐字还原到 1.5 原实现 —— 直接驱动
+ * {@code dot.scaleXProperty()} / {@code dot.scaleYProperty()}：0ms 起、110ms EASE_OUT 到 1.1、
+ * 180ms EASE_BOTH 回到 1.0；取消走 140ms EASE_IN 缩回 0。1.5.1 引入的带 pivot 的
+ * {@code Scale} 变换与纹理缓存一并撤除；{@link #FP_1_5_1_TOGGLE} 指纹保留不删（药丸开关分流照旧）。
  */
 public class ToggleSwitch extends Pane {
 
@@ -54,9 +51,12 @@ public class ToggleSwitch extends Pane {
     public static final String FP_1_5_TOGGLE = "GBL 1.5 开关改为HMCL圆形单选与弹出动画";
     /** 1.5.1 指纹：圆形单选动画修复与药丸开关分流，构建门禁扫常量池用。 */
     public static final String FP_1_5_1_TOGGLE = "GBL 1.5.1 圆形单选动画修复与药丸开关分流";
+    /** 1.5.2 指纹：圆形单选开关动画还原 1.5 原版（三帧 scaleX/scaleY）。历史指纹一条不删。 */
+    public static final String FP_1_5_2_TOGGLE = "GBL 1.5.2 圆形开关动画还原1.5·110/180/140ms三帧";
     static {
         System.err.println("[ui] " + FP_1_5_TOGGLE);
         System.err.println("[ui] " + FP_1_5_1_TOGGLE);
+        System.err.println("[ui] " + FP_1_5_2_TOGGLE);
     }
 
     /** 控件边长（正方形）。 */
@@ -78,16 +78,13 @@ public class ToggleSwitch extends Pane {
     /** 未选灰环：深色主题（与 theme.css .dark .toggle-track 同族灰）。 */
     private static final Color OFF_RING_DARK = Color.web("#4a5665");
 
-    /**
-     * 选中时圆心点「过冲再回弹」的时间点：0ms 起、140ms 到 1.10、260ms 收成 1.0。
-     * 1.5.1：较 1.5 的 110/180ms 略放慢，让整段弹出肉眼看得清（不是加速，是为了「看得见」）。
-     */
-    private static final Duration POP_UP_A = Duration.millis(140);
-    private static final Duration POP_UP_B = Duration.millis(260);
-    /** 关闭时圆心点缩回 0 的时长。 */
-    private static final Duration RETRACT = Duration.millis(200);
+    /** 1.5 原版时长（逐字还原）：0ms 起、110ms 到 1.1、180ms 收成 1.0。 */
+    private static final Duration POP_UP_A = Duration.millis(110);
+    private static final Duration POP_UP_B = Duration.millis(180);
+    /** 1.5 原版：关闭时圆心点缩回 0 的时长。 */
+    private static final Duration RETRACT = Duration.millis(140);
     /** 过冲峰值：略大于 1，制造 HMCL 那种轻微弹性。 */
-    private static final double OVERSHOOT = 1.10;
+    private static final double OVERSHOOT = 1.1;
 
     private final BooleanProperty selected = new SimpleBooleanProperty(false);
 
@@ -97,12 +94,6 @@ public class ToggleSwitch extends Pane {
     private final Circle dot = new Circle(DOT_R);
     /** 键盘聚焦环：复用既有 .toggle-ring 的聚焦规则（描边由 CSS 控制）。 */
     private final Circle focus = new Circle(FOCUS_R);
-    /**
-     * 1.5.1 关键修复：缩放圆点用的变换，pivot 钉在圆心 (CX,CY)。
-     * 早先直接动 {@code dot.scaleXProperty()} 是绕节点局部原点 (0,0) 缩，
-     * 圆点几何中心却在 (11,11)，缩放时圆心被拖走，动画看起来是「从左上角甩进来」。
-     */
-    private final Scale dotScale = new Scale(1, 1, CX, CY);
 
     private Timeline anim;
     /** 当前是否深色主题（监听场景根节点的 .dark 类）。 */
@@ -129,11 +120,6 @@ public class ToggleSwitch extends Pane {
         dot.setCenterY(CY);
         dot.setStroke(null);
         dot.getStyleClass().add("toggle-radio-dot");
-        // 圆点缩放走 GPU 纹理：不每帧重栅格化圆形，连点也不掉帧。
-        dot.setCache(true);
-        dot.setCacheHint(CacheHint.SCALE);
-        // pivot 固定在圆心，缩放才是「从圆心长出 / 收回」而不是绕 (0,0) 甩动。
-        dot.getTransforms().add(dotScale);
 
         focus.setCenterX(CX);
         focus.setCenterY(CY);
@@ -245,30 +231,30 @@ public class ToggleSwitch extends Pane {
     }
 
     /**
-     * HMCL 式弹出动画：
+     * HMCL 式弹出动画（1.5 原版逐字还原）：
      * <ul>
-     *   <li>选中：圆点 scale 0 → {@link #OVERSHOOT}（{@link #POP_UP_A}）→ 1.0（{@link #POP_UP_B}），
-     *       同时圆环立刻转绿；</li>
-     *   <li>取消：圆点 scale 1 → 0（{@link #RETRACT}），播完圆环再回灰。</li>
+     *   <li>选中：圆点 scale 从当前值（下限 0.001）→ {@link #OVERSHOOT}（110ms，EASE_OUT）
+     *       → 1.0（180ms，EASE_BOTH），同时圆环立刻转绿；</li>
+     *   <li>取消：圆点 scale 从当前值（下限 0.001）→ 0（140ms，EASE_IN），播完圆环再回灰。</li>
      * </ul>
-     * 用带 pivot 的 {@link Scale} 而非直接改节点 scaleX/scaleY：圆点是圆，pivot 钉在圆心，
-     * 缩放就是「从圆心里长出来 / 缩回去」，且走缓存纹理，不每帧重栅格化。
+     * 直接驱动 {@code dot.scaleXProperty()} / {@code dot.scaleYProperty()}（1.5 原实现），
+     * 不再用带 pivot 的 {@code Scale} 变换与纹理缓存。
      */
     protected void animateTo(boolean on) {
         stopAnim();
-        double from = dotScale.getX();
+        double from = dot.getScaleX();
         if (on) {
             ring.setStroke(ACCENT);   // 选中：环立即转绿
             anim = new Timeline(
                     new KeyFrame(Duration.ZERO,
-                            new KeyValue(dotScale.xProperty(), Math.max(from, 0.001), Interpolator.EASE_OUT),
-                            new KeyValue(dotScale.yProperty(), Math.max(from, 0.001), Interpolator.EASE_OUT)),
+                            new KeyValue(dot.scaleXProperty(), Math.max(from, 0.001), Interpolator.EASE_OUT),
+                            new KeyValue(dot.scaleYProperty(), Math.max(from, 0.001), Interpolator.EASE_OUT)),
                     new KeyFrame(POP_UP_A,
-                            new KeyValue(dotScale.xProperty(), OVERSHOOT, Interpolator.EASE_OUT),
-                            new KeyValue(dotScale.yProperty(), OVERSHOOT, Interpolator.EASE_OUT)),
+                            new KeyValue(dot.scaleXProperty(), OVERSHOOT, Interpolator.EASE_OUT),
+                            new KeyValue(dot.scaleYProperty(), OVERSHOOT, Interpolator.EASE_OUT)),
                     new KeyFrame(POP_UP_B,
-                            new KeyValue(dotScale.xProperty(), 1.0, Interpolator.EASE_BOTH),
-                            new KeyValue(dotScale.yProperty(), 1.0, Interpolator.EASE_BOTH)));
+                            new KeyValue(dot.scaleXProperty(), 1.0, Interpolator.EASE_BOTH),
+                            new KeyValue(dot.scaleYProperty(), 1.0, Interpolator.EASE_BOTH)));
             anim.setOnFinished(e -> {
                 anim = null;
                 setDotScale(1);
@@ -276,11 +262,11 @@ public class ToggleSwitch extends Pane {
         } else {
             anim = new Timeline(
                     new KeyFrame(Duration.ZERO,
-                            new KeyValue(dotScale.xProperty(), Math.max(from, 0.001), Interpolator.EASE_IN),
-                            new KeyValue(dotScale.yProperty(), Math.max(from, 0.001), Interpolator.EASE_IN)),
+                            new KeyValue(dot.scaleXProperty(), Math.max(from, 0.001), Interpolator.EASE_IN),
+                            new KeyValue(dot.scaleYProperty(), Math.max(from, 0.001), Interpolator.EASE_IN)),
                     new KeyFrame(RETRACT,
-                            new KeyValue(dotScale.xProperty(), 0.0, Interpolator.EASE_IN),
-                            new KeyValue(dotScale.yProperty(), 0.0, Interpolator.EASE_IN)));
+                            new KeyValue(dot.scaleXProperty(), 0.0, Interpolator.EASE_IN),
+                            new KeyValue(dot.scaleYProperty(), 0.0, Interpolator.EASE_IN)));
             anim.setOnFinished(e -> {
                 anim = null;
                 setDotScale(0);
@@ -299,7 +285,7 @@ public class ToggleSwitch extends Pane {
     }
 
     private void setDotScale(double s) {
-        dotScale.setX(s);
-        dotScale.setY(s);
+        dot.setScaleX(s);
+        dot.setScaleY(s);
     }
 }
