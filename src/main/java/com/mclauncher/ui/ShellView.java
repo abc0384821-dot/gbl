@@ -239,6 +239,24 @@ public final class ShellView implements UpdateController.UpdateUi {
         System.err.println("[shell] 1.1.5: " + FP_1_1_5_MOTION);
     }
 
+    /** 1.5.1 指纹：涟漪动画 60 帧流畅不加速。构建门禁扫 class 常量池，勿改这串字。 */
+    public static final String FP_1_5_1_RIPPLE = "GBL 1.5.1 涟漪动画60帧流畅不加速";
+    static {
+        System.err.println("[shell] 1.5.1: " + FP_1_5_1_RIPPLE);
+    }
+
+    /** 1.5.1 指纹：选择用圆形、开关用药丸的分流。构建门禁扫 class 常量池，勿改这串字。 */
+    public static final String FP_1_5_1_BUTTONS = "GBL 1.5.1 选择圆形开关药丸分流";
+    static {
+        System.err.println("[shell] 1.5.1: " + FP_1_5_1_BUTTONS);
+    }
+
+    /** 1.5.1 指纹：账号与版本列表的圆形单选标记。构建门禁扫 class 常量池，勿改这串字。 */
+    public static final String FP_1_5_1_SELECT_RADIO = "GBL 1.5.1 账号与版本列表圆形单选标记";
+    static {
+        System.err.println("[shell] 1.5.1: " + FP_1_5_1_SELECT_RADIO);
+    }
+
     /** 0.9.4 r2 指纹组：常量池硬校验，勿改这几串字。 */
     private static final String FP_094_R2_WORLD = "0.9.4 r2 世界停用开关";
     private static final String FP_094_R2_COVER = "0.9.4 r2 禁用内容封面归一";
@@ -1044,6 +1062,12 @@ public final class ShellView implements UpdateController.UpdateUi {
      */
     private Pane rippleLayer;
     /**
+     * 1.5.1：涟漪总时长的单一真源，沿用 1.0.6 起的 420ms —— 一个字都不能改。
+     * 本版只修「播放是否跟得上 60Hz 脉冲」，不改速度、不改时长；两条子动画都引用它，
+     * 避免以后有人只改其中一条造成 grow/fade 不同步。
+     */
+    private static final Duration RIPPLE_DURATION = Duration.millis(420);
+    /**
      * 1.0.5：正在播放的涟漪动画。关窗 / 关弹层 / 内容子页进出时统一 stop，
      * 不让特效在已经消失的位置继续跑到 420ms 结束。
      * 1.4.1：类型从 Timeline 放宽到 Animation —— 涟漪改用 ScaleTransition +
@@ -1353,10 +1377,17 @@ public final class ShellView implements UpdateController.UpdateUi {
         // 1.3.3：高光颜色跟着主题色走（深色主题仍是白光，浅色主题用主题色的淡圈）
         // 1.4.1 帧率优化：圆按「最终半径」只建一次，靠 scale 从 0.02 放大到 1，
         // 不再每帧改 radiusProperty —— radius 是几何属性，每帧都要重生成圆形状并重算
-        // holder 的裁剪区；scale / opacity 是 transform 级属性，每帧只做 GPU 纹理变换。
+        // holder 的裁剪区；scale 是 transform 级属性，每帧只做 GPU 纹理变换。
         // 缓存按最终尺寸（2R x 2R）生成，避免「小纹理放大」糊成马赛克。
+        // 1.5.1 修正：缩放支点必须落在点击点。旧写法 Circle(dx, dy, r) 让 scale 围绕
+        // 节点局部原点 (0,0) 放大，圆心会随 scale 从 holder 左上角滑向 (dx,dy)——
+        // 视觉上就是「先跳一下再拖过去」，在 60Hz 脉冲下被用户读成掉帧。
+        // 改成圆心固定在 (0,0)、用 translate 定位：T(dx,dy)·S(0.02→1) 下圆心恒在
+        // 点击点，只有半径在长；每帧仍只是缓存纹理的 scale，没有任何几何重建。
         double radius = Math.hypot(Math.max(dx, w - dx), Math.max(dy, h - dy)) + 6;
-        Circle dot = new Circle(dx, dy, radius, rippleColor());
+        Circle dot = new Circle(0.0, 0.0, radius, rippleColor());
+        dot.setTranslateX(dx);
+        dot.setTranslateY(dy);
         dot.setCache(true);
         dot.setCacheHint(CacheHint.SCALE);
         holder.getChildren().add(dot);
@@ -1364,15 +1395,19 @@ public final class ShellView implements UpdateController.UpdateUi {
         rippleLayer.setVisible(true);
 
         final Animation[] rippleRef = new Animation[1];
-        // 1.4.1：ScaleTransition + FadeTransition 并行，时长仍是原来的 420ms（行为不变）。
+        // 1.4.1：ScaleTransition + FadeTransition 并行；1.5.1 起两条都读 RIPPLE_DURATION，
+        // 数值仍是原来的 420ms —— 只提流畅度，绝不加速（时长是这个需求的硬约束）。
+        // 淡出挂在 holder（非缓存容器）上：dot 的缓存纹理只被 scale 变换，
+        // 不因 opacity 每帧变化而反复失效；两条子动画共用同一条 JavaFX 脉冲，
+        // 不开线程、不在 FX 线程做像素级重活。
         // 「立即停止」由 cancelAllRipples() 在内容子页/弹层开关时统一 stop，见 showPage /
         // showOverlayLayer / hideOverlayLayer —— 这是以后所有新界面都要遵守的规范。
-        ScaleTransition grow = new ScaleTransition(Duration.millis(420), dot);
+        ScaleTransition grow = new ScaleTransition(RIPPLE_DURATION, dot);
         grow.setFromX(0.02);
         grow.setFromY(0.02);
         grow.setToX(1.0);
         grow.setToY(1.0);
-        FadeTransition fade = new FadeTransition(Duration.millis(420), dot);
+        FadeTransition fade = new FadeTransition(RIPPLE_DURATION, holder);
         fade.setFromValue(1.0);
         fade.setToValue(0.0);
         rippleRef[0] = new ParallelTransition(grow, fade);
@@ -1487,13 +1522,27 @@ public final class ShellView implements UpdateController.UpdateUi {
         return false;
     }
 
-    /** 1.0.5：摘掉一条涟漪。stop() 不触发 onFinished，故这里自己清 holder 与可见性。 */
+    /**
+     * 1.5.1：涟漪退场时显式释放缓存纹理。正常播完走 removeRipple，
+     * 被 cancelAllRipples 掐断时走批量清，两条路径都清，避免长会话里 GPU 缓存随点击累积。
+     */
+    private static void clearRippleCache(Node holder) {
+        if (!(holder instanceof Pane pane)) {
+            return;
+        }
+        for (Node child : pane.getChildren()) {
+            child.setCache(false);
+        }
+    }
+
+    /** 1.0.5：摘掉一条涟漪。stop() 不触发 onFinished，故这里自己清 holder、缓存与可见性。 */
     private void removeRipple(Animation timeline, Node holder) {
         if (timeline != null) {
             timeline.stop();
             activeRipples.remove(timeline);
         }
         if (holder != null) {
+            clearRippleCache(holder);
             rippleLayer.getChildren().remove(holder);
         }
         if (rippleLayer.getChildren().isEmpty()) {
@@ -1519,6 +1568,11 @@ public final class ShellView implements UpdateController.UpdateUi {
         return activeRipples.size();
     }
 
+    /** 1.5.1 QA：涟漪总时长（ms）固定为 420 —— 证明本版只提帧率、没有加速。 */
+    public static double rippleDurationMillisForTests151() {
+        return RIPPLE_DURATION.toMillis();
+    }
+
     private void cancelAllRipples() {
         if (rippleLayer == null) {
             return;
@@ -1526,6 +1580,10 @@ public final class ShellView implements UpdateController.UpdateUi {
         // 复制集合再遍历：stop() 会阻止 onFinished 触发、不改集合，复制更稳，杜绝 CME。
         for (Animation t : new ArrayList<>(activeRipples)) {
             t.stop();
+        }
+        // 1.5.1：被强制取消的涟漪不会走 onFinished / removeRipple，这里补清缓存。
+        for (Node holder : new ArrayList<>(rippleLayer.getChildren())) {
+            clearRippleCache(holder);
         }
         rippleLayer.getChildren().clear();
         rippleLayer.setVisible(false);
@@ -3178,14 +3236,86 @@ public final class ShellView implements UpdateController.UpdateUi {
         highlightVersionRow(selectedVersionId);
     }
 
-    /** 绿色选中条贴到指定版本那一行上。行节点把 id 挂在 {@code UserData} 上。 */
+    /** 绿色选中条贴到指定版本那一行上；行上的圆形单选标记同步换选。 */
     private void highlightVersionRow(String id) {
         for (Node row : versionList.getChildren()) {
             // v0.3.2 踩过：selected 是往类名表里 add 的，不清干净连点会攒成一片
             row.getStyleClass().remove("selected");
-            if (id != null && id.equals(row.getUserData())) {
+            boolean on = id != null && id.equals(row.getUserData());
+            if (on) {
                 row.getStyleClass().add("selected");
             }
+            // 标记已经挂在行上，换选只翻类名：900+ 行不重建节点、不挂监听
+            Object marker = row.getProperties().get(VERSION_RADIO_KEY);
+            if (marker instanceof Pane radio) {
+                setRadioSelected(radio, on);
+            }
+        }
+    }
+
+    // ---- 1.5.1 圆形单选标记（账号 / 版本列表） ----
+    // 语义是 radio 不是 toggle：同一组里永远恰有一个选中，点已选中的那枚不会被取消。
+    // 实现只用一个 20×20 的 Pane 装两枚 Circle，零动画、零监听，900+ 行滚动不加负担。
+    /** 单选标记外框边长。 */
+    private static final double RADIO_BOX = 20;
+    /** 单选标记外环半径（描边 2，外缘直径 16，框内留 2px）。 */
+    private static final double RADIO_RING_R = 7;
+    /** 单选标记中心绿点半径（直径 7，与 ToggleSwitch 的 9px 圆点同族）。 */
+    private static final double RADIO_CORE_R = 3.5;
+    /** 品牌绿，与 ToggleSwitch / theme.css 的圆形选中态一致。 */
+    private static final Color RADIO_ACCENT = Color.web("#37a85a");
+    /** 未选灰环（浅色），深色由 theme.css 的 .dark 规则改写为 #4a5665。 */
+    private static final Color RADIO_OFF_RING = Color.web("#c9d2dd");
+    /** 版本行把单选标记挂在 UserData 上，换选时按行直接取，不再遍历子树。 */
+    private static final String VERSION_RADIO_KEY = "versionRadioDot";
+
+    /**
+     * 建一枚圆形单选标记：未选 = 空心灰环，选中 = 绿环 + 中心绿点。
+     *
+     * <p>初值同时写进 Circle 的颜色与外层类名：CSS 没加载时也不会出现黑点，
+     * CSS 加载后深浅主题与选中态都由 theme.css 的 .account-radio-dot /
+     * .version-radio-dot 规则接管。
+     *
+     * @param baseClass 该场景的独立样式类（account-radio-dot / version-radio-dot）
+     * @param selected  初始是否被选中
+     * @return 轻量标记节点
+     */
+    private Pane radioDot(String baseClass, boolean selected) {
+        Pane box = new Pane();
+        box.getStyleClass().setAll("radio-dot", baseClass);
+        box.setPrefSize(RADIO_BOX, RADIO_BOX);
+        box.setMinSize(RADIO_BOX, RADIO_BOX);
+        box.setMaxSize(RADIO_BOX, RADIO_BOX);
+
+        Circle ring = new Circle(RADIO_BOX / 2, RADIO_BOX / 2, RADIO_RING_R);
+        ring.getStyleClass().setAll(baseClass + "-ring");
+        ring.setFill(Color.TRANSPARENT);
+        ring.setStrokeWidth(2);
+        ring.setStroke(selected ? RADIO_ACCENT : RADIO_OFF_RING);
+
+        Circle core = new Circle(RADIO_BOX / 2, RADIO_BOX / 2, RADIO_CORE_R);
+        core.getStyleClass().setAll(baseClass + "-core");
+        core.setStroke(null);
+        core.setFill(selected ? RADIO_ACCENT : Color.TRANSPARENT);
+
+        box.getChildren().addAll(ring, core);
+        if (selected) {
+            box.getStyleClass().add("on");
+        }
+        box.setCursor(Cursor.HAND);
+        return box;
+    }
+
+    /** 换选只切类名：不新建节点、不建动画，也不往长列表里挂监听器。 */
+    private static void setRadioSelected(Pane marker, boolean selected) {
+        if (marker == null) {
+            return;
+        }
+        boolean on = marker.getStyleClass().contains("on");
+        if (selected && !on) {
+            marker.getStyleClass().add("on");
+        } else if (!selected && on) {
+            marker.getStyleClass().remove("on");
         }
     }
 
@@ -3209,6 +3339,11 @@ public final class ShellView implements UpdateController.UpdateUi {
         row.setCursor(Cursor.HAND);
         // 选中态靠 id 认，不是靠行对象：列表整个重建过，对象早就不是原来那个了
         row.setUserData(v.id());
+
+        // 1.5.1：版本号左侧的圆形单选标记——选中绿环绿点、未选空心灰环。
+        // 整行的 .selected 绿条仍是选中态的权威来源，这里只做视觉同步，不改选中数据流。
+        Pane radio = radioDot("version-radio-dot", v.id().equals(selectedVersionId));
+        row.getProperties().put(VERSION_RADIO_KEY, radio);
 
         // 第一行：版本号 + 「新」+ 类型标签；第二行：日期（灰字小号）。
         // 之前版本号 / 标签 / 日期全摊在同一行，再加一枚按钮就把行撑成一张大卡，又大又花。
@@ -3263,7 +3398,8 @@ public final class ShellView implements UpdateController.UpdateUi {
         });
 
         // 图标按 HMCL 口径放大到 24（原来 20 摆在单行里偏小）
-        row.getChildren().addAll(versionBlockIcon(v.kind(), 24), text, add);
+        // 单选标记放在版本号左边，整行点击就选中它（radio：点已选中的行也不会取消）
+        row.getChildren().addAll(radio, versionBlockIcon(v.kind(), 24), text, add);
         row.setOnMouseClicked(e -> selectVersionRow(id));
         return row;
     }
@@ -8059,7 +8195,7 @@ public final class ShellView implements UpdateController.UpdateUi {
         if (kind == ContentStore.Kind.WORLD) {
             head.getChildren().addAll(cover, info, gap, remove);
         } else {
-            ToggleSwitch enable = new ToggleSwitch(it.enabled());
+            ToggleSwitch enable = new PillSwitch(it.enabled());
             final boolean[] rollingBack = {false};
             enable.selectedProperty().addListener((obs, was, now) -> {
                 if (rollingBack[0]) {
@@ -10658,7 +10794,7 @@ public final class ShellView implements UpdateController.UpdateUi {
         // 用基名（去 .disabled）而不是 mod.file()：开关/卸载每次都按基名从磁盘重新定位，
         // 避免持有改名前的旧路径（0.8.5 修「反复切换后启用态丢失」）。
         String baseName = ModStore.stripDisabled(mod.fileName());
-        ToggleSwitch enable = new ToggleSwitch(mod.enabled());
+        ToggleSwitch enable = new PillSwitch(mod.enabled());
         final boolean[] rollingBack = {false};
         enable.selectedProperty().addListener((obs, was, now) -> {
             if (rollingBack[0]) {
@@ -15083,7 +15219,7 @@ public final class ShellView implements UpdateController.UpdateUi {
         refreshUserChip();
     }
 
-    /** 一行账号：绿点标记当前（点非当前的绿点即设为当前）+ 名字 + 类型 + 删除。 */
+    /** 一行账号：圆形单选标记当前（点未选的切换，点已选的不取消）+ 名字 + 类型 + 删除。 */
     private HBox accountRow(AccountStore.Account acc) {
         boolean current = accountStore.current() != null
                 && accountStore.current().id.equals(acc.id);
@@ -15096,20 +15232,21 @@ public final class ShellView implements UpdateController.UpdateUi {
         // 头像：按该账号当前皮肤渲染头部
         row.getChildren().add(skinHeadView(acc, 40));
 
-        // 绿点就是「当前」标记：当前账号整颗填实；非当前可点，点一下设为当前
-        Circle dot = new Circle(7);
-        dot.getStyleClass().setAll("account-dot");
-        if (current) {
-            dot.getStyleClass().add("on");
-        } else {
+        // 1.5.1：圆形单选标记——当前账号绿环 + 中心绿点，其余空心灰环。
+        // radio 语义：点未选的切过去；点已选的直接返回，绝不出现「零个当前账号」。
+        Pane dot = radioDot("account-radio-dot", current);
+        if (!current) {
             dot.setCursor(Cursor.HAND);
-            dot.setOnMouseClicked(e -> {
-                accountStore = accountStore.withCurrent(acc.id);
-                accountStore.save();
-                refreshAccountPage();
-                refreshHero();
-            });
         }
+        dot.setOnMouseClicked(e -> {
+            if (current) {
+                return;
+            }
+            accountStore = accountStore.withCurrent(acc.id);
+            accountStore.save();
+            refreshAccountPage();
+            refreshHero();
+        });
 
         VBox info = new VBox(4);
         info.setMinWidth(0);
@@ -15489,7 +15626,7 @@ public final class ShellView implements UpdateController.UpdateUi {
      * 「更换图片」压成省略号（宁可让左边说明列多折两行）。
      */
     private Node wallpaperControl() {
-        wallpaperToggle = new ToggleSwitch(false);
+        wallpaperToggle = new PillSwitch(false);
         wallpaperToggle.selectedProperty().addListener((obs, ov, nv) -> onWallpaperToggled(nv));
 
         wallpaperStateLabel = new Label();
@@ -15976,7 +16113,7 @@ public final class ShellView implements UpdateController.UpdateUi {
      */
     private Node motionToggle() {
         // ON = 有淡入（reduceMotion=false）；OFF = 直接切换，不做过渡
-        ToggleSwitch toggle = new ToggleSwitch(!settings.reduceMotion());
+        ToggleSwitch toggle = new PillSwitch(!settings.reduceMotion());
         this.motionToggle = toggle;
         toggle.selectedProperty().addListener((obs, ov, nv) -> {
             settings = settings.withReduceMotion(!nv);
@@ -15992,7 +16129,7 @@ public final class ShellView implements UpdateController.UpdateUi {
      * （开 = 有特效），所以**不用取反**——别顺手把上面那段取反也抄过来。
      */
     private Node buttonEffectsToggle() {
-        ToggleSwitch toggle = new ToggleSwitch(settings.buttonEffects());
+        ToggleSwitch toggle = new PillSwitch(settings.buttonEffects());
         this.buttonEffectsToggle = toggle;
         toggle.selectedProperty().addListener((obs, ov, nv) -> {
             settings = settings.withButtonEffects(nv);
@@ -16010,7 +16147,7 @@ public final class ShellView implements UpdateController.UpdateUi {
      * 会自动下载并安装；默认开。开关语义与数据一致（开 = 自动下载），不用取反。
      */
     private Node autoDownloadJavaToggle() {
-        ToggleSwitch toggle = new ToggleSwitch(settings.isAutoDownloadJava());
+        ToggleSwitch toggle = new PillSwitch(settings.isAutoDownloadJava());
         this.autoDownloadJavaToggle = toggle;
         toggle.selectedProperty().addListener((obs, ov, nv) -> {
             settings = settings.withAutoDownloadJava(nv);
@@ -16020,7 +16157,7 @@ public final class ShellView implements UpdateController.UpdateUi {
     }
 
     private Node trayToggle() {
-        ToggleSwitch toggle = new ToggleSwitch(settings.closeToTray());
+        ToggleSwitch toggle = new PillSwitch(settings.closeToTray());
         this.trayToggle = toggle;
         toggle.selectedProperty().addListener((obs, ov, nv) -> {
             settings = settings.withCloseToTray(nv);
@@ -16035,7 +16172,7 @@ public final class ShellView implements UpdateController.UpdateUi {
      * {@code setEnabled} 返回 false 时回滚开关并提示、不写盘；成功才同步 config.json 并落盘。
      */
     private Node bootAutostartToggle() {
-        ToggleSwitch toggle = new ToggleSwitch(BootAutostart.isEnabled());
+        ToggleSwitch toggle = new PillSwitch(BootAutostart.isEnabled());
         this.bootAutostartToggle = toggle;
         // guard：失败回滚 toggle.setSelected(ov) 会再触发本监听器，压住它别形成 setEnabled 回环；
         // refreshSettingsUi() 程序回填时也共用同一个 guard（字段 bootAutostartGuard）。
@@ -16070,7 +16207,7 @@ public final class ShellView implements UpdateController.UpdateUi {
 
     /** 自动更新：开启后启动器自动检测并提示新版本。 */
     private Node autoUpdateToggle() {
-        ToggleSwitch toggle = new ToggleSwitch(settings.isAutoUpdate());
+        ToggleSwitch toggle = new PillSwitch(settings.isAutoUpdate());
         this.autoUpdateToggle = toggle;
         toggle.selectedProperty().addListener((obs, ov, nv) -> {
             settings = settings.withAutoUpdate(nv);
@@ -16084,7 +16221,7 @@ public final class ShellView implements UpdateController.UpdateUi {
      * 游戏是 {@link com.mclauncher.GameLauncher} 拉起的独立进程，退出启动器不会带走它。
      */
     private Node closeAfterLaunchToggle() {
-        ToggleSwitch toggle = new ToggleSwitch(settings.isCloseAfterLaunch());
+        ToggleSwitch toggle = new PillSwitch(settings.isCloseAfterLaunch());
         this.closeAfterLaunchToggle = toggle;
         toggle.selectedProperty().addListener((obs, ov, nv) -> {
             settings = settings.withCloseAfterLaunch(nv);
