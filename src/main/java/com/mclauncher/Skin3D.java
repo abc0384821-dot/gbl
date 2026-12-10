@@ -69,6 +69,18 @@ public final class Skin3D {
     static { System.err.println("[skin3d] " + FP_1_5_SLIM_FIT); }
 
     /**
+     * 1.5.1 指纹：细臂（Alex，宽 3）大预览的三角缺口修复。构建门禁扫常量池，勿改这串字。
+     *
+     * <p>根因在 {@link SkinCube.Model#createTexCoords}：BOTTOM 面复用了 LEFT/BACK 的 T6，
+     * 其横向跨度是 depth(4)。大臂 width=depth=4 时与 T2 相等，细臂 width=3 时 T2=42、T6=43，
+     * 底面被拉成梯形，第二个三角形采到 BACK 区/透明列 —— 斜视角下就是黄色三角楔与「中空盒子」。
+     * 1.5.1 给 BOTTOM 面单独补了 T13（跨度 = width），面表其余部分、正反两遍索引以及
+     * 外层壳 1.5 的等比例收薄全部保留。
+     */
+    public static final String FP_1_5_1_SLIM = "GBL 1.5.1 细臂预览三角缺口修复（对齐HMCL）";
+    static { System.err.println("[skin3d] " + FP_1_5_1_SLIM); }
+
+    /**
      * 细臂外层壳的 per-pixel 缩放：HMCL 对大臂用 1.0625，让 0.2 厚的壳悬浮在皮肤表面约
      * {@code (1.0625-1)*depth/2 = 0.125} 单位之上（避免与内层共面 z-fighting）。
      * 但同样 0.125 的绝对悬浮量，落在只有 3 宽的细臂上占比更大（0.125/3 vs 0.125/4），
