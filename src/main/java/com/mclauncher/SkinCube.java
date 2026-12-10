@@ -18,7 +18,7 @@ import javafx.scene.shape.TriangleMesh;
  */
 public class SkinCube extends MeshView {
 
-    /** HMCL 的三角网格：8 个顶点 + 13 个贴图点 + 12 个三角形（正反各一遍）。 */
+    /** HMCL 的三角网格 + 1.5.1 补丁：8 个顶点 + 14 个贴图点 + 12 个三角形（正反各一遍）。 */
     public static class Model extends TriangleMesh {
 
         public Model(float width, float height, float depth, float scaleX, float scaleY,
@@ -44,6 +44,18 @@ public class SkinCube extends MeshView {
             };
         }
 
+        /**
+         * 1.5.1：细臂（width=3）BOTTOM 面专用右边界贴图点的下标。
+         *
+         * <p>HMCL 原版 13 个贴图点里，BOTTOM 面复用了 LEFT/BACK 面的 T6（右边界跨度 = depth）。
+         * 大臂 width=depth=4 时 T2 与 T6 恰好相等，看不出问题；细臂 width=3、depth=4 时
+         * T2 = startX + depth + 2*width = 42，T6 = startX + 2*depth + width = 43，
+         * BOTTOM 面因此从矩形变成梯形，第二个三角形多采到 BACK 区的第 1 列（Alex 测试皮上是
+         * 黄色）与透明列，俯仰斜视时就是你看到的「手臂下方斜切三角缺口 / 中空盒子」。
+         * 这里补一个专属于 BOTTOM 面的 T13，让它的横向跨度始终等于 width，不再借 T6 的 depth。
+         */
+        public static final int TEX_BOTTOM_RIGHT = 13;
+
         public static float[] createTexCoords(float width, float height, float depth, float scaleX, float scaleY,
                                               float startX, float startY, boolean isSlim) {
             // 0.9.8 r6：四个侧面的下边缘 v = bottom_y = scaleY + top_y 精确落在整数 texel
@@ -51,7 +63,7 @@ public class SkinCube extends MeshView {
             // 混进下一块贴图区第 1 行 → 1px 异色细线。只把 v 最大值内收半个 texel，
             // 采样中心落回本区最后一行。top_y 与 u 左右边界都是合法内容（顶面起始行），
             // 一并内收反而更差：探针 70 张图实测四边全收在俯仰视角残留更多杂色。
-            // 只改这一个辅助量，几何 / 面表 / 正反两遍索引 / 13 个贴图点顺序一律不动。
+            // 1.5.1：T0..T12 的顺序与数值一律不动（HMCL 对齐），只在末尾追加 T13。
             final float HALF_TEXEL = 0.5f / 512f;
             float x = (width + depth) * 2, y = height + depth,
                     half_width = width / x * scaleX, half_depth = depth / x * scaleX,
@@ -71,7 +83,8 @@ public class SkinCube extends MeshView {
                     bottom_x + half_depth, bottom_y,                  // T9   |
                     bottom_x + half_depth + half_width, bottom_y,     // T10  |
                     bottom_x + scaleX - arm4, bottom_y,               // T11  |
-                    bottom_x + scaleX, bottom_y                       // T12 ---
+                    bottom_x + scaleX, bottom_y,                      // T12 ---
+                    top_x + half_width * 2, middle_y                  // T13  BOTTOM 面右边界：跨度 width，不借 T6 的 depth
             };
         }
 
@@ -92,9 +105,11 @@ public class SkinCube extends MeshView {
                     // BACK
                     4, 6, 5, 7, 7, 12,   // P4,T6, P5,T7, P7,T12
                     4, 6, 7, 12, 6, 11,  // P4,T6, P7,T12, P6,T11
-                    // BOTTOM
-                    3, 5, 2, 6, 6, 2,    // P3,T2, P2,T1, P6,T5
-                    3, 5, 6, 2, 7, 1     // P3,T2, P6,T5, P7,T6
+                    // BOTTOM —— 1.5.1：右边界改指 T13（原 T6 的跨度是 depth，细臂 width≠depth 时会
+                    // 把底面拉成梯形，斜视露出一个三角形缺口）。大臂 width=depth 时 T13 与 T6 数值相同，
+                    // 逐像素零回归。
+                    3, 5, 2, TEX_BOTTOM_RIGHT, 6, 2,   // P3,T5, P2,T13, P6,T2
+                    3, 5, 6, 2, 7, 1                   // P3,T5, P6,T2, P7,T1
             };
 
             // HMCL 的 copy 技巧：把整个面表倒序 + 两两交换，得到一份反向绕序的副本接在后面。
