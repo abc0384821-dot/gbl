@@ -155,6 +155,8 @@
     -fx-border-color: #eef1f6;
     -fx-border-width: 1;
     -fx-cursor: hand;
+    /* 1.5：头像居左、名字在头像正下方靠左（旧版布局）；居中那版是 StackPane 被拉满宽度导致的 */
+    -fx-alignment: top-left;
 }
 
 .avatar {
@@ -863,6 +865,20 @@
     -fx-font-size: 12px;
 }
 
+/* 1.5（HMCL 化）：版本列表 = 一整张列表，行只留一条细分隔线。
+   之前每行自己就是一张实底卡（壁纸模式下尤其明显），又大又花；现在底色交给容器，
+   行透明 + 1px 分隔线，和 HMCL 的版本列表一个观感。浅色 / 深色成对。 */
+.version-list {
+    -fx-background-color: #ffffff;
+    -fx-background-radius: 12;
+    -fx-border-radius: 12;
+    -fx-padding: 0;
+}
+
+.dark .version-list {
+    -fx-background-color: #171d26;
+}
+
 /* 版本行：细分隔线 + 整行可点，别做成一排按钮那样吵 */
 .version-row {
     -fx-background-color: transparent;
@@ -886,7 +902,8 @@
 
 .ver-num {
     -fx-text-fill: #101828;
-    -fx-font-size: 13.5px;
+    /* 1.5（HMCL 化）：版本号是这一行的主角，字号跟着抬一档 */
+    -fx-font-size: 14.5px;
     -fx-font-weight: bold;
 }
 
@@ -896,7 +913,8 @@
 }
 
 .ver-date {
-    -fx-text-fill: #98a2b3;
+    /* 1.5：列表底从页面灰换成白面板后，日期这行必须再深一档才够 4.5:1（#667085 对白底 ≈ 5.0:1） */
+    -fx-text-fill: #667085;
     -fx-font-size: 11.5px;
 }
 
@@ -4263,15 +4281,24 @@
 }
 /* ------------------------------------------------- 1.3.6：下载页版本行实底
    用户原话：「为什么游戏的这些项是透明的」——版本行底色是 transparent，
-   在壁纸模式下直接透出壁纸，文字发虚。这里给壁纸模式的行补一层近实底（0.96），
-   与卡片同色系：列表看起来是「一张张实心行」，不是浮在图上。
+   在壁纸模式下直接透出壁纸，文字发虚。这里给壁纸模式补一层近实底（0.96）。
+   1.5 起实底从「每一行」挪到「整张列表」：行不再是卡片，列表才是一张（HMCL 观感），
+   所以下面 .version-row 明确改回 transparent，hover / selected 仍在其后重新声明。
    ★ hover / selected 必须在本条之后重新声明：它们与 `.gbl-wallpaper .version-row`
      特异性相同（都是 0,2,0），同分靠先后，不补就会让 hover 失效。 */
-.gbl-wallpaper .version-row {
+.gbl-wallpaper .version-list {
     -fx-background-color: rgba(255, 255, 255, 0.96);
+    -fx-background-radius: 12;
+    -fx-border-radius: 12;
+}
+.dark.gbl-wallpaper .version-list {
+    -fx-background-color: rgba(23, 29, 38, 0.96);
+}
+.gbl-wallpaper .version-row {
+    -fx-background-color: transparent;
 }
 .dark.gbl-wallpaper .version-row {
-    -fx-background-color: rgba(23, 29, 38, 0.96);
+    -fx-background-color: transparent;
 }
 .gbl-wallpaper .version-row:hover {
     -fx-background-color: #f7f9fc;
