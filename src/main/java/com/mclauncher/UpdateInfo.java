@@ -1,13 +1,14 @@
 package com.mclauncher;
 
 /**
- * 一次可用的更新（来自官网 {@code version.json} 或 Gitee latest 兜底）。
+ * 一次可用的更新（1.5 起<b>优先来自 Gitee releases</b>，官网 / GitHub 仅作兜底）。
  *
- * <p>{@code sha256} / {@code sizeBytes} 在走 Gitee 兜底时可能为空 / 0，
- * 安装器据此决定是否做严格校验（主源一定带，兜底不强求）。
+ * <p>{@code url} 为下载主源：1.5 起固定指向 Gitee 直链
+ * （{@code 1.0} 的 {@code <版本>-update.zip}），保证校园网（通 Gitee、不通官网/GitHub）也能下到。
+ * {@code altUrl} 为备源（{@code github} 字段或原 {@code url}），主源失败时安装器自动换源。
  *
- * <p>{@code altUrl} 是 0.9.8 新增的备用下载地址（version.json 的 {@code github} 字段）；
- * 安装器会先并发探测主源/备源谁响应快，主源挂了自动用备源，避免「一条线路慢就干等」。
+ * <p>{@code sha256} / {@code sizeBytes} 在走 Gitee releases 源时从 release 资产里取；取不到时可能为空 / 0，
+ * 安装器据此决定是否做严格校验（有则严校，兜底不强求）。
  */
 public record UpdateInfo(String version, String build, String url, String sha256,
                          long sizeBytes, String altUrl) {
