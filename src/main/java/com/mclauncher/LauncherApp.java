@@ -13,10 +13,10 @@ import java.nio.file.Path;
 public class LauncherApp extends Application {
 
     /** 版本号。界面状态栏与打包脚本的 APP_VERSION 都以此为准，改版本只改这一处。 */
-    public static final String VERSION = "1.5.2";
+    public static final String VERSION = "1.5.3";
 
     /** 构建批次号。用于自动更新判断新旧，用户无需关心。 */
-    public static final String BUILD = "1.5.2";
+    public static final String BUILD = "1.5.3";
 
     /** 界面展示版本号：带 v 前缀的完整版本号（如 v1.0.1），窗口标题与状态栏都用它。 */
     public static final String DISPLAY_VERSION = "v" + VERSION;
@@ -499,6 +499,11 @@ public class LauncherApp extends Application {
     public static final String FP_1_5_2 =
             "GBL 1.5.2 下载页删圆点·游戏列表账号圆形带动画·显示全部回胶囊·动画还原1.5";
     static { System.err.println("[app] " + FP_1_5_2); }
+
+    /** 1.5.3 指纹：圆形按钮动画对齐 1.5 慢速 60 帧（22/环 8/点 4.5）· 游戏列表去涟漪。
+     * 独立真实字符串常量（进 class 常量池），历史指纹一条不删不改。勿改这串字。 */
+    public static final String FP_1_5_3 = "GBL 1.5.3 圆形按钮动画对齐1.5慢速60帧·游戏列表去涟漪";
+    static { System.err.println("[app] " + FP_1_5_3); }
 
     private static final double MIN_WIDTH = 680;
     private static final double MIN_HEIGHT = 460;
