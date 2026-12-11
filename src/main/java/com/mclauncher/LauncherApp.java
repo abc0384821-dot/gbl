@@ -13,10 +13,10 @@ import java.nio.file.Path;
 public class LauncherApp extends Application {
 
     /** 版本号。界面状态栏与打包脚本的 APP_VERSION 都以此为准，改版本只改这一处。 */
-    public static final String VERSION = "1.5.4";
+    public static final String VERSION = "1.5.5";
 
     /** 构建批次号。用于自动更新判断新旧，用户无需关心。 */
-    public static final String BUILD = "1.5.4";
+    public static final String BUILD = "1.5.5";
 
     /** 界面展示版本号：带 v 前缀的完整版本号（如 v1.0.1），窗口标题与状态栏都用它。 */
     public static final String DISPLAY_VERSION = "v" + VERSION;
@@ -511,6 +511,11 @@ public class LauncherApp extends Application {
             "GBL 1.5.4 自动装缺失前置·本体一并安装·GBL启动动画";
     static { System.err.println("[app] " + FP_1_5_4); }
 
+    /** 1.5.5 指纹：启动动画开场即播 · 不被「减少动效」吞掉 · 60 帧。
+     * 独立真实字符串常量（进 class 常量池），历史指纹一条不删不改。勿改这串字。 */
+    public static final String FP_1_5_5 = "GBL 1.5.5 启动动画开场即播·不被减少动效吞掉·60帧";
+    static { System.err.println("[app] " + FP_1_5_5); }
+
     private static final double MIN_WIDTH = 680;
     private static final double MIN_HEIGHT = 460;
 
@@ -546,7 +551,9 @@ public class LauncherApp extends Application {
 
         // 正常启动：同样关掉 implicitExit，保证「关闭到托盘」与托盘菜单弹出/收起都不会误退出进程。
         javafx.application.Platform.setImplicitExit(false);
-        initAndShowStage(primaryStage);
+        ShellView opened = initAndShowStage(primaryStage);
+        // 1.5.5：打开启动器就播 GBL 开场（静默/托盘唤回不播，别让用户白等）。
+        if (opened != null) opened.playOpeningSplash();
     }
 
     /**
@@ -584,7 +591,7 @@ public class LauncherApp extends Application {
      * 装配并显示主窗口：代理探测 / 索引回填 / 场景 / 自动更新检查都在这里。
      * 正常启动与静默启动共用这一条路径，避免逻辑分叉；成功后才把 uiInitialized 置位（C5 懒建失败可重试）。
      */
-    private static void initAndShowStage(Stage stage) {
+    private static ShellView initAndShowStage(Stage stage) {
         // 出海域名（Modrinth / CurseForge / GitHub / 各 maven）在后台先测一次线路：
         // 本机实测 cdn.modrinth.com 直连 13.6 KB/s、走 Clash 混合口 2.06 MB/s，差 150 倍。
         // 只影响这些域名，微软登录 / Mojang / BMCLAPI 仍按原样直连。
@@ -626,6 +633,7 @@ public class LauncherApp extends Application {
         // 1.3.9：启动后空闲时按需预补已装游戏的 Java（锦上添花，让点启动时通常已就绪）。
         // 真正保证仍在 GameLauncher.prepare 的"启动过程中补"闭环；这里只是提前下好省等待。
         JavaPreparer.prewarmOnce();
+        return shell;
     }
 
     /**
