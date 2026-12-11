@@ -17320,6 +17320,18 @@ public final class ShellView implements UpdateController.UpdateUi {
      *
      * <p>动画可点一下 / 按 Esc 跳过，收尾回调只跑一次——开场动画绝不耽搁启动。
      */
+    /**
+     * 1.5.5：主窗口 show() 之后由 LauncherApp 调用——打开启动器就能看见 GBL 开场。
+     * 只播一次、点一下或 Esc 跳过、没有续跑回调，不阻塞任何初始化。
+     */
+    public void playOpeningSplash() {
+        // 1.5.5：窗口刚 show 时清单回填 / 主题探测还在抢 FX 线程，先让首屏稳 160ms 再挂开场，
+        // 否则 1200ms 时间轴被掉帧吃掉（首轮实测 41.7fps，稳态 75.9fps）。160ms 肉眼仍是「打开即播」。
+        PauseTransition settle = new PauseTransition(Duration.millis(160));
+        settle.setOnFinished(e -> GblLaunchSplash.playOpening(shell));
+        settle.play();
+    }
+
     private void startGame() {
         if (currentVersion == null || currentVersion.isBlank() || accountStore.current() == null) {
             startGameNow();   // 前置条件不满足：不播开场，直接走原有流程（含原有报错）
