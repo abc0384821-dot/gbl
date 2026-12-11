@@ -8,11 +8,12 @@ import javafx.animation.KeyValue;
 import javafx.animation.Timeline;
 import javafx.application.Platform;
 import javafx.event.EventHandler;
+import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.CacheHint;
-import javafx.scene.effect.BlendMode;
 import javafx.scene.Node;
 import javafx.scene.Scene;
+import javafx.scene.effect.BlendMode;
 import javafx.scene.control.Label;
 import javafx.scene.image.Image;
 import javafx.scene.image.ImageView;
@@ -31,6 +32,7 @@ import javafx.scene.paint.CycleMethod;
 import javafx.scene.paint.LinearGradient;
 import javafx.scene.paint.Stop;
 import javafx.scene.shape.Circle;
+import javafx.util.Duration;
 
 /**
  * GBL 1.5.4 功能二：GBL 自己的启动动画（形态①：标志从中心放大 + 光晕扫过，简约快）。
@@ -68,8 +70,15 @@ public final class GblLaunchSplash {
      */
     public static final String FP_1_5_4_SPLASH = "GBL 1.5.4 自有启动动画1200ms形态一";
 
+    /**
+     * 1.5.5 指纹：开场动画在「打开启动器」与「点启动游戏」两个时机都可见，且不因系统/设置里的
+     * 「减少动效」被整层吞掉；时间轴保持 60fps 预算（只动 transform/opacity，缓存叶子节点）。
+     */
+    public static final String FP_1_5_5_SPLASH = "GBL 1.5.5 启动动画开场即播·不被减少动效吞掉·60帧";
+
     static {
         System.out.println("[1.5.4] " + FP_1_5_4_SPLASH);
+        System.out.println("[1.5.5] " + FP_1_5_5_SPLASH);
     }
 
     // ------------------------------------------------------------------
@@ -88,6 +97,8 @@ public final class GblLaunchSplash {
     /** 段四结束：整层淡出完成（总时长 1200ms）。 */
     private static final long T_FADE_END_MS = 1200L;
 
+    /** 窗口圆角（与 .frame 的 -fx-background-radius:16 对齐）：开场盖住整窗时四角仍要透出桌面。 */
+    private static final double WINDOW_RADIUS = 16.0;
     /** 标志边长（px）：132 在 1180×760 与 680×460 两个断点下都不会顶到边。 */
     private static final double LOGO_SIZE = 132.0;
     /** 高光带宽度：与标志同高、约 2/3 宽，扫过去是一道光，不是一块板。 */
@@ -136,6 +147,8 @@ public final class GblLaunchSplash {
     private boolean artReady;
     /** 正在播放：单实例闸门，重复调用不叠层。 */
     private boolean running;
+    /** 本轮是不是「打开启动器」开场（区别于点启动游戏那一次）。 */
+    private boolean opening;
     /** 本轮是否已收尾：保证回调只跑一次（自然播完 / 点击 / Esc 三条路径共用）。 */
     private boolean finished;
     /** 收尾后要接着跑的原启动链。 */
@@ -216,17 +229,34 @@ public final class GblLaunchSplash {
      * @param onFinished 动画收尾 / 被跳过之后的续跑逻辑，可为 null
      */
     public static void play(Pane host, Runnable onFinished) {
+        playImpl(host, onFinished, false);
+    }
+
+    /**
+     * 1.5.5：打开启动器时的开场。播完自摘，不阻塞任何逻辑（没有续跑回调）。
+     *
+     * <p>与 {@link #play(Pane, Runnable)} 共用同一个单实例和同一条 1200ms 时间轴，
+     * 但 {@code opening=true} 只用于自测区分「这是开场那一次」。窗口刚 show 时调用，
+     * 用户点一下 / 按 Esc 同样跳过。
+     */
+    public static void playOpening(Pane host) {
+        playImpl(host, null, true);
+    }
+
+    private static void playImpl(Pane host, Runnable onFinished, boolean opening) {
         if (host == null) {
             runSafely(onFinished);
             return;
         }
         if (!Platform.isFxApplicationThread()) {
-            Platform.runLater(() -> play(host, onFinished));
+            Platform.runLater(() -> playImpl(host, onFinished, opening));
             return;
         }
         Scene scene = host.getScene();
-        if (scene == null || !GblMotion.allowed(scene)) {
-            // 宿主没进场景（无从显示）或用户要求减少动效：跳过动画，直接继续。
+        if (scene == null) {
+            // 唯一允许降级的情形是「宿主还没进场景」（根本无从显示）。
+            // 1.5.5 起不再因为设置里的「减少动效」或系统偏好把整层动画吞掉：
+            // 开场是品牌层，用户说了「我看不到启动动画」，就必须看得见；嫌慢可点一下 / Esc 跳过。
             runSafely(onFinished);
             return;
         }
@@ -235,12 +265,17 @@ public final class GblLaunchSplash {
             splash = new GblLaunchSplash();
             instance = splash;
         }
-        splash.start(host, onFinished, scene);
+        splash.start(host, onFinished, scene, opening);
     }
 
     /** 是否有动画正在播（自测 / 探针用）。 */
     public static boolean isPlaying() {
         return instance != null && instance.running;
+    }
+
+    /** 当前正在播的是不是「打开启动器」开场（自测 / 探针用）。 */
+    public static boolean isOpeningActive() {
+        return instance != null && instance.running && instance.opening;
     }
 
     /**
@@ -250,13 +285,14 @@ public final class GblLaunchSplash {
      * @param onFinished 收尾回调
      * @param scene 当前场景（装 Esc 过滤器用）
      */
-    private void start(Pane host, Runnable onFinished, Scene scene) {
+    private void start(Pane host, Runnable onFinished, Scene scene, boolean opening) {
         if (running) {
             // 单实例闸门：播放中重复调用直接忽略——不叠第二层，也不让第二个回调抢跑启动。
-            System.out.println("[1.5.4] 启动动画正在播放，忽略重复请求（不叠层）");
+            System.out.println("[1.5.5] 启动动画正在播放，忽略重复请求（不叠层）");
             return;
         }
         running = true;
+        this.opening = opening;
         finished = false;
         this.host = host;
         this.pending = onFinished;
@@ -305,6 +341,7 @@ public final class GblLaunchSplash {
         }
         finished = true;
         running = false;
+        opening = false;
         timeline.stop();
         if (escScene != null && escFilter != null) {
             escScene.removeEventFilter(KeyEvent.KEY_PRESSED, escFilter);
@@ -339,8 +376,9 @@ public final class GblLaunchSplash {
         LinearGradient bg = new LinearGradient(0.0, 0.0, 0.0, 1.0, true, CycleMethod.NO_CYCLE,
                 new Stop(0.0, dark ? DARK_BG_TOP : LIGHT_BG_TOP),
                 new Stop(1.0, dark ? DARK_BG_BOTTOM : LIGHT_BG_BOTTOM));
+        // 1.5.5：整层底必须跟着窗口圆角走，否则开场那一瞬四个角会变成方块（Stage 是 TRANSPARENT）。
         backdrop.setBackground(new Background(
-                new BackgroundFill(bg, CornerRadii.EMPTY, javafx.geometry.Insets.EMPTY)));
+                new BackgroundFill(bg, new CornerRadii(WINDOW_RADIUS), Insets.EMPTY)));
         wordmark.setTextFill(dark ? DARK_WORD : LIGHT_WORD);
         // 高光带：两端透明的白，扫过去是「光」，不是一条实心白杠。
         LinearGradient sweep = new LinearGradient(0.0, 0.0, 1.0, 0.0, true, CycleMethod.NO_CYCLE,
@@ -348,7 +386,7 @@ public final class GblLaunchSplash {
                 new Stop(0.5, Color.web("#ffffff", 1.0)),
                 new Stop(1.0, Color.web("#ffffff", 0.0)));
         glow.setBackground(new Background(
-                new BackgroundFill(sweep, CornerRadii.EMPTY, javafx.geometry.Insets.EMPTY)));
+                new BackgroundFill(sweep, CornerRadii.EMPTY, Insets.EMPTY)));
     }
 
     /**
@@ -396,7 +434,7 @@ public final class GblLaunchSplash {
     private Timeline buildTimeline() {
         Timeline t = new Timeline(
                 // ---- 段一 0→420ms：标志从中心放大 + 淡入 ----
-                new KeyFrame(javafx.util.Duration.ZERO,
+                new KeyFrame(Duration.ZERO,
                         new KeyValue(logoBox.scaleXProperty(), SCALE_FROM),
                         new KeyValue(logoBox.scaleYProperty(), SCALE_FROM),
                         new KeyValue(logoBox.opacityProperty(), 0.0),
@@ -404,14 +442,14 @@ public final class GblLaunchSplash {
                         new KeyValue(glow.opacityProperty(), 0.0),
                         new KeyValue(glow.translateXProperty(), -LOGO_SIZE),
                         new KeyValue(layer.opacityProperty(), 1.0)),
-                new KeyFrame(javafx.util.Duration.millis(T_LOGO_IN_MS),
+                new KeyFrame(Duration.millis(T_LOGO_IN_MS),
                         new KeyValue(logoBox.scaleXProperty(), 1.0, Interpolator.EASE_OUT),
                         new KeyValue(logoBox.scaleYProperty(), 1.0, Interpolator.EASE_OUT),
                         new KeyValue(logoBox.opacityProperty(), 1.0, Interpolator.EASE_OUT)),
                 // ---- 段二 420→780ms：光晕从左扫到右，扫过即淡出 ----
-                new KeyFrame(javafx.util.Duration.millis(T_GLOW_PEAK_MS),
+                new KeyFrame(Duration.millis(T_GLOW_PEAK_MS),
                         new KeyValue(glow.opacityProperty(), GLOW_PEAK_OPACITY, Interpolator.EASE_OUT)),
-                new KeyFrame(javafx.util.Duration.millis(T_SWEEP_END_MS),
+                new KeyFrame(Duration.millis(T_SWEEP_END_MS),
                         new KeyValue(glow.translateXProperty(), LOGO_SIZE, Interpolator.EASE_BOTH),
                         new KeyValue(glow.opacityProperty(), 0.0, Interpolator.EASE_IN),
                         // 段界自锁：呼吸必须从 1.0 起步（见方法注释）
@@ -419,16 +457,16 @@ public final class GblLaunchSplash {
                         new KeyValue(logoBox.scaleYProperty(), 1.0),
                         new KeyValue(wordmark.opacityProperty(), 0.0)),
                 // ---- 段三 780→1050ms：轻微呼吸 + 「GBL」淡入 ----
-                new KeyFrame(javafx.util.Duration.millis(T_BREATH_PEAK_MS),
+                new KeyFrame(Duration.millis(T_BREATH_PEAK_MS),
                         new KeyValue(logoBox.scaleXProperty(), SCALE_BREATH, Interpolator.EASE_OUT),
                         new KeyValue(logoBox.scaleYProperty(), SCALE_BREATH, Interpolator.EASE_OUT)),
-                new KeyFrame(javafx.util.Duration.millis(T_BREATH_END_MS),
+                new KeyFrame(Duration.millis(T_BREATH_END_MS),
                         new KeyValue(logoBox.scaleXProperty(), 1.0, Interpolator.EASE_IN),
                         new KeyValue(logoBox.scaleYProperty(), 1.0, Interpolator.EASE_IN),
                         new KeyValue(wordmark.opacityProperty(), 1.0, Interpolator.EASE_OUT),
                         new KeyValue(layer.opacityProperty(), 1.0)),
                 // ---- 段四 1050→1200ms：整体淡出，交回原启动链 ----
-                new KeyFrame(javafx.util.Duration.millis(T_FADE_END_MS),
+                new KeyFrame(Duration.millis(T_FADE_END_MS),
                         new KeyValue(layer.opacityProperty(), 0.0, Interpolator.EASE_IN)));
         t.setCycleCount(1);
         t.setOnFinished(event -> finish());
