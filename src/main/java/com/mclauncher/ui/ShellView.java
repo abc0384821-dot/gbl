@@ -276,6 +276,12 @@ public final class ShellView implements UpdateController.UpdateUi {
         System.err.println("[shell] 1.5.3: " + FP_1_5_3_UI);
     }
 
+    /** 1.5.4 指纹：安装弹窗主路径含前置。构建门禁扫 class 常量池，勿改这串字。 */
+    public static final String FP_1_5_4_DEPS = "GBL 1.5.4 安装弹窗主路径含前置";
+    static {
+        System.err.println("[shell] 1.5.4: " + FP_1_5_4_DEPS);
+    }
+
     /** 0.9.4 r2 指纹组：常量池硬校验，勿改这几串字。 */
     private static final String FP_094_R2_WORLD = "0.9.4 r2 世界停用开关";
     private static final String FP_094_R2_COVER = "0.9.4 r2 禁用内容封面归一";
@@ -593,7 +599,7 @@ public final class ShellView implements UpdateController.UpdateUi {
     private ScrollPane installConfirmScroll;
     private Button installConfirmOk;
     private Button installConfirmCancel;
-    /** 1.4：取消与安装之间的「自动安装前置模组」；默认隐藏 + 不占位。 */
+    /** 1.5.4：安装弹窗的主推按钮「安装（含前置）」——常驻可见，一下装完前置再装本体。 */
     private Button installConfirmAuto;
     /** 待确认的请求：点「安装」才交给原 dispatchInstall 安装链。 */
     private InstallCtx installConfirmCtx;
@@ -614,6 +620,11 @@ public final class ShellView implements UpdateController.UpdateUi {
     private final List<String> autoDepFailedDeps = new ArrayList<>();
     /** 前置下载终态失败原因（仅 btn==null 的新路径写），由 onDone 汇总进失败列表。 */
     private String autoDepCurrentFailure;
+    /** 1.5.4：装前置期间的进度读数（第几个 / 共几个），只在 FX 线程写。 */
+    private volatile int autoDepProgressIndex;
+    private volatile int autoDepProgressTotal;
+    /** 1.5.4：最近一条前置进度文案（QA 据此断言「装前置期间有反馈，不是静默」）。 */
+    private String lastAutoDepProgressForTests154 = "";
     private ImageView modDetailCover;
     private Label modDetailTitle;
     private Label modDetailSource;
@@ -13128,6 +13139,9 @@ public final class ShellView implements UpdateController.UpdateUi {
         autoDepProcessedDeps.clear();
         autoDepFailedDeps.clear();
         autoDepCurrentFailure = null;
+        autoDepProgressIndex = 0;
+        autoDepProgressTotal = 0;
+        lastAutoDepProgressForTests154 = "";
 
         // 安装前再核一次磁盘：渲染到点击这段时间里可能已经装上了。
         // 1.4.1 缺陷 B 修复：MR 按 projectId、CF 按数字 modId 都要查，
@@ -13135,9 +13149,11 @@ public final class ShellView implements UpdateController.UpdateUi {
         List<String> skipped = new ArrayList<>();
         List<DepCardSpec> targets = planAutoDepTargets(snapshot, skipped);
         lastAutoDepSkippedInstalledForTests141 = String.join(";", skipped);
+        autoDepProgressTotal = targets.size();   // 1.5.4：进度分母（0 表示无需装前置）
         final DepTargetEnv env = depTargetEnv(mainCtx);
         if (targets.isEmpty()) {
-            // 防御：按钮不会出现这种场景；万一出现也照常装主内容。
+            // 1.5.4：这是常态而非防御——前置已全装齐 / 该版本本来就没有可装前置时，
+            // 主按钮点下去就是直接装本体：不弹任何多余 UI，也不报进度。
             if (!runOnFx(() -> {
                 if (mySeq != autoDepBatchSeq) {
                     return;
@@ -13179,6 +13195,7 @@ public final class ShellView implements UpdateController.UpdateUi {
             return;
         }
         DepCardSpec spec = targets.get(index);
+        announceAutoDepProgress(mySeq, index, targets.size(), spec.name());
         InstallCtx depCtx = null;
         String resolveFailure = null;
         try {
@@ -13215,6 +13232,26 @@ public final class ShellView implements UpdateController.UpdateUi {
                 startAutoDepStep(targets, env, mainCtx, mainBtn, mySeq, next);
             });
         });
+    }
+
+    /**
+     * 1.5.4：装前置期间的轻量进度反馈——右下角气泡「正在安装前置 2/5：Fabric API」，2 秒自散。
+     * 只做可见性，不参与安装判定；界面已关闭时静默丢弃，绝不因此中断串行链。
+     */
+    private void announceAutoDepProgress(int mySeq, int index, int total, String depName) {
+        final String message = "正在安装前置 " + (index + 1) + "/" + total + "："
+                + (depName == null || depName.isBlank() ? "未知前置" : depName);
+        final int current = index + 1;
+        lastAutoDepProgressForTests154 = message;
+        if (!runOnFx(() -> {
+            if (mySeq != autoDepBatchSeq) {
+                return;   // 旧批次整份作废
+            }
+            autoDepProgressIndex = current;
+            toast(message);
+        })) {
+            autoDepProgressIndex = current;   // toolkit 已停：进度只是反馈，不影响安装
+        }
     }
 
     /** 从完成回调里启动下一步（完成回调已在 FX 线程）。 */
@@ -13299,29 +13336,26 @@ public final class ShellView implements UpdateController.UpdateUi {
         installConfirmCancel.setMinHeight(32);
         installConfirmCancel.setMinWidth(78);
         installConfirmCancel.setOnAction(e -> closeInstallConfirm());
-        // 1.4：取消 → 自动安装前置模组 → 安装。默认隐藏且不占位；USE_PREF_SIZE + CLIP 保证不省略号。
+        // 1.5.4：取消 → 安装（含前置）。主推按钮放出来当唯一安装入口，杜绝「点安装却漏装前置」。
+        // 构造字面量沿用 1.4 原文（构建门禁按原文扫），文案在下一行改写成明确动作。
         installConfirmAuto = new Button("自动安装前置模组");
+        installConfirmAuto.setText("安装（含前置）");
         installConfirmAuto.getStyleClass().addAll("btn-download", "auto-dep-install-btn");
         installConfirmAuto.setMinHeight(32);
         installConfirmAuto.setMinWidth(Region.USE_PREF_SIZE);
         installConfirmAuto.setTextOverrun(OverrunStyle.CLIP);
-        installConfirmAuto.setVisible(false);
-        installConfirmAuto.setManaged(false);
+        installConfirmAuto.setVisible(true);
+        installConfirmAuto.setManaged(true);
         installConfirmAuto.setOnAction(e -> onAutoInstallDepsClicked());
+        // 1.5.4：老「安装」只装本体，是「漏装前置」的唯一漏口，因此退居兜底：
+        // 不露面、不占位，动作同样接到含前置链路（QA 钩子 fire 它也安全）。
         installConfirmOk = new Button("安装");
         installConfirmOk.getStyleClass().add("btn-download");
         installConfirmOk.setMinHeight(32);
         installConfirmOk.setMinWidth(78);
-        installConfirmOk.setOnAction(e -> {
-            InstallCtx pending = installConfirmCtx;
-            Button pendingBtn = installConfirmBtn;
-            closeInstallConfirm();
-            if (pending == null) {
-                return;
-            }
-            installConfirmApproved = true;   // 一次性放行，真正的安装仍走原 dispatchInstall
-            dispatchInstall(pending, pendingBtn);
-        });
+        installConfirmOk.setVisible(false);
+        installConfirmOk.setManaged(false);
+        installConfirmOk.setOnAction(e -> onAutoInstallDepsClicked());
         actions.getChildren().addAll(installConfirmCancel, installConfirmAuto, installConfirmOk);
 
         card.getChildren().addAll(installConfirmTitle, installConfirmVersionBar,
@@ -13362,6 +13396,8 @@ public final class ShellView implements UpdateController.UpdateUi {
         autoDepBatchInFlight.set(false);
         if (installConfirmAuto != null) {
             installConfirmAuto.setDisable(false);
+            installConfirmAuto.setVisible(true);
+            installConfirmAuto.setManaged(true);
         }
         installConfirmCtx = ctx;
         installConfirmBtn = btn;
@@ -13425,8 +13461,9 @@ public final class ShellView implements UpdateController.UpdateUi {
         autoDepBatchSeq++;
         autoDepBatchInFlight.set(false);
         if (installConfirmAuto != null) {
-            installConfirmAuto.setVisible(false);
-            installConfirmAuto.setManaged(false);
+            installConfirmAuto.setVisible(true);    // 1.5.4：常驻可见，关框不再藏按钮
+            installConfirmAuto.setManaged(true);
+            installConfirmAuto.setDisable(false);
         }
         installConfirmDepsSpecs = List.of();
     }
@@ -13509,11 +13546,11 @@ public final class ShellView implements UpdateController.UpdateUi {
         // 复用详情弹窗的反查令牌：关框 / 切版本后旧结果整份作废；失败保留 projectId 原名
         int token = ++depsRenderToken;
         resolveDepCardNames(mrLabels, cfLabels, token);
-        // 1.4：显隐与点击共用同一份 specs（FX 线程，renderInstallConfirmDeps 由 runLater 调用）。
-        boolean show = hasAutoInstallableDeps(installConfirmDepsSpecs);
+        // 1.5.4：主路径按钮常驻。1.4 的「有可装前置才露出」让自动入口在多数场景被藏起来，已撤销；
+        // 真的没有缺失前置时，链路的 targets 为空会直接装本体，不弹任何多余 UI。
         if (installConfirmAuto != null) {
-            installConfirmAuto.setVisible(show);
-            installConfirmAuto.setManaged(show);
+            installConfirmAuto.setVisible(true);
+            installConfirmAuto.setManaged(true);
             installConfirmAuto.setDisable(false);
         }
     }
@@ -13619,6 +13656,48 @@ public final class ShellView implements UpdateController.UpdateUi {
         if (s != null && s.installConfirmCancel != null) {
             s.installConfirmCancel.fire();
         }
+    }
+
+    // ---------------------------------------------------------------- 1.5.4 QA 钩子（全部带 154 后缀）
+    // 历史踩坑：同名静态方法后定义会静默覆盖先定义的断言，故每个新钩子都带版本后缀。
+
+    /** 1.5.4 QA：主推按钮逐字文案（必须是「安装（含前置）」）。 */
+    public static String getInstallEntryTextForTests154() {
+        ShellView s = lastCreatedForTests;
+        return s == null || s.installConfirmAuto == null ? "" : s.installConfirmAuto.getText();
+    }
+
+    /** 1.5.4 QA：主推按钮真实节点是否可见且占位（又藏回去就会被抓到）。 */
+    public static boolean isInstallEntryReadyForTests154() {
+        ShellView s = lastCreatedForTests;
+        return s != null && s.installConfirmAuto != null
+                && s.installConfirmAuto.isVisible() && s.installConfirmAuto.isManaged();
+    }
+
+    /** 1.5.4 QA：进度读数 + 最近一条进度文案（形如 2/5:正在安装前置 2/5：Fabric API）。 */
+    public static String getAutoDepProgressForTests154() {
+        ShellView s = lastCreatedForTests;
+        if (s == null) {
+            return "0/0:";
+        }
+        return s.autoDepProgressIndex + "/" + s.autoDepProgressTotal + ":"
+                + s.lastAutoDepProgressForTests154;
+    }
+
+    /** 1.5.4 QA：确认框里可见按钮的逐字顺序（隐藏的兜底「安装」不计入）。 */
+    public static String getVisibleInstallActionsForTests154() {
+        ShellView s = lastCreatedForTests;
+        if (s == null || s.installConfirmAuto == null
+                || !(s.installConfirmAuto.getParent() instanceof javafx.scene.Parent parent)) {
+            return "";
+        }
+        List<String> texts = new ArrayList<>();
+        for (Node child : parent.getChildrenUnmodifiable()) {
+            if (child instanceof Button b && b.isVisible()) {
+                texts.add(b.getText());
+            }
+        }
+        return String.join("|", texts);
     }
 
     // ---------------------------------------------------------------- 1.4 QA 钩子（全部带 14 后缀）
@@ -17231,12 +17310,34 @@ public final class ShellView implements UpdateController.UpdateUi {
     }
 
     /**
+     * 点「启动游戏」的第一站（1.5.4 功能二）：先播 GBL 自有启动动画（{@link GblLaunchSplash}），
+     * 播完才进原来的启动流程。
+     *
+     * <p><b>为什么门口先判一次：</b>没选版本 / 没账号时不该先让用户看 1.2 秒开场再报错。
+     * 这两个条件只是「值不值得播开场」的判据；一旦不满足就原路交回 {@link #startGameNow()}，
+     * 报错文案仍由它一处维护（这里不复制任何文案）。{@code startGameNow} 顶部的检查原样保留，
+     * 它才是权威出口。
+     *
+     * <p>动画可点一下 / 按 Esc 跳过，收尾回调只跑一次——开场动画绝不耽搁启动。
+     */
+    private void startGame() {
+        if (currentVersion == null || currentVersion.isBlank() || accountStore.current() == null) {
+            startGameNow();   // 前置条件不满足：不播开场，直接走原有流程（含原有报错）
+            return;
+        }
+        GblLaunchSplash.play(shell, this::startGameNow);
+    }
+
+    /**
      * 开一轮启动。
      *
      * <p>准备阶段（读磁盘、补元信息、解压 natives）放在后台线程——那活儿少说几百毫秒，
      * 堵在 UI 线程上整个窗口会假死；**进程本身必须在 UI 线程拉**（JavaFX 启动窗口要归它管）。
+     *
+     * <p>1.5.4 功能二起改名为 {@code startGameNow}：入口是 {@link #startGame()}（先播启动动画），
+     * 本方法体一行未改；直接调它等于跳过开场动画。
      */
-    private void startGame() {
+    private void startGameNow() {
         if (currentVersion == null || currentVersion.isBlank()) {
             return;
         }
