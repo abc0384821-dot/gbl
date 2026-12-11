@@ -117,7 +117,6 @@ import javafx.scene.paint.Color;
 import javafx.scene.shape.Circle;
 import javafx.scene.shape.Rectangle;
 import javafx.scene.shape.SVGPath;
-import javafx.scene.transform.Scale;
 import javafx.stage.Screen;
 import javafx.stage.Stage;
 import javafx.stage.FileChooser;
@@ -271,6 +270,12 @@ public final class ShellView implements UpdateController.UpdateUi {
         System.err.println("[shell] 1.5.2: " + FP_1_5_2_RIPPLE);
     }
 
+    /** 1.5.3 指纹：圆点去除涟漪·尺寸对齐1.5·动画60帧。构建门禁扫 class 常量池，勿改这串字。 */
+    public static final String FP_1_5_3_UI = "GBL 1.5.3 圆点去除涟漪·尺寸对齐1.5·动画60帧";
+    static {
+        System.err.println("[shell] 1.5.3: " + FP_1_5_3_UI);
+    }
+
     /** 0.9.4 r2 指纹组：常量池硬校验，勿改这几串字。 */
     private static final String FP_094_R2_WORLD = "0.9.4 r2 世界停用开关";
     private static final String FP_094_R2_COVER = "0.9.4 r2 禁用内容封面归一";
@@ -349,7 +354,11 @@ public final class ShellView implements UpdateController.UpdateUi {
             "no-ripple", "version-row", "mod-version-row", "dep-card",
             "mod-detail-card", "dlg-backdrop", "launch-backdrop",
             // 1.1：开关只播自己的滑动/渐变动画，绝不播涟漪（含「按钮特效」设置开关）
-            "toggle-switch");
+            "toggle-switch",
+            // 1.5.3：圆形单选标记（账号 / 游戏列表）同样不要涟漪 —— 用户要「只要原来的圆形按钮特效」。
+            // scene 的 MOUSE_PRESSED 过滤器先于节点处理器跑，光删 playNodeRipple 调用不够；
+            // 禁区命中会中断整条向上查找，点圆点（环 / 点两枚 Circle）零涟漪。
+            "radio-dot");
     /**
      * 1.0.8：依赖卡逐 id 兜底共用的有界线程池（4 daemon 线程）——
      * 几十个前置项目也只排队，不会一页开几十条线程把机器拖慢。
@@ -1377,11 +1386,10 @@ public final class ShellView implements UpdateController.UpdateUi {
     }
 
     /**
-     * 1.5.2 修复3：给任意 Node 播一次涟漪（账号 / 游戏列表的圆形单选标记用）。
+     * 给任意自绘宿主 Node 播一次涟漪。
      *
-     * <p>radio 圆点是 20×20 的 Pane，不在 1.0.8 的按钮白名单里，走不了
-     * {@link #playButtonRipple(MouseEvent)} 的宿主查找；这里直接按节点布局范围算几何，
-     * 其余（rippleLayer、并发上限 8、420ms 动画、退场清缓存）与按钮涟漪完全共用。
+     * <p>1.5.3：圆形单选标记不再走这里 —— 用户明确不要圆点涟漪，只要 1.5 的 core 弹出。
+     * 方法本身保留给其它不在按钮白名单里的自绘宿主用。
      *
      * @param node 涟漪宿主节点
      * @param x    相对宿主左上角的点击 x（传 -1 用节点中心）
@@ -3308,18 +3316,27 @@ public final class ShellView implements UpdateController.UpdateUi {
 
     // ---- 圆形单选标记（1.5.1 账号 / 版本列表；1.5.2 版本列表撤掉、换成游戏列表） ----
     // 语义是 radio 不是 toggle：同一组里永远恰有一个选中，点已选中的那枚不会被取消。
-    // 实现只用一枚 20×20 的 Pane 装两枚 Circle；下载页 900+ 行不再建它，
-    // 账号 / 游戏列表行数少，1.5.2 起点击未选项时挂轻量涟漪 + core 弹出反馈。
-    /** 单选标记外框边长。 */
-    private static final double RADIO_BOX = 20;
-    /** 单选标记外环半径（描边 2，外缘直径 16，框内留 2px）。 */
-    private static final double RADIO_RING_R = 7;
-    /** 单选标记中心绿点半径（直径 7，与 ToggleSwitch 的 9px 圆点同族）。 */
-    private static final double RADIO_CORE_R = 3.5;
+    // 1.5.3：尺寸与动画整体回到 1.5 的 ToggleSwitch（SIZE 22 / 环 8 / 点 4.5，110ms + 180ms），
+    // 圆点点击不再挂涟漪 —— 用户要的是「原来那套圆形按钮特效」，涟漪一律不要。
+    /** 单选标记外框边长，照 1.5 ToggleSwitch 的 SIZE=22。 */
+    private static final double RADIO_BOX = 22;
+    /** 单选标记外环半径，照 1.5 ToggleSwitch 的 RING_R=8（描边 2，外缘直径 20，框内留 1px）。 */
+    private static final double RADIO_RING_R = 8;
+    /** 单选标记中心绿点半径，照 1.5 ToggleSwitch 的 DOT_R=4.5（直径 9）。 */
+    private static final double RADIO_CORE_R = 4.5;
+    /**
+     * 未选中时 core 停住的比例，等于 1.5 ToggleSwitch 收缩（RETRACT）的终点 0.001。
+     *
+     * <p>1.5 的 dot 不选中时缩在 0.001，选中时从它涨到 1.1 再落回 1.0 —— 用户认定的
+     * 「原来那套圆形特效」就是这个从无到有的生长。标记初建 / 取消选中都归到这个值，
+     * 于是弹出动画的起点恒等于「点击前圆点真实所处的比例」，不需要硬编码一个假起点。
+     */
+    private static final double RADIO_CORE_REST = 0.001;
     /** 品牌绿，与 ToggleSwitch / theme.css 的圆形选中态一致。 */
     private static final Color RADIO_ACCENT = Color.web("#37a85a");
     /** 未选灰环（浅色），深色由 theme.css 的 .dark 规则改写为 #4a5665。 */
     private static final Color RADIO_OFF_RING = Color.web("#c9d2dd");
+
     /**
      * 建一枚圆形单选标记：未选 = 空心灰环，选中 = 绿环 + 中心绿点。
      *
@@ -3327,12 +3344,16 @@ public final class ShellView implements UpdateController.UpdateUi {
      * CSS 加载后深浅主题与选中态都由 theme.css 的 .account-radio-dot /
      * .game-radio-dot 规则接管。
      *
+     * <p>1.5.3：未选中的 core 直接落在 1.5 的 0.001 上（fill 本来就是 transparent，
+     * 视觉上看不见），它同时也是下一次选中时弹出动画的真实起点。
+     *
      * @param baseClass 该场景的独立样式类（account-radio-dot / game-radio-dot）
      * @param selected  初始是否被选中
      * @return 轻量标记节点
      */
     private Pane radioDot(String baseClass, boolean selected) {
         Pane box = new Pane();
+        // "radio-dot" 是两种场景共用的类名，1.5.3 起它同时是涟漪禁区（见 NO_RIPPLE_STYLE_CLASSES）
         box.getStyleClass().setAll("radio-dot", baseClass);
         box.setPrefSize(RADIO_BOX, RADIO_BOX);
         box.setMinSize(RADIO_BOX, RADIO_BOX);
@@ -3348,6 +3369,9 @@ public final class ShellView implements UpdateController.UpdateUi {
         core.getStyleClass().setAll(baseClass + "-core");
         core.setStroke(null);
         core.setFill(selected ? RADIO_ACCENT : Color.TRANSPARENT);
+        double restScale = selected ? 1.0 : RADIO_CORE_REST;
+        core.setScaleX(restScale);
+        core.setScaleY(restScale);
 
         box.getChildren().addAll(ring, core);
         if (selected) {
@@ -3368,51 +3392,128 @@ public final class ShellView implements UpdateController.UpdateUi {
         } else if (!selected && on) {
             marker.getStyleClass().remove("on");
         }
+        // 1.5.3：类名与 core 比例必须同步 —— 否则会出现「已选中但点是 0.001」或
+        // 「未选中却留着 1.0」，下一次弹出就会从错的比例起步。
+        Circle core = coreOf(marker);
+        if (core != null) {
+            double scale = selected ? 1.0 : RADIO_CORE_REST;
+            core.setScaleX(scale);
+            core.setScaleY(scale);
+        }
     }
 
     /**
-     * 1.5.2 修复3：账号 / 游戏列表圆点点击时，core 圆点做一次 1.5 那种弹出动画。
+     * 取标记里的 core 圆点（样式类以 {@code -core} 结尾）。
      *
-     * <p>scale 0.001 → 1.1（110ms）→ 1.0（再 70ms，合计 180ms），
-     * pivot 落在 20×20 标记的中心，纯 transform 动画。播完 stop 并清缓存，
-     * 不挂 AnimationTimer、不留常驻动画。
+     * @param marker 圆点外层 Pane
+     * @return core 圆点；标记还没建好或结构不符时返回 {@code null}
+     */
+    private static Circle coreOf(Pane marker) {
+        if (marker == null) {
+            return null;
+        }
+        for (Node child : marker.getChildren()) {
+            if (!(child instanceof Circle circle)) {
+                continue;
+            }
+            for (String cls : child.getStyleClass()) {
+                if (cls.endsWith("-core")) {
+                    return circle;
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 取指定场景的 core 圆点，并核对样式类前缀。
+     *
+     * @param marker    圆点外层 Pane
+     * @param baseClass 场景类名前缀（account-radio-dot / game-radio-dot）
+     * @return 对得上的 core；对不上返回 {@code null}
+     */
+    private static Circle radioCore(Pane marker, String baseClass) {
+        Circle core = coreOf(marker);
+        if (core == null) {
+            return null;
+        }
+        return core.getStyleClass().contains(baseClass + "-core") ? core : null;
+    }
+
+    /**
+     * 量一枚标记 core 当前的比例。
+     *
+     * <p>1.5.3：弹出动画的起点不再写死 0.001，而是点击前这一刻圆点真正停在哪 ——
+     * 未选中的圆点恒为 {@link #RADIO_CORE_REST}，已选中的圆点就是它此刻的比例。
+     *
+     * @param marker    圆点外层 Pane
+     * @param baseClass 场景类名前缀
+     * @return 当前 scale；节点还没建出来时给 1.5 的 0.001
+     */
+    private static double radioCoreScale(Pane marker, String baseClass) {
+        Circle core = radioCore(marker, baseClass);
+        if (core == null) {
+            return RADIO_CORE_REST;
+        }
+        return Math.max(core.getScaleX(), RADIO_CORE_REST);
+    }
+
+    /**
+     * 两参入口：起点取该标记 core 此刻的比例（不可得则用 1.5 的 0.001）。
      *
      * @param marker    圆点外层 Pane
      * @param baseClass 场景类名前缀（account-radio-dot / game-radio-dot）
      */
     private static void playRadioCorePop(Pane marker, String baseClass) {
-        if (marker == null) {
+        playRadioCorePop(marker, baseClass, radioCoreScale(marker, baseClass));
+    }
+
+    /**
+     * 1.5.3：账号 / 游戏列表圆点点击时，core 做一次 1.5 ToggleSwitch 那套弹出。
+     *
+     * <p>节奏逐字照 1.5：起点 = 点击前 core 的真实比例（未选中恒 0.001）→ 110ms 涨到 1.1
+     * （EASE_OUT）→ 180ms 落回 1.0（EASE_BOTH），时长一个都不改。1.5 直接驱动
+     * {@code dot.scaleX/scaleY}，这里同样直接写 Circle 的两个 scale 属性：core 画在以
+     * (11,11) 为圆心的位置，Circle 的 layoutBounds 中心与圆心重合，缩放天然绕圆心，
+     * 因此不需要再挂一枚带 pivot 的 Scale transform，也就没有「移除 transform」这一步。
+     *
+     * <p>60 帧：Timeline 本来就走 JavaFX pulse（60fps）。真正会「变快」的是在重建列表的
+     * 同一拍里启动 —— 布局 / CSS 会把前几帧吃掉，180ms 看着只剩几十毫秒。这里把 play()
+     * 推迟到下一个 pulse 的开头，起点帧完整上屏，一帧都不丢。
+     *
+     * @param marker    圆点外层 Pane（必须已经挂在场景里，否则动画看不见）
+     * @param baseClass 场景类名前缀（account-radio-dot / game-radio-dot）
+     * @param fromScale 点击前 core 的 scale（调用方在重建列表之前量好）
+     */
+    private static void playRadioCorePop(Pane marker, String baseClass, double fromScale) {
+        Circle core = radioCore(marker, baseClass);
+        if (core == null) {
             return;
         }
-        for (Node child : marker.getChildren()) {
-            if (!child.getStyleClass().contains(baseClass + "-core")) {
-                continue;
-            }
-            child.setCache(true);
-            child.setCacheHint(CacheHint.SCALE);
-            double pivot = RADIO_BOX / 2.0;
-            // ScaleTransition 在 JavaFX 21 没有 pivot 属性：core 是以 (10,10) 为圆心的 Circle，
-            // 直接 scale 会让圆点从左上角飞进来。挂一枚带 pivot 的 Scale transform，
-            // 动画只改它的 x/y，圆心恒在标记中心。
-            Scale scale = new Scale(1.0, 1.0, pivot, pivot);
-            child.getTransforms().add(scale);
-            Timeline pop = new Timeline(
-                    new KeyFrame(Duration.ZERO,
-                            new KeyValue(scale.xProperty(), 0.001),
-                            new KeyValue(scale.yProperty(), 0.001)),
-                    new KeyFrame(Duration.millis(110),
-                            new KeyValue(scale.xProperty(), 1.1, Interpolator.EASE_OUT),
-                            new KeyValue(scale.yProperty(), 1.1, Interpolator.EASE_OUT)),
-                    new KeyFrame(Duration.millis(180),
-                            new KeyValue(scale.xProperty(), 1.0, Interpolator.EASE_BOTH),
-                            new KeyValue(scale.yProperty(), 1.0, Interpolator.EASE_BOTH)));
-            pop.setOnFinished(e -> {
-                child.getTransforms().remove(scale);
-                child.setCache(false);
-            });
-            pop.play();
-            radioPopCountForTests152++;
-        }
+        double start = Math.max(fromScale, RADIO_CORE_REST);
+        core.setCache(true);
+        core.setCacheHint(CacheHint.SCALE);
+        // 先落到起点再排动画：重建那一帧画出来的就是「刚长出来」的样子，不会先闪一下满尺寸。
+        core.setScaleX(start);
+        core.setScaleY(start);
+        Timeline pop = new Timeline(
+                new KeyFrame(Duration.ZERO,
+                        new KeyValue(core.scaleXProperty(), start),
+                        new KeyValue(core.scaleYProperty(), start)),
+                new KeyFrame(Duration.millis(110),
+                        new KeyValue(core.scaleXProperty(), 1.1, Interpolator.EASE_OUT),
+                        new KeyValue(core.scaleYProperty(), 1.1, Interpolator.EASE_OUT)),
+                new KeyFrame(Duration.millis(180),
+                        new KeyValue(core.scaleXProperty(), 1.0, Interpolator.EASE_BOTH),
+                        new KeyValue(core.scaleYProperty(), 1.0, Interpolator.EASE_BOTH)));
+        pop.setOnFinished(e -> {
+            core.setScaleX(1.0);
+            core.setScaleY(1.0);
+            core.setCache(false);
+        });
+        // 计数同步 +1：play 推到下一个 pulse，自测点完立刻读也要能数到这一次。
+        radioPopCountForTests152++;
+        Platform.runLater(pop::play);
     }
 
     /**
@@ -5216,9 +5317,23 @@ public final class ShellView implements UpdateController.UpdateUi {
         Pane dot = radioDot("game-radio-dot", current);
         if (!current) {
             dot.setOnMouseClicked(e -> {
-                // 只做视觉反馈：涟漪 + core 弹出。不 consume，整行的 setCurrentGame 照旧执行。
-                playNodeRipple(dot, e.getX(), e.getY());
-                playRadioCorePop(dot, "game-radio-dot");
+                // 右键留给整行菜单：不 consume，照旧冒泡到下面的 row 处理器
+                if (e.getButton() != MouseButton.PRIMARY) {
+                    return;
+                }
+                // 1.5.3：① 用户明确不要涟漪，所以这里既不再调 playNodeRipple，
+                //          "radio-dot" 也已加进 scene 涟漪白名单的禁区；
+                //        ② 弹出动画必须等 refreshGames() 把列表重建完、在新圆点上播 ——
+                //          旧圆点会被 setAll 摘出场景，动画播在看不见的节点上，真机表现
+                //          就是「点了圆形完全不动」（1.5.2 用户的现场）。
+                e.consume();
+                double fromScale = radioCoreScale(dot, "game-radio-dot");
+                setCurrentGame(game.id());
+                Pane fresh = currentGameRadioDot();
+                if (fresh == null) {
+                    return;
+                }
+                playRadioCorePop(fresh, "game-radio-dot", fromScale);
             });
         }
         row.getChildren().add(dot);
@@ -5269,6 +5384,28 @@ public final class ShellView implements UpdateController.UpdateUi {
             setCurrentGame(game.id());
         });
         return row;
+    }
+
+    /**
+     * 重建游戏列表后定位「当前游戏」那一枚圆点。
+     *
+     * <p>1.5.3：{@code setCurrentGame()} 里会调 {@code refreshGames()} 把整列行换新，
+     * 弹出动画必须挂在新节点上；旧节点被 {@code setAll} 摘出场景，播了也看不见。
+     * radio 语义恒恰一选中，按 {@code on} 类名定位唯一新圆点即可。
+     *
+     * @return 新行的当前圆点；列表尚未建好时返回 {@code null}
+     */
+    private Pane currentGameRadioDot() {
+        if (gameRowBox == null) {
+            return null;
+        }
+        for (Node row : gameRowBox.getChildren()) {
+            Node marker = findRadioDot(row, "game-radio-dot");
+            if (marker instanceof Pane pane && pane.getStyleClass().contains("on")) {
+                return pane;
+            }
+        }
+        return null;
     }
 
     /**
@@ -15340,11 +15477,14 @@ public final class ShellView implements UpdateController.UpdateUi {
             if (current) {
                 return;
             }
-            // 1.5.2 真机修复：切账号会同步重建整列表，旧 marker/core 随即被 clear() 摘出场景。
-            // 若弹出动画挂在旧 core 上，真机只有涟漪（挂 shell/ripple 层）可见，圆点经常「完全不动」；
-            // 密集刷新还会阻塞 pulse，让 180ms 动画在首帧采样前就跳到终点。
-            // 因此先完成切换 / 落盘 / 重建 / hero 刷新这些重活，再在重建后有场景的新行圆点上播放，
+            // 1.5.2 真机修复（1.5.3 沿用）：切账号会同步重建整列表，旧 marker/core 随即被 clear()
+            // 摘出场景；动画若挂在旧 core 上就播在看不见的节点上，真机表现是圆点「完全不动」。
+            // 所以先完成切换 / 落盘 / 重建 / hero 刷新这些重活，再在重建后有场景的新行圆点上播放，
             // 动画节点全程驻留场景；radio 语义与选中数据流不变，计数仍是点击一次 +1。
+            // 1.5.3：① 涟漪按用户要求撤掉，圆点只播 core 弹出这一种特效；
+            //        ② 起点在重建之前量好 —— 被点的旧圆点此刻还是「未选中」，core 停在 1.5 的
+            //           0.001；重建后的新圆点从它起跳，才是 1.5 那种从无到有的长大。
+            double fromScale = radioCoreScale(marker, "account-radio-dot");
             accountStore = accountStore.withCurrent(acc.id);
             accountStore.save();
             refreshAccountPage();
@@ -15353,8 +15493,7 @@ public final class ShellView implements UpdateController.UpdateUi {
             if (dot == null) {
                 return;
             }
-            playNodeRipple(dot, e.getX(), e.getY());
-            playRadioCorePop(dot, "account-radio-dot");
+            playRadioCorePop(dot, "account-radio-dot", fromScale);
         });
 
         VBox info = new VBox(4);
