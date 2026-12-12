@@ -284,14 +284,24 @@ public final class AssetFetcher {
      * 少了它中文会渲染不出来，日志报 {@code Unable to load font 'minecraft:include/unifont'}。
      */
     public static List<Obj> pickStartupEssentials(List<Obj> all) {
+        // ★1.5.9：改成**反向定义**——默认全部是「非有不可」，只有音效一类可以后台补。
+        //
+        // 1.5.6 的错误在于正向定义（只认 lang / gui-title / font）：那三类对 26.4 的
+        // 5404 个对象只覆盖 157 个，剩下 5247 个（含 textures / models / blockstates）全被丢
+        // 到后台，结果图集建不完，游戏卡死。正向定义的根本问题是「漏一个就崩」，
+        // 而你永远不知道 Minecraft 下一个版本会不会多出一种必需目录。
+        //
+        // 反向定义的好处：新目录自动归入「必需」，宁可多等几秒，不会因为漏算而把游戏弄坏。
+        //
+        // 为什么只把音效放后台：26.4 实测 462.9 MB 里 sounds/ 占 366.4 MB / 79.1%，
+        // 而缺音效的后果只是「没声音」（SoundEngine 会跳过找不到的音效），
+        // 不会拖住渲染管线。这一条是可以安全并行的判断。
         List<Obj> must = new ArrayList<>();
         List<Obj> rest = new ArrayList<>();
         for (Obj obj : all) {
             String name = obj.name();
-            boolean essential = (name.contains("/lang/") && name.endsWith(".json"))
-                    || name.startsWith("minecraft/textures/gui/title/")
-                    || name.startsWith("minecraft/font/");
-            (essential ? must : rest).add(obj);
+            boolean deferrable = name.startsWith("minecraft/sounds/");
+            (deferrable ? rest : must).add(obj);
         }
         List<Obj> out = new ArrayList<>(must.size() + rest.size());
         out.addAll(must);
@@ -301,12 +311,17 @@ public final class AssetFetcher {
 
     /** 这一批里有多少是「非有不可」的（用来决定等不等剩下的）。 */
     public static int essentialCount(List<Obj> objs) {
+        // ★1.5.9：这里必须与 {@link #pickStartupEssentials} 同一套口径。
+        //
+        // 单测直接抓出过一次不一致：pickStartupEssentials 已改成反向定义
+        // （只把 sounds/ 放后台），而这里还是旧的正向三类判定，
+        // 结果「必需数」算出 2 而实际前 6 个都是必需——两者错位会让
+        // 资源车道把引擎/模型当成「可后台」丢掉，重现 1.5.6 那次卡死。
+        //
+        // 现在两边共用同一条判据：不是 minecraft/sounds/ 就是必需。
         int n = 0;
         for (Obj obj : objs) {
-            String name = obj.name();
-            if ((name.contains("/lang/") && name.endsWith(".json"))
-                    || name.startsWith("minecraft/textures/gui/title/")
-                    || name.startsWith("minecraft/font/")) {
+            if (!obj.name().startsWith("minecraft/sounds/")) {
                 n++;
             }
         }
