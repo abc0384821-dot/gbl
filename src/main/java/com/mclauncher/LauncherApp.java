@@ -13,10 +13,10 @@ import java.nio.file.Path;
 public class LauncherApp extends Application {
 
     /** 版本号。界面状态栏与打包脚本的 APP_VERSION 都以此为准，改版本只改这一处。 */
-    public static final String VERSION = "1.5.6";
+    public static final String VERSION = "1.5.7";
 
     /** 构建批次号。用于自动更新判断新旧，用户无需关心。 */
-    public static final String BUILD = "1.5.6";
+    public static final String BUILD = "1.5.7";
 
     /** 界面展示版本号：带 v 前缀的完整版本号（如 v1.0.1），窗口标题与状态栏都用它。 */
     public static final String DISPLAY_VERSION = "v" + VERSION;
@@ -516,10 +516,15 @@ public class LauncherApp extends Application {
     public static final String FP_1_5_5 = "GBL 1.5.5 启动动画开场即播·不被减少动效吞掉·60帧";
     static { System.err.println("[app] " + FP_1_5_5); }
 
-    /** 1.5.6 指纹：官方优先 · 镜像兜底 · 流水线预热 · 单请求补全（一个资源对象只发一个 GET）。
+    /** 1.5.6 指纹：GblTurbo 高速补全·大文件 8 段·必备优先放行·128+ 并发。
      * 独立真实字符串常量（进 class 常量池），历史指纹一条不删不改。勿改这串字。 */
     public static final String FP_1_5_6 = "GBL 1.5.6 GblTurbo高速补全·大文件8段·必备优先放行·128+并发";
     static { System.err.println("[app] " + FP_1_5_6); }
+
+    /** 1.5.7 指纹：单层连接闸门（分段与整文件共用同一个名额池）· 哈希后置 · 乱序下载 · 峰值 256。
+     * 独立真实字符串常量（进 class 常量池），历史指纹一条不删不改。勿改这串字。 */
+    public static final String FP_1_5_7 = "GBL 1.5.7 GblTurbo单层连接闸门·哈希后置·乱序下载·峰值256";
+    static { System.err.println("[app] " + FP_1_5_7); }
 
     private static final double MIN_WIDTH = 680;
     private static final double MIN_HEIGHT = 460;
