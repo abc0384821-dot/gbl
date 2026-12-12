@@ -10,4 +10,8 @@ module com.mclauncher {
 
     exports com.mclauncher;
     exports com.mclauncher.ui;
+    // 1.5.6：加速链路（官方优先 + 镜像兜底 / 流水线）单独成一个包，对外导出是给
+    // 验收探针读 TurboMetrics.snapshotForTests156() 用的（requests_per_file 等硬判据在那里）。
+    // 除这一个包外不新增任何导出，产品代码之间仍走模块内可见性。
+    exports com.mclauncher.turbo;
 }
