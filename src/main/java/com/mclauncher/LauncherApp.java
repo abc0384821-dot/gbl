@@ -13,10 +13,10 @@ import java.nio.file.Path;
 public class LauncherApp extends Application {
 
     /** 版本号。界面状态栏与打包脚本的 APP_VERSION 都以此为准，改版本只改这一处。 */
-    public static final String VERSION = "1.5.7";
+    public static final String VERSION = "1.5.8";
 
     /** 构建批次号。用于自动更新判断新旧，用户无需关心。 */
-    public static final String BUILD = "1.5.7";
+    public static final String BUILD = "1.5.8";
 
     /** 界面展示版本号：带 v 前缀的完整版本号（如 v1.0.1），窗口标题与状态栏都用它。 */
     public static final String DISPLAY_VERSION = "v" + VERSION;
@@ -525,6 +525,11 @@ public class LauncherApp extends Application {
      * 独立真实字符串常量（进 class 常量池），历史指纹一条不删不改。勿改这串字。 */
     public static final String FP_1_5_7 = "GBL 1.5.7 GblTurbo单层连接闸门·哈希后置·乱序下载·峰值256";
     static { System.err.println("[app] " + FP_1_5_7); }
+
+    /** 1.5.8 指纹：启动游戏不再播开场 · 26.4 起不锁图形后端 · 必备优先默认关。
+     * 独立真实字符串常量（进 class 常量池），历史指纹一条不删不改。勿改这串字。 */
+    public static final String FP_1_5_8 = "GBL 1.5.8 启动游戏不再播开场·26.4起不锁图形后端·必备优先默认关";
+    static { System.err.println("[app] " + FP_1_5_8); }
 
     private static final double MIN_WIDTH = 680;
     private static final double MIN_HEIGHT = 460;
