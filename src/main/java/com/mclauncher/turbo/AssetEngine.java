@@ -247,20 +247,15 @@ public final class AssetEngine {
                 channel = channel.other();
                 continue;
             }
-            if (round.limiter.acquireInterruptibly()) {
-                // 被中断（用户关窗口 / JVM 收尾）：这一个对象按失败算，别卡住整轮
-                return false;
-            }
             if (round.attempt > 0) {
                 // 第二轮：退避 200ms * 2^n + jitter(±30%)，n 最多到 2。
-                // 必须放在拿到许可**之后**：放在前面会让线程一边占着队列位置一边睡，
-                // 主轮 4200 个对象里有失败时，这段睡眠会直接叠加到墙钟上（实测多出数秒）。
                 sleepQuietly(backoff(swap));
             }
+            // ★1.5.7：这里**不再**取对象级许可。并发名额改由 pull 内部的每一次实际
+            // HTTP 请求去取（整文件 1 个、分段 N 个），与 ProjBobcat 的「单层 connectionGate」同构。
+            // 1.5.6 是「外层对象 1 个 + 分段各自另行开池」，两套闸门互不知情，峰值冲到上千条连接。
             String host = TurboHttp.hostOf(url);
             long startedAt = System.nanoTime();
-            TurboMetrics.noteRequest(host);
-            TurboMetrics.noteInFlightDelta(1);
             boolean ok;
             try {
                 ok = pull(obj, url, part, target, channel, host, startedAt, round);
@@ -270,8 +265,7 @@ public final class AssetEngine {
                 }
                 round.limiter.onFailure();       // 乘性减：一次失败立刻收窄，别继续往墙上撞
             } finally {
-                TurboMetrics.noteInFlightDelta(-1);
-                round.limiter.release();
+                // 半成品只在失败时删；成功路径上文件已经被 move 走了，delete 是空操作
             }
             // 走到这里就是这一次没成：换边再来（第二轮仍然只换边，不做同源重试 —— 见 I3）
             health.noteFailure(channel);
@@ -302,9 +296,16 @@ public final class AssetEngine {
     /**
      * 大文件分段并行下载：切成 {@link TurboConfig#SEGMENT_PARTS} 段，每段一条 Range 请求写文件的不同偏移。
      *
-     * <p><b>为什么不复用 {@code AdaptiveLimiter} 的许可：</b>一个对象的 8 个分段属于同一次「任务」，
-     * 它已经占着外层一个许可；如果每个分段再各要一个，4200 个对象里只要同时有 6 个大文件在跑
-     * 就会把并发额度吃穿，小文件全部饿死。分段用独立的固定小线程池，天然不与小文件抢位置。
+     * <p><b>★1.5.7 修正：每个分段都要从同一个 {@link AdaptiveLimiter} 取许可。</b>
+     * 1.5.6 把分段放在独立的 {@code SEGMENT_POOL} 里、不受闸门约束，等于「对象级 256 并发 ×
+     * 每对象 8 段 = 理论上 2048 条连接同时在飞」，把资源 CDN 打到限流，实测 p90 飙到 16~25 秒。
+     * 参考 ProjBobcat 的做法（{@code DownloadHelper.DownloadAsync}）：它只有**一层**全局
+     * {@code connectionGate}，文件级并发与每段请求共用同一个名额池，
+     * {@code connectionCount = max(DownloadThread, DownloadParts)}。这里照此改成单层闸门。
+     *
+     * <p><b>为什么不会死锁：</b>本方法<b>不持有</b>外层对象许可——调用方 {@code downloadObject}
+     * 在进分段之前已经把外层许可放掉了（见那里的 {@code release()} 位置），分段是独立取号的。
+     * 这与 ProjBobcat 同构：它也没有对象级许可，只有全局闸门。
      *
      * <p><b>sha1 怎么算：</b>分段是乱序写入的，没法边下边算。落盘完成后按顺序整读一遍再校验——
      * 74 个大文件 239.5 MiB，本地 NVMe 顺序读远快于网络，这点开销可以忽略。
@@ -333,20 +334,34 @@ public final class AssetEngine {
                 final long segStart = i * chunk;
                 final long segEnd = (i == parts - 1) ? size - 1 : segStart + chunk - 1;
                 futures.add(SEGMENT_POOL.submit(() -> {
+                    // ★1.5.7：每一段自己从全局闸门取一个名额——这就是「单层闸门」的全部含义。
+                    // 取不到就排队等，绝不放行到无上限（1.5.6 的 p90 16~25 秒就是无上限导致的限流）。
+                    if (round.limiter.acquireInterruptibly()) {
+                        return -1L;   // 被中断（退出/取消）：这一段算没下，交给上层重试
+                    }
+                    // 分段请求也计入指标：一个 8 段对象就是 8 个真实 HTTP 请求，
+                    // 不记的话 requests_per_file 会小于 1，看不出「分段到底有没有生效」。
+                    TurboMetrics.noteRequest(host);
+                    TurboMetrics.noteInFlightDelta(1);
                     // 每段一个自己的游标：sink 是顺序回调，从 segStart 往后推即可
                     final long[] cursor = {segStart};
-                    return TurboHttp.getRange(url, segStart, segEnd, (buffer, off, len) -> {
-                        try {
-                            ByteBuffer bb = ByteBuffer.wrap(buffer, off, len);
-                            long at = cursor[0];
-                            while (bb.hasRemaining()) {
-                                at += fch.write(bb, at);
+                    try {
+                        return TurboHttp.getRange(url, segStart, segEnd, (buffer, off, len) -> {
+                            try {
+                                ByteBuffer bb = ByteBuffer.wrap(buffer, off, len);
+                                long at = cursor[0];
+                                while (bb.hasRemaining()) {
+                                    at += fch.write(bb, at);
+                                }
+                                cursor[0] = at;
+                            } catch (IOException ex) {
+                                throw new RuntimeException(ex);
                             }
-                            cursor[0] = at;
-                        } catch (IOException ex) {
-                            throw new RuntimeException(ex);
-                        }
-                    });
+                        });
+                    } finally {
+                        TurboMetrics.noteInFlightDelta(-1);
+                        round.limiter.release();
+                    }
                 }));
             }
             long got = 0;
@@ -405,38 +420,25 @@ public final class AssetEngine {
      */
     private static boolean pullWhole(AssetFetcher.Obj obj, String url, Path part, Path target,
                                 ChannelHealth.Channel channel, String host, long startedAtNanos, Round round) {
-        MessageDigest digest = newSha1();
-        long[] written = {0L};
+        // ★1.5.7 哈希后置：先只管把字节写进盘，下载完再整读一遍算 sha1。
+        // 理由与 ProjBobcat 注释一致——「Mixing random reads for hashing with download writes
+        // makes both phases slower」：边下边算会把 SHA-1 的 CPU 挤进网络读循环里，
+        // 411 MB 实测纯哈希就要 8.8 秒，混在一起时这段 CPU 直接叠在网络等待上。
+        if (round.limiter.acquireInterruptibly()) {
+            return false;   // 被中断：这个对象按失败算
+        }
+        TurboMetrics.noteRequest(host);
+        TurboMetrics.noteInFlightDelta(1);
+        long written = 0L;
+        TurboHttp.Response response;
         try (OutputStream out = Files.newOutputStream(part, StandardOpenOption.CREATE,
                 StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
-            TurboHttp.Response response = TurboHttp.get(url, (buffer, offset, length) -> {
+            long[] counter = {0L};
+            response = TurboHttp.get(url, (buffer, offset, length) -> {
                 out.write(buffer, offset, length);
-                written[0] += length;
-                if (digest != null) {
-                    digest.update(buffer, offset, length);
-                }
+                counter[0] += length;
             });
-            long millis = Math.max(1L, (System.nanoTime() - startedAtNanos) / 1_000_000L);
-            // 1) 长度对不上 = 半截文件（CDN 断开 / 代理截断），当没下
-            if (response.contentLength() > 0 && written[0] != response.contentLength()) {
-                System.err.println("[turbo] 「" + obj.name() + "」只收到 " + written[0] + " / "
-                        + response.contentLength() + " 字节，当没下");
-                deleteQuietly(part);
-                return false;
-            }
-            // 2) sha1 必须对上。对不上不是「重试一下就好」，而是**这个通道给的内容是错的**
-            //    （镜像同步滞后时它会稳定返回旧文件），所以删除半成品 + 交给调用方换通道。
-            if (digest == null || !obj.hash().equalsIgnoreCase(toHex(digest.digest()))) {
-                TurboMetrics.noteSha1Reject();
-                System.err.println("[turbo] 「" + obj.name() + "」sha1 对不上，换通道重下");
-                deleteQuietly(part);
-                return false;
-            }
-            Files.move(part, target, StandardCopyOption.REPLACE_EXISTING);
-            ChannelHealth.get().noteSuccess(channel, millis);
-            ChannelHealth.get().noteObjectSuccess(channel);
-            TurboMetrics.noteLatency(host, millis);
-            return true;
+            written = counter[0];
         } catch (TurboHttp.RateLimited ex) {
             // 429 不是失败：这条通道被按住了，停 60 秒，期间另一条顶上，不报错也不阻塞
             TurboMetrics.note429(host);
@@ -455,11 +457,35 @@ public final class AssetEngine {
             deleteQuietly(part);
             return false;
         } finally {
-            // 半成品只在失败时删；成功路径上文件已经被 move 走了，delete 是空操作
-            if (!Files.isRegularFile(target)) {
-                deleteQuietly(part);
-            }
+            TurboMetrics.noteInFlightDelta(-1);
+            round.limiter.release();
         }
+        long millis = Math.max(1L, (System.nanoTime() - startedAtNanos) / 1_000_000L);
+        // 1) 长度对不上 = 半截文件（CDN 断开 / 代理截断），当没下
+        if (response.contentLength() > 0 && written != response.contentLength()) {
+            System.err.println("[turbo] 「" + obj.name() + "」只收到 " + written + " / "
+                    + response.contentLength() + " 字节，当没下");
+            deleteQuietly(part);
+            return false;
+        }
+        // 2) sha1 必须对上（落盘后整读一遍算）。对不上不是「重试一下就好」，而是**这个通道给的内容是错的**
+        //    （镜像同步滞后时它会稳定返回旧文件），所以删除半成品 + 交给调用方换通道。
+        if (!verifyFile(part, obj.hash())) {
+            TurboMetrics.noteSha1Reject();
+            System.err.println("[turbo] 「" + obj.name() + "」sha1 对不上，换通道重下");
+            deleteQuietly(part);
+            return false;
+        }
+        try {
+            Files.move(part, target, StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException ex) {
+            deleteQuietly(part);
+            return false;
+        }
+        ChannelHealth.get().noteSuccess(channel, millis);
+        ChannelHealth.get().noteObjectSuccess(channel);
+        TurboMetrics.noteLatency(host, millis);
+        return true;
     }
 
     /** 整读一个文件算 sha1，与期望值比对；IO 异常按「不一致」处理（宁可重下也不要放一个坏文件进去）。 */
@@ -496,6 +522,19 @@ public final class AssetEngine {
         if (smallest > 0) {
             AssetFetcher.Obj probe = out.remove(smallest);
             out.add(0, probe);
+        }
+        // ★1.5.7 随机打乱（ProjBobcat 的 RandomizeDownloadOrder）。
+        // 资源对象落在 objects/<hash 前两位>/<hash>，一共 256 个前缀目录。按索引原序下载时，
+        // 同一时刻手里攥着的几十个请求会集中在相邻前缀上，等于朝同一批 CDN 节点猛打，
+        // 很容易被单路径限流（实测表现为 p90 突然飙到十几二十秒）。
+        // 打乱之后请求在前缀上均匀铺开，同样的并发能跑出更高吞吐。
+        // 注意：先留出队首那个探测对象（它同时充当通道探测样本），只打乱其余部分。
+        if (out.size() > 2) {
+            List<AssetFetcher.Obj> rest = new ArrayList<>(out.subList(1, out.size()));
+            java.util.Collections.shuffle(rest, java.util.concurrent.ThreadLocalRandom.current());
+            for (int i = 0; i < rest.size(); i++) {
+                out.set(i + 1, rest.get(i));
+            }
         }
         return out;
     }
