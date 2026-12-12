@@ -26,6 +26,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
+import com.mclauncher.turbo.AssetEngine;
+import com.mclauncher.turbo.TurboConfig;
+
 /**
  * 补下载一个版本缺的**资源**（assets，v0.4.9）。
  *
@@ -42,6 +45,11 @@ import java.util.concurrent.atomic.AtomicLong;
  * <p>布局照抄官方：{@code assets/indexes/<id>.json} 是索引，
  * {@code assets/objects/<hash 前两位>/<hash>} 是对象本体——游戏自己也是这么找的，
  * 别自己发明一套目录。
+ *
+ * <p><b>1.5.6 起下载动作搬到了 {@code com.mclauncher.turbo.AssetEngine}：</b>
+ * 本类保留「索引 / 缺什么 / essentials 划分 / 失败文案」这些<b>语义</b>，
+ * 只有 {@link #fetch} 内部改成分发——默认交给新引擎，总闸关掉时走本类里原样保留的旧实现。
+ * 这样调用方（{@code GameLauncher}）一行都不用改，回退也不需要改调用点。
  */
 public final class AssetFetcher {
 
@@ -305,11 +313,54 @@ public final class AssetFetcher {
         return n;
     }
 
-    /** 并发补下载，返回**没下下来的**那几个（空列表 = 齐了）。 */
+    /**
+     * 并发补下载，返回**没下下来的**那几个（空列表 = 齐了）。
+     *
+     * <p>1.5.6：本方法变成入口分发。<b>默认走 {@link AssetEngine}</b>（官方优先 + 镜像兜底、
+     * 一个对象只发一个 GET、AIMD 并发）；只有总闸被关掉时（{@code GBL_TURBO=off} 或设置项
+     * {@code turbo=false}）才走下面 {@link #fetchLegacy} 里保留的旧实现（逐对象双源竞速）。
+     *
+     * <p>为什么保留整份旧实现而不是删掉：新引擎的选源是「学出来的」，在极端网络下
+     * （比如官方和镜像轮流失效）表现不如「每对象双发取最快」直观。留一条能一键切回的路径，
+     * 现场出问题时改一个环境变量就能恢复，不必回滚版本。
+     *
+     * @param objs     待补对象
+     * @param listener 进度回调，可空
+     */
     public static List<Obj> fetch(List<Obj> objs, Listener listener) {
         if (objs == null || objs.isEmpty()) {
             return List.of();
         }
+        if (TurboConfig.enabled()) {
+            return AssetEngine.fetch(objs, listener);
+        }
+        return fetchLegacy(objs, listener);
+    }
+
+    /**
+     * 1.5.6：同 {@link #fetch}，但<b>不推数值进度</b>（{@link LaunchProgress} 一帧都不发）。
+     *
+     * <p>给「essentials 已放行、其余后台补」用：游戏已经在启动了，后台再往进度条推资源帧，
+     * 用户看到的是启动进度倒退回去——那比不显示更让人心里没底。
+     * 总闸关掉时仍走旧实现（旧实现无条件推帧，但那条路径不会产生后台补全，见 GameLauncher）。
+     */
+    public static List<Obj> fetchQuiet(List<Obj> objs, Listener listener) {
+        if (objs == null || objs.isEmpty()) {
+            return List.of();
+        }
+        if (TurboConfig.enabled()) {
+            return AssetEngine.fetch(objs, listener, false);
+        }
+        return fetchLegacy(objs, listener);
+    }
+
+    /**
+     * 1.5.5 及以前的实现（{@code GBL_TURBO=off} 的回退分支，逐字保留）。
+     *
+     * <p>逐对象调 {@code downloadOne → tryDownload → RaceFetch.race}：镜像与官方同时发 GET、
+     * 取最快 2xx。请求数是对象数的两倍，这是 1.5.6 要改掉的根因，但作为退路它仍然可用。
+     */
+    private static List<Obj> fetchLegacy(List<Obj> objs, Listener listener) {
         List<Obj> failed = new CopyOnWriteArrayList<>();
         if (listener != null) {
             listener.onStart(objs.size());
