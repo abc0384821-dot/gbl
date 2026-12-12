@@ -623,12 +623,18 @@ public final class GameLauncher {
             int deferred = 0;
             if (!rest.isEmpty()) {
                 if (TurboConfig.essentialsFirst()) {
-                    // essentials 到手就放行：其余（音效 / 方块模型 / 材质）在后台继续，
-                    // 失败只记日志不阻塞启动——它们缺了顶多没声音，不该拖住「点启动」。
+                    // ★1.5.7 修：这条路默认已关（见 TurboConfig.ESSENTIALS 的注释）。
+                    // 1.5.6 默认走的是「essentials 到手就放行、其余后台补」，实测会把游戏弄坏：
+                    // 26.4（索引 36、5404 个对象）里 essentials 只覆盖 157 个 / 94.5 MB，
+                    // 剩下 5247 个 / 368 MB 全是 blocks、items 图集背后的
+                    // textures/block、textures/item、models、blockstates。
+                    // 游戏先起、图集先建，建到 blocks.png-atlas 之后缺贴图卡死，
+                    // 63 秒后自己 Stopping!。资源在 Minecraft 里不是「顶多没声音」，
+                    // 是「渲染管线起不来」。
                     deferred = rest.size();
                     startBackgroundAssetFill(rest);
                 } else {
-                    // 风险回退口径：GBL_TURBO_ESSENTIALS=off 就退回「全下完才放行」
+                    // 默认口径：全下完才放行。宁可多等二十几秒，也不能让游戏起不来。
                     failed.addAll(AssetFetcher.fetch(rest, assetListener(bytes, onProgress)));
                 }
             }
@@ -976,16 +982,55 @@ public final class GameLauncher {
      * grep 不到 forcedGraphicsApi），所以只能钉 options.txt，而且必须在「游戏进程死后」由启动器
      * 再钉一次（见 {@link #pinGraphicsOptions}），覆盖游戏自己回写的内容。
      */
-    private static void pinOptions(Path gameDir) throws IOException {
+    private static void pinOptions(Path gameDir, String versionId) throws IOException {
         Path options = gameDir.resolve("options.txt");
         List<String> lines = Files.isRegularFile(options)
                 ? new ArrayList<>(Files.readAllLines(options, StandardCharsets.UTF_8))
                 : new ArrayList<>();
         setOption(lines, "lang:", "lang:zh_cn");
-        setOption(lines, "preferredGraphicsBackend:", "preferredGraphicsBackend:\"opengl\"");
+        // ★1.5.7 修：26.4 起不再把后端钉成 opengl。
+        //
+        // 26.4 换了整套渲染架构（jar 里是 com.mojang.renderpearl，主打 Vulkan + D3D12 表面）。
+        // 用户实测把 preferredGraphicsBackend 钉成 "opengl" 后：日志里
+        // "Using graphics backend OpenGL" 是成功的、窗口也建出来了、十二张图集全部
+        // Created 完（blocks/items/gui/…），然后**整整 63 秒没有任何新日志**，
+        // 最后自己打 "Stopping!" 退出——卡在图形初始化之后、进主菜单之前。
+        // 也就是说 26.4 的 OpenGL 路径在当前 SDL3 后端下走不完。
+        //
+        // 这个 pin 原本是为旧版解决「Vulkan 全黑 / 卡主界面」加的，26.4 换了后端实现，
+        // 前提已经不成立，继续钉 OpenGL 反而成了故障源。所以从 26.4 起放手，
+        // 让游戏自己按默认（Vulkan）走。
+        if (!usesRenderpearl(versionId)) {
+            setOption(lines, "preferredGraphicsBackend:", "preferredGraphicsBackend:\"opengl\"");
+        }
         setOption(lines, "startedCleanly:", "startedCleanly:true");
         Files.createDirectories(gameDir);
         Files.write(options, lines, StandardCharsets.UTF_8);
+    }
+
+    /**
+     * 这个版本是不是 26.4 及以后（用 renderpearl 新渲染架构）。
+     *
+     * <p>判据用版本号数值比较。解析不出来（快照、自定义整合包名）一律**不强制**——
+     * 宁可让游戏用它自己的默认值，也不要拿旧版的补丁去套一个未知版本。
+     */
+    private static boolean usesRenderpearl(String versionId) {
+        if (versionId == null) {
+            return false;
+        }
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("(\\d+)\\.(\\d+)").matcher(versionId);
+        if (!m.find()) {
+            return false;
+        }
+        try {
+            int major = Integer.parseInt(m.group(1));
+            int minor = Integer.parseInt(m.group(2));
+            // 26.4 起换 renderpearl；1.x / 26.1~26.3 仍按老路子钉 OpenGL
+            return major > 26 || (major == 26 && minor >= 4);
+        } catch (NumberFormatException ex) {
+            return false;
+        }
     }
 
     /** 游戏会话真正结束后（无论正常退出还是被强杀）由启动器调用：把 options.txt 重新钉成
@@ -993,7 +1038,7 @@ public final class GameLauncher {
      *  Mojang 不会触发「意外关机恢复」把后端翻回 Vulkan。 */
     public static void pinGraphicsOptions() {
         try {
-            pinOptions(Platform.minecraftDir());
+            pinOptions(Platform.minecraftDir(), lastPrepareId);
         } catch (IOException | RuntimeException ex) {
             System.err.println("[launch] 钉 options.txt 失败（图形后端可能回落 Vulkan）: " + ex);
         }
@@ -1157,7 +1202,7 @@ public final class GameLauncher {
 
     private static void tuneOptions(Path gameDir, List<String> notes) {
         try {
-            pinOptions(gameDir);
+            pinOptions(gameDir, lastPrepareId);
             // 0.9.9：options.txt 写进 versions/<id>/，但 game_directory 指向 Platform.minecraftDir()，
             // 当前这一局读不到刚写的值，实际是下次启动才生效——别再说「已锁定」，改成实话。
             notes.add("图形后端设置将在下次启动游戏时生效");
