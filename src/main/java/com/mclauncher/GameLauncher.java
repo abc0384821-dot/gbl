@@ -14,7 +14,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -25,6 +30,8 @@ import java.time.format.DateTimeFormatter;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipOutputStream;
+
+import com.mclauncher.turbo.TurboConfig;
 
 /**
  * 把「装好的游戏」真正拉起来（v0.4.7 的终点：能玩）。
@@ -51,6 +58,22 @@ public final class GameLauncher {
     private static final int ASSET_SCAN_LIMIT = 3000;
     /** 资源统计的缓存时间：同一版本短时间内连着启动不必重数。 */
     private static final long ASSET_CACHE_MS = 3 * 60 * 1000L;
+
+    /** 1.5.6 流水线里等资源车道交出 essentials 的上限（分钟），与老串行链的 12 分钟口径一致。 */
+    private static final int ASSET_LANE_WAIT_MINUTES = 12;
+
+    /**
+     * 一次「资源车道」的阶段结果（1.5.6 流水线用）。
+     *
+     * @param absent   这次缺多少个资源（扫描那一刻的实话）
+     * @param failed   essentials 里最终没下下来的
+     * @param bytes    essentials 累计字节
+     * @param millis   essentials 耗时（毫秒）
+     * @param deferred 丢到后台继续补的个数（0 = 没有后台任务，说明已经全下完或退回全量等待）
+     */
+    private record AssetOutcome(int absent, List<AssetFetcher.Obj> failed, long bytes, long millis,
+                                int deferred) {
+    }
     /** 资源统计按版本 id 缓存：值 = 统计那一刻 + 缺的个数。 */
     private static final Map<String, AssetStat> ASSET_CACHE = new java.util.HashMap<>();
 
@@ -310,6 +333,19 @@ public final class GameLauncher {
         List<String> notes = new ArrayList<>();
         List<Runnable> cleanup = new ArrayList<>();   // 游戏进程退出时要收尾的事（如本地皮肤服务）
 
+        // ---- 1.5.6 流水线：资源车道先起步 ----
+        // 现状是串行：清单 → jar → 库(1.8s) → 索引(1.3s) → 资源(41.6s)，加起来 44 秒多干等。
+        // 资源车道不依赖库也不依赖 jar 落地（资源对象按 sha1 独立寻址），却占了 95% 的时间，
+        // 所以让它<b>先跑</b>：索引拉取 + 缺什么扫描 + essentials 下载这三步与下面的补库并发进行。
+        // essentials（语言文件 / 主界面标题贴图 / 字体）一下完就放行，剩下的在后台继续——
+        // 否则用户为了几个音效文件多等三十秒，等到的还是一模一样的启动画面。
+        // 关闭时（默认）assetLane 为 null，下面走逐字保留的老串行链。
+        Future<AssetOutcome> assetLane = TurboConfig.pipelineEnabled()
+                ? startAssetLane(meta, forceFullVerify, onProgress) : null;
+        if (assetLane != null) {
+            logJarLaneGuard(id);
+        }
+
         // 4) 缺的依赖库 / 本机那份 natives 包：能补就补。
         // HMCL、官方 launcher 装的老版本常常只夹了一个客户端 jar，libraries 里空空如也
         // （1.20.1 实测缺 61 个）。以前只能说一句「去补下载」，可启动器压根没这能力，
@@ -376,7 +412,11 @@ public final class GameLauncher {
         // 中文变方块（还报 Unable to load font 'minecraft:include/unifont'）、日志几百行
         // Missing sound，玩一会儿还崩（v0.4.9 用户实测）。所以这里改成**真补全量**。
         // 补完再 count 一遍：数出来的数就是「还差多少」的实话，别再拿缓存里的旧数说事。
-        if (meta.assetIndexId() != null) {
+        if (assetLane != null) {
+            // 流水线：资源车道从上面 4) 之前就开跑了，这里只等它把 essentials 交出来。
+            // 等的时候库已经补完、natives 已经解好、classpath 已经拼好，wall time 白赚。
+            finishAssetLane(assetLane, id, meta, notes);
+        } else if (meta.assetIndexId() != null) {
             if (onProgress != null) {
                 onProgress.accept("正在补资源索引…");
             }
@@ -529,6 +569,216 @@ public final class GameLauncher {
             clearAbnormalExitFlag();
         }
         return plan;
+    }
+
+    /**
+     * 1.5.6 资源车道与通道探测的入口，供 {@link #finishAssetLane} 收尾。
+     *
+     * <p><b>为什么把资源单独拎一条车道：</b>一次冷启动 44 秒里有 41.6 秒花在资源上，
+     * 而补库（1.8 秒）和拉索引（1.3 秒）跟它<b>没有任何数据依赖</b>——资源对象按内容 sha1
+     * 独立寻址，既不看 jar 也不看 libraries。串行做纯粹是历史顺序，白白把三段加起来。
+     * 让它先跑，另外两段就藏在它的阴影里，wall time 上等于免费。
+     *
+     * <p>车道内部顺序：索引 → 扫「缺什么」→ essentials 下载 → 其余丢后台。
+     * 线程是 daemon：即使用户在启动完成前关掉启动器，它也不会拦住 JVM 退出。
+     */
+    private static Future<AssetOutcome> startAssetLane(VersionJson.Meta meta, boolean forceFullVerify,
+                                                       Consumer<String> onProgress) {
+        ExecutorService lane = Executors.newSingleThreadExecutor(runnable -> {
+            Thread thread = new Thread(runnable, "gbl-asset-lane");
+            thread.setDaemon(true);
+            return thread;
+        });
+        Future<AssetOutcome> future = lane.submit(() -> {
+            if (meta.assetIndexId() == null) {
+                return new AssetOutcome(0, List.of(), 0L, 0L, 0);
+            }
+            if (onProgress != null) {
+                onProgress.accept("正在补资源索引…");
+            }
+            AssetFetcher.ensureIndex(meta.assetIndexId(), meta.assetIndexUrl());
+            // pickStartupEssentials 已经把「非有不可」的那批排在前面（lang/*.json、
+            // textures/gui/title/、font/），essentialCount 给出的就是这条分界线。
+            List<AssetFetcher.Obj> ordered = AssetFetcher.pickStartupEssentials(
+                    AssetFetcher.missing(meta.assetIndexId(), forceFullVerify));
+            if (onProgress != null) {
+                onProgress.accept("正在检查资源文件…");
+            }
+            int essentials = AssetFetcher.essentialCount(ordered);
+            List<AssetFetcher.Obj> must = new ArrayList<>(ordered.subList(0, essentials));
+            List<AssetFetcher.Obj> rest = new ArrayList<>(ordered.subList(essentials, ordered.size()));
+            if (must.isEmpty() && rest.isEmpty()) {
+                return new AssetOutcome(0, List.of(), 0L, 0L, 0);
+            }
+            java.util.concurrent.atomic.AtomicLong bytes = new java.util.concurrent.atomic.AtomicLong();
+            long startedAt = System.currentTimeMillis();
+            List<AssetFetcher.Obj> failed = new ArrayList<>();
+            if (!must.isEmpty()) {
+                if (onProgress != null) {
+                    onProgress.accept(AssetFetcher.progressText(0, must.size(), 0));
+                }
+                failed.addAll(AssetFetcher.fetch(must, assetListener(bytes, onProgress)));
+            }
+            long millis = System.currentTimeMillis() - startedAt;
+            int deferred = 0;
+            if (!rest.isEmpty()) {
+                if (TurboConfig.essentialsFirst()) {
+                    // essentials 到手就放行：其余（音效 / 方块模型 / 材质）在后台继续，
+                    // 失败只记日志不阻塞启动——它们缺了顶多没声音，不该拖住「点启动」。
+                    deferred = rest.size();
+                    startBackgroundAssetFill(rest);
+                } else {
+                    // 风险回退口径：GBL_TURBO_ESSENTIALS=off 就退回「全下完才放行」
+                    failed.addAll(AssetFetcher.fetch(rest, assetListener(bytes, onProgress)));
+                }
+            }
+            return new AssetOutcome(ordered.size(), failed, bytes.get(), millis, deferred);
+        });
+        // 提交完就关池：shutdown() 只是「不再接新任务」，已在跑的这个任务照常跑到底，
+        // 线程是 daemon，跑完自然消失。不关的话每启动一次就留下一个空闲线程。
+        lane.shutdown();
+        return future;
+    }
+
+    /**
+     * 等资源车道交出 essentials 的结果，把「补了多少 / 还缺什么」翻成 notes。
+     *
+     * <p>超时（12 分钟，与老链一致）与异常都<b>不拦住启动</b>：资源缺了顶多界面难看，
+     * 让用户等着才是真的糟糕。异常只记日志 + 一句人话提示，下次启动会重新数、重新补。
+     */
+    private static void finishAssetLane(Future<AssetOutcome> lane, String id, VersionJson.Meta meta,
+                                        List<String> notes) {
+        AssetOutcome outcome;
+        try {
+            outcome = lane.get(ASSET_LANE_WAIT_MINUTES, TimeUnit.MINUTES);
+        } catch (TimeoutException ex) {
+            System.err.println("[launch] 资源车道 " + ASSET_LANE_WAIT_MINUTES + " 分钟内没收完（不影响本局启动）");
+            notes.add("资源补全超时，其余资源下次启动会继续补；这一局个别贴图/音效可能缺");
+            return;
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            return;
+        } catch (ExecutionException ex) {
+            Throwable cause = ex.getCause() == null ? ex : ex.getCause();
+            System.err.println("[launch] 资源车道出错（不影响本局启动）: " + cause);
+            notes.add("资源补全时出错（" + cause + "），界面可能缺图或缺中文；下次启动会再补");
+            return;
+        }
+        // 补完就把「还缺多少」的缓存丢掉：不然接下来 countMissingAssets 拿的是补之前的数
+        forgetAssetCache();
+        if (outcome.absent() == 0) {
+            return;
+        }
+        if (outcome.failed().isEmpty()) {
+            System.out.println("[launch] 「" + id + "」补了 " + outcome.absent() + " 个资源（"
+                    + AssetFetcher.humanSize(outcome.bytes()) + "，essentials 用时 "
+                    + outcome.millis() / 1000 + " 秒）");
+        } else {
+            notes.add("有 " + outcome.failed().size() + " 个资源没下下来（"
+                    + AssetFetcher.failedText(outcome.failed()) + "），界面可能缺图或缺中文");
+        }
+        if (outcome.deferred() > 0) {
+            notes.add("其余 " + outcome.deferred() + " 个资源正在后台补全（不影响本局启动）");
+            return;   // 后台还在补，这时候数「还缺多少」只会报一个马上会变小的数，没意义
+        }
+        int missing = countMissingAssets(meta.assetIndexId());
+        if (missing > 0) {
+            notes.add("还有 " + missing + " 个资源文件没下载，个别贴图/音效会缺");
+        }
+    }
+
+    /** 后台补非 essentials：不推数值进度（游戏正在启动，进度条不该被资源帧顶回去），失败只记日志。 */
+    /** 后台补资源的线程：真退出时最多等它们这么久（毫秒），超时就不等了。 */
+    private static final long BACKGROUND_JOIN_MS = 20_000L;
+
+    /** 正在后台补资源的线程（退出时用来「等一会儿」而不是直接掐掉）。 */
+    private static final java.util.List<Thread> BACKGROUND_JOINERS =
+            java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+
+    /**
+     * 真退出前调用：给后台补资源一点时间收尾，最多等 {@link #BACKGROUND_JOIN_MS}。
+     *
+     * <p>为什么值得等：这批数据已经下了几 MB，掐掉就要下次重来；等 20 秒通常足够把
+     * 剩余的小对象清掉。20 秒是上限——用户点退出后卡太久，体验比「少下几个文件」更糟。
+     */
+    public static void awaitBackgroundFill() {
+        long deadline = System.currentTimeMillis() + BACKGROUND_JOIN_MS;
+        java.util.List<Thread> snapshot;
+        synchronized (BACKGROUND_JOINERS) {
+            snapshot = new java.util.ArrayList<>(BACKGROUND_JOINERS);
+        }
+        for (Thread t : snapshot) {
+            long left = deadline - System.currentTimeMillis();
+            if (left <= 0 || !t.isAlive()) {
+                continue;
+            }
+            try {
+                t.join(left);
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
+    }
+
+    private static void startBackgroundAssetFill(List<AssetFetcher.Obj> rest) {
+        Thread thread = new Thread(() -> {
+            try {
+                List<AssetFetcher.Obj> stillFailed = AssetFetcher.fetchQuiet(rest, null);
+                forgetAssetCache();
+                if (stillFailed.isEmpty()) {
+                    System.out.println("[launch] 后台补完 " + rest.size() + " 个资源");
+                } else {
+                    System.err.println("[launch] 后台补资源还有 " + stillFailed.size()
+                            + " 个没下下来（不影响本局启动）: " + AssetFetcher.failedText(stillFailed));
+                }
+            } catch (RuntimeException ex) {
+                System.err.println("[launch] 后台补资源出错（不影响本局启动）: " + ex);
+            }
+        }, "gbl-asset-background");
+        // ★ 1.5.6：这里必须是**非 daemon**。后台补全是「用户已经进游戏了，剩下的资源继续下」，
+        // 若设成 daemon，用户启动游戏后右键退出启动器（真退出，不是关到托盘）时 JVM 会直接掐掉它，
+        // 后台下到一半的那批就废了，下次启动还得重新扫一遍再补。
+        // 代价是「退出要等它」，所以配一个硬超时：到点自己放手，绝不把退出卡住。
+        // GBL 的常规关闭是「关到托盘」（进程仍在），这条路径本来就不受影响。
+        thread.setDaemon(false);
+        thread.start();
+        BACKGROUND_JOINERS.add(thread);
+    }
+
+    /** 资源进度回调（两条车道共用一份，避免两处写重复的节流与文案）。 */
+    private static AssetFetcher.Listener assetListener(java.util.concurrent.atomic.AtomicLong bytes,
+                                                       Consumer<String> onProgress) {
+        return new AssetFetcher.Listener() {
+            @Override
+            public void onProgress(int done, int total, long doneBytes) {
+                bytes.set(doneBytes);
+                if (onProgress != null) {
+                    onProgress.accept(AssetFetcher.progressText(done, total, doneBytes));
+                }
+            }
+        };
+    }
+
+    /**
+     * jar 车道的判重（1.5.6 流水线）。
+     *
+     * <p>{@code prepare} 本身<b>不下载</b>客户端 jar——它在上面 {@code firstJar} 那一步就要求
+     * jar 已经在磁盘上（不在就 Blocked，让用户去下载页装），jar 由 {@code GameDownloader} 负责。
+     * 流水线把库和资源并发起来之后，唯一还需要防的是「同一个版本被重复提交进 jar 队列」——
+     * 那会变成两套分段写同一个文件，断点续传状态直接打架。所以这里在开工前用
+     * {@code GameDownloader.DEFAULT.item(id)} 探一次：队列里已经有它，就只记一句，绝不重复提交。
+     */
+    private static void logJarLaneGuard(String id) {
+        try {
+            GameDownloader.Item queued = GameDownloader.DEFAULT.item(id);
+            if (queued != null) {
+                System.out.println("[launch] 流水线：该版本 jar 已有下载任务，不重复提交（" + id + "）");
+            }
+        } catch (RuntimeException ex) {
+            // 探测失败不影响启动：这条只是防重复的保险
+            System.err.println("[launch] 检查 jar 下载队列失败（不影响本局）: " + ex);
+        }
     }
 
     /**
