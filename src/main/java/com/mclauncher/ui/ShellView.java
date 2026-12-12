@@ -17337,7 +17337,16 @@ public final class ShellView implements UpdateController.UpdateUi {
             startGameNow();   // 前置条件不满足：不播开场，直接走原有流程（含原有报错）
             return;
         }
-        GblLaunchSplash.play(shell, this::startGameNow);
+        // ★1.5.8：点「启动游戏」不再播开场动画。
+        //
+        // 用户实测（屏录录像 20261212-1245）：点启动后会弹出一个**独立的全黑窗口**，
+        // GBL 菱形 logo 在那个窗口里播，而不是叠在主窗口上。三帧：
+        //   第1帧 主窗口正常，后面露出黑窗边缘
+        //   第10帧 黑窗里出现 GBL 菱形 logo（动画层被渲染到了错的宿主上）
+        //   第20帧 主窗口弹「正在启动 26.4」，黑窗消失
+        // 这个动画本来就只该在「打开 GBL」时出现一次（见 playOpeningSplash），
+        // 启动游戏时再播一遍既无意义、又会多出一个黑窗。所以直接去掉这一层。
+        startGameNow();
     }
 
     /**
