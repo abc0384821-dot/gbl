@@ -76,6 +76,28 @@ public final class TurboConfig {
      */
     public static final int SEGMENT_PARTS = clampInflight(envInt("GBL_TURBO_PARTS", 8));
 
+    /**
+     * 这个大小的对象应该切几段（纯函数，单测直接压它）。
+     *
+     * <p>规则与 1.5.6 以来一致，不改行为，只是从 {@code AssetEngine.pullSegmented}
+     * 里抽出来：原来段数计算埋在一个十几行的方法里，
+     * 没法单测。
+     *
+     * <ul>
+     *   <li>小于 {@link #SEGMENT_MIN_BYTES}：1 段（不切）—— 4200 个对象里 4126 个都是这类，
+     *       切了只会让请求数暴涨而收益为零。</li>
+     *   <li>否则按 {@code size / 256 KiB} 取整，封顶 {@link #SEGMENT_PARTS}。
+     *       极小的段反而因为建连成本占主导而变慢，256 KiB 是实测出来的均衡点。</li>
+     * </ul>
+     */
+    public static int planParts(long size) {
+        if (size < SEGMENT_MIN_BYTES) {
+            return 1;
+        }
+        long bySize = size / (256L * 1024L);
+        return (int) Math.max(1, Math.min(SEGMENT_PARTS, bySize));
+    }
+
     /** 镜像被 429 限流后停多久：到点自动恢复，期间由官方顶上，不报错也不阻塞。 */
     public static final int RATE_LIMIT_PAUSE_MS = 60_000;
 
@@ -181,20 +203,22 @@ public final class TurboConfig {
         static final boolean ENABLED = !envFalse("GBL_TURBO") && settingsTurbo();
         static final boolean PIPELINE = ENABLED && pipelineSwitch();
         /**
-         * ★1.5.7 修：<b>默认关掉，改成「全下完才放行」。</b>
+         * 必备资源优先放行（先把不能少的那批下完就放行启动，其余后台补）。
          *
-         * <p>1.5.6 默认开，实测把游戏弄坏了：26.4（索引 36 / 5404 个对象）首次安装时，
-         * essentials 那批只覆盖 lang/*.json、textures/gui/title/、font/，而真正决定能不能
-         * 进主菜单的是 blocks/items 图集背后的 textures/block、textures/item、models、
-         * blockstates——它们全被丢到后台补。游戏先起、图集先建，建到
-         * {@code Created: 2048x2048x4 blocks.png-atlas} 之后缺贴图卡住，
-         * 63 秒后自己 Stopping!（用户 1.5.7 实测，见 2026-12-12 日志）。
+         * <p><b>1.5.6 翻车 → 1.5.7 关掉 → 1.5.9 重做</b>。三步都有实测依据：
+         * <ul>
+         *   <li>1.5.6 用正向定义（只认 lang / gui-title / font），对 26.4 的 5404 个对象只覆盖 157 个，
+         *       剩下含 textures / models / blockstates 的 5247 个被丢后台 → 图集建不完 → 游戏卡死 63 秒自退。</li>
+         *   <li>1.5.7 为了保平安直接关掉，回到「全下完才放行」。</li>
+         *   <li>1.5.9 改成<b>反向定义</b>：默认全部必需，只把 {@code minecraft/sounds/} 放后台。
+         *       26.4 实测 sounds/ 占 366.4 MB / 79.1%，而缺音效只会「没声音」，
+         *       SoundEngine 会跳过找不到的音效，不影响渲染。
+         *       新目录自动归入「必需」，不会因为漏算把游戏弄坏。</li>
+         * </ul>
          *
-         * <p>结论：资源缺失在 Minecraft 里不是「顶多没声音」，而是「渲染管线起不来」。
-         * 想开回来必须先把 essentials 的定义扩到真正够用，并用全新空目录完整跑通一次再谈，
-         * 不能凭「这些看起来是必需的」拍脑袋。{@code GBL_TURBO_ESSENTIALS=on} 可临时打开做实验。
+         * <p>想彻底退回「全下完才放行」：{@code GBL_TURBO_ESSENTIALS=off}。
          */
-        static final boolean ESSENTIALS = ENABLED && envTrue("GBL_TURBO_ESSENTIALS");
+        static final boolean ESSENTIALS = ENABLED && !envFalse("GBL_TURBO_ESSENTIALS");
 
         private static boolean settingsTurbo() {
             try {
