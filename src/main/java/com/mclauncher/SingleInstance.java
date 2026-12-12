@@ -173,6 +173,9 @@ public final class SingleInstance {
     public static void shutdown() {
         if (shutdownDone) return;
         shutdownDone = true;
+        // 1.5.6：后台补资源的线程改成了非 daemon（否则真退出会把正在下的那批掐断）。
+        // 这里给它最多 20 秒收尾再放手，超时也照样往下走——卡住退出比少下几个文件更糟。
+        try { GameLauncher.awaitBackgroundFill(); } catch (Throwable ignored) {}
         closed = true;                       // ★ 先置标志，再关端口
         try { TraySupport.dispose(); } catch (Throwable ignored) {}
         release();                           // 幂等：fileLock → channel → wakeSocket
