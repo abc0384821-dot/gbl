@@ -180,7 +180,21 @@ public final class TurboConfig {
     private static final class Holder {
         static final boolean ENABLED = !envFalse("GBL_TURBO") && settingsTurbo();
         static final boolean PIPELINE = ENABLED && pipelineSwitch();
-        static final boolean ESSENTIALS = ENABLED && !envFalse("GBL_TURBO_ESSENTIALS");
+        /**
+         * ★1.5.7 修：<b>默认关掉，改成「全下完才放行」。</b>
+         *
+         * <p>1.5.6 默认开，实测把游戏弄坏了：26.4（索引 36 / 5404 个对象）首次安装时，
+         * essentials 那批只覆盖 lang/*.json、textures/gui/title/、font/，而真正决定能不能
+         * 进主菜单的是 blocks/items 图集背后的 textures/block、textures/item、models、
+         * blockstates——它们全被丢到后台补。游戏先起、图集先建，建到
+         * {@code Created: 2048x2048x4 blocks.png-atlas} 之后缺贴图卡住，
+         * 63 秒后自己 Stopping!（用户 1.5.7 实测，见 2026-12-12 日志）。
+         *
+         * <p>结论：资源缺失在 Minecraft 里不是「顶多没声音」，而是「渲染管线起不来」。
+         * 想开回来必须先把 essentials 的定义扩到真正够用，并用全新空目录完整跑通一次再谈，
+         * 不能凭「这些看起来是必需的」拍脑袋。{@code GBL_TURBO_ESSENTIALS=on} 可临时打开做实验。
+         */
+        static final boolean ESSENTIALS = ENABLED && envTrue("GBL_TURBO_ESSENTIALS");
 
         private static boolean settingsTurbo() {
             try {
