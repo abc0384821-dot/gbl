@@ -223,10 +223,39 @@ public final class TurboHttp {
 
     /** 按代理选路打开连接：出海域走代理，境内域直连（语义与 {@code ProxyRoute.forUrl} 一致）。 */
     private static java.net.URLConnection openWithRoute(java.net.URL target) throws IOException {
-        Proxy proxy = ProxyRoute.forUrl(target.toString());
+        Proxy proxy = explicitProxy();
+        if (proxy == null) {
+            proxy = ProxyRoute.forUrl(target.toString());
+        }
         return proxy == null || proxy == Proxy.NO_PROXY
                 ? target.openConnection()
                 : target.openConnection(proxy);
+    }
+
+    /**
+     * 显式代理（只在 {@code http.proxyHost} 被<b>显式设过</b>时生效，供限速台/排障用）。
+     *
+     * <p>为什么要有这一条：1.5.9 的 {@code openConnection()} 不带 Proxy 时走
+     * {@code ProxySelector.getDefault()}，本来就会认 {@code http.proxyHost}；1.6 在这里显式传了
+     * 一个 Proxy 就绕过了默认选择器，于是同一个属性在 1.6 上会失效 —— 不补这一条，
+     * A/B 组里「1.6 走代理、1.5.9 直连」会污染实测。这里只加<b>读取</b>，
+     * {@link ProxyRoute} 的选源逻辑一字不动（属性没设时行为与以前完全一致）。
+     */
+    private static Proxy explicitProxy() {
+        String host = System.getProperty("http.proxyHost");
+        if (host == null || host.isBlank()) {
+            return null;
+        }
+        String rawPort = System.getProperty("http.proxyPort");
+        int port = 80;
+        if (rawPort != null && !rawPort.isBlank()) {
+            try {
+                port = Integer.parseInt(rawPort.trim());
+            } catch (NumberFormatException ex) {
+                return null;
+            }
+        }
+        return new Proxy(Proxy.Type.HTTP, new java.net.InetSocketAddress(host.trim(), port));
     }
 
     private static java.net.URL toUrl(String url) throws IOException {
