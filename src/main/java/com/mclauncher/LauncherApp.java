@@ -13,10 +13,10 @@ import java.nio.file.Path;
 public class LauncherApp extends Application {
 
     /** 版本号。界面状态栏与打包脚本的 APP_VERSION 都以此为准，改版本只改这一处。 */
-    public static final String VERSION = "1.5.9";
+    public static final String VERSION = "1.6.1";
 
     /** 构建批次号。用于自动更新判断新旧，用户无需关心。 */
-    public static final String BUILD = "1.5.9";
+    public static final String BUILD = "1.6.1";
 
     /** 界面展示版本号：带 v 前缀的完整版本号（如 v1.0.1），窗口标题与状态栏都用它。 */
     public static final String DISPLAY_VERSION = "v" + VERSION;
@@ -536,6 +536,15 @@ public class LauncherApp extends Application {
     public static final String FP_1_5_9 = "GBL 1.5.9 必备反向定义只推音效·26.4首次安装7.3秒·闸门独立单测17条";
     static { System.err.println("[app] " + FP_1_5_9); }
 
+    /** 1.6：GblTurbo 四项 turbo 收口——段级续传、校验台账零 sha1 启动、音效闸门、core 目录收拢。 */
+    public static final String FP_1_6 = "GBL 1.6 段级续传·校验台账零sha1启动·音效闸门·core目录收拢·下载即启动核心";
+    static { System.err.println("[app] " + FP_1_6); }
+
+    /** 1.6.1：分段数改由实测吞吐自适应决定（≥10/≥15/≥20 MB/s 对应 2/4/8 段，滞回 0.8 下沿、禁止跳档）。
+     * 独立真实字符串常量（进 class 常量池），历史指纹一条不删不改。勿改这串字。 */
+    public static final String FP_1_6_1 = "GBL 1.6.1 自适应分段实测证伪改出厂恒单流·GBL_TURBO_ASSET_ADAPTIVE可开·滞回0.8禁跳档";
+    static { System.err.println("[app] " + FP_1_6_1); }
+
     private static final double MIN_WIDTH = 680;
     private static final double MIN_HEIGHT = 460;
 
@@ -548,6 +557,11 @@ public class LauncherApp extends Application {
     public void start(Stage stage) {
         // 0.9.6 r3：先把传入的 Stage 收好，供托盘唤回主窗口复用。
         primaryStage = stage;
+
+        // ★1.6：把随包大件收拢到 GBL/core/（engines、jre）。migrateAsync 只在守护线程里跑，
+        // 不 join、不抛异常、失败只记状态，读取侧有老路径兜底——主线程一行调用后立刻往下走。
+        // app/runtime 由 jpackage 的 exe 写死，代码层挪不动（见 CoreLayout 类注释）。
+        CoreLayout.migrateAsync();
 
         // 0.9.9 r11：独立安装脚本写下的结果标记，下一次启动时显示（失败时可见，不再静默）。
         javafx.application.Platform.runLater(LauncherApp::showDeferredUpdateResult);
