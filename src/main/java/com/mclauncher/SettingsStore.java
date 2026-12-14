@@ -133,6 +133,15 @@ public final class SettingsStore {
      */
     private final boolean pipeline;
 
+    /**
+     * 1.6 音效闸门：游戏进程活着的时候暂停补音效（默认<b>开</b>）。
+     *
+     * <p>为什么默认开：26.4 的 {@code minecraft/sounds/} 占 366.4 MB / 79.1%，是唯一
+     * 「缺了不影响启动」的一类。后台补音效正好撞上游戏建图集抢磁盘的那几十秒，
+     * 机械盘上会把首帧顶出去。关掉即恢复「后台一直补」（{@link com.mclauncher.turbo.SoundGate}）。
+     */
+    private final boolean deferSounds;
+
     /** {@link #get()} 缓存的当前配置实例（懒加载）。 */
     private static volatile SettingsStore instance;
 
@@ -142,7 +151,7 @@ public final class SettingsStore {
                           boolean launchOnBoot, boolean autoUpdate, int gameMemoryMb,
                           boolean gameMemoryAuto, int maxConcurrentDownloads, boolean closeAfterLaunch,
                           boolean buttonEffects, boolean autoDownloadJava,
-                          boolean turbo, boolean pipeline) {
+                          boolean turbo, boolean pipeline, boolean deferSounds) {
         this.theme = theme;
         this.reduceMotion = reduceMotion;
         this.closeToTray = closeToTray;
@@ -161,6 +170,7 @@ public final class SettingsStore {
         this.autoDownloadJava = autoDownloadJava;
         this.turbo = turbo;
         this.pipeline = pipeline;
+        this.deferSounds = deferSounds;
     }
 
     /**
@@ -179,7 +189,7 @@ public final class SettingsStore {
         return new SettingsStore(theme, reduceMotion, closeToTray, currentGame, downloadSource,
                 cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb,
                 gameMemoryAuto, maxConcurrentDownloads, closeAfterLaunch, buttonEffects,
-                autoDownloadJava, turbo, pipeline);
+                autoDownloadJava, turbo, pipeline, deferSounds);
     }
 
     /**
@@ -197,13 +207,30 @@ public final class SettingsStore {
         return pipeline;
     }
 
+    /**
+     * 1.6 音效闸门（默认开）：游戏运行时暂停补音效，退出即刻续。
+     * 关掉 = 恢复「后台一直补」的行为，见 {@link com.mclauncher.turbo.SoundGate}。
+     */
+    public boolean deferSoundsWhilePlaying() {
+        return deferSounds;
+    }
+
+    /** 换音效闸门开关（1.6）。同值不换新实例。 */
+    public SettingsStore withDeferSoundsWhilePlaying(boolean on) {
+        return on == deferSounds ? this
+                : new SettingsStore(theme, reduceMotion, closeToTray, currentGame, downloadSource,
+                        cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb,
+                        gameMemoryAuto, maxConcurrentDownloads, closeAfterLaunch, buttonEffects,
+                        autoDownloadJava, turbo, pipeline, on);
+    }
+
     /** 换加速链路总闸。同值不换新实例（沿用 withXxx 的一贯口径）。 */
     public SettingsStore withTurbo(boolean on) {
         return on == turbo ? this
                 : new SettingsStore(theme, reduceMotion, closeToTray, currentGame, downloadSource,
                         cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb,
                         gameMemoryAuto, maxConcurrentDownloads, closeAfterLaunch, buttonEffects,
-                        autoDownloadJava, on, pipeline);
+                        autoDownloadJava, on, pipeline, deferSounds);
     }
 
     /** 换流水线开关。同值不换新实例。 */
@@ -212,13 +239,13 @@ public final class SettingsStore {
                 : new SettingsStore(theme, reduceMotion, closeToTray, currentGame, downloadSource,
                         cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb,
                         gameMemoryAuto, maxConcurrentDownloads, closeAfterLaunch, buttonEffects,
-                        autoDownloadJava, turbo, on);
+                        autoDownloadJava, turbo, on, deferSounds);
     }
 
     /** 出厂设置：跟随系统 / 有动效 / 按钮特效开 / 关闭即退出 / 没选游戏 / 官方下载源 / 无 CF key / 不指定 Java。 */
     public static SettingsStore defaults() {
         return new SettingsStore(ThemeMode.SYSTEM, false, false, null, DownloadSource.OFFICIAL,
-                null, "", false, false, true, 2048, true, 4, false, true, true, true, false);
+                null, "", false, false, true, 2048, true, 4, false, true, true, true, false, true);
     }
 
     /**
@@ -247,7 +274,7 @@ public final class SettingsStore {
         if (map == null) {
             return new SettingsStore(ThemeMode.SYSTEM, false, false, null,
                     DownloadSource.OFFICIAL, null, "", true, false, true, 2048, true, 4, false, true, true,
-                    true, false);
+                    true, false, true);
         }
         return new SettingsStore(
                 parseTheme(map.get("theme")),
@@ -267,7 +294,8 @@ public final class SettingsStore {
                 parseBoolDefaultTrue(map, "buttonEffects"),   // 1.0.7：老配置缺键默认开
                 parseBoolDefaultTrue(map, "autoDownloadJava"),   // 1.1.2：老配置缺键默认开
                 parseBoolDefaultTrue(map, "turbo"),   // 1.5.6：老配置缺键默认开（新引擎是默认路径）
-                parseBool(map, "pipeline"));   // 1.5.6：老配置缺键默认关（并发编排先不默认启用）
+                parseBool(map, "pipeline"),   // 1.5.6：老配置缺键默认关（并发编排先不默认启用）
+                parseBoolDefaultTrue(map, "deferSounds"));   // 1.6：老配置缺键默认开（别跟游戏抢磁盘）
     }
 
     public ThemeMode theme() {
@@ -537,6 +565,7 @@ public final class SettingsStore {
         // 1.5.6：两个新开关也落盘。老版本读到这两个键会当未知字段忽略（宽容读），不会报错。
         map.put("turbo", turbo);
         map.put("pipeline", pipeline);
+        map.put("deferSounds", deferSounds);   // 1.6：音效闸门（默认为真）
         String text = Json.write(map);
         Path dir = FILE.toAbsolutePath().getParent();
         try {
