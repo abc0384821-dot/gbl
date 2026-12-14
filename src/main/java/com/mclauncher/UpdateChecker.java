@@ -274,6 +274,18 @@ public final class UpdateChecker {
      * 真正更高的版本（0.9.9 等）与补丁号无关，照常提示。
      */
     private static boolean updateAvailable(UpdateInfo info) {
+        return updateAvailableFor(LauncherApp.VERSION, LauncherApp.BUILD, info);
+    }
+
+    /**
+     * 1.6.3：把判据提成「给定本机版本 + 本机批次」的纯函数。
+     *
+     * <p>动机：{@code LauncherApp.VERSION} 是编译期常量，会被内联进本类常量池，探针 / 自测
+     * 无法把「本机是 1.6.1」这种情形喂进 {@link #updateAvailable}，只能照着源码再抄一份判据 ——
+     * 抄出来的副本一漂移，自测就变成自我安慰。这里把本机侧参数显式化，{@link #updateAvailable}
+     * 只做一次转发，判定行为逐字不变，但自测可以打靶同一份真代码。
+     */
+    static boolean updateAvailableFor(String currentVersion, String currentBuild, UpdateInfo info) {
         if (info == null) {
             System.err.println("[update] 版本信息为空，保守不提示更新");
             return false;
@@ -291,23 +303,23 @@ public final class UpdateChecker {
             // isPatchOfCurrent 误当成 "1.0" 的补丁号，但 build 不是 rN → patchUpdateAvailable
             // 保守返回 false → 误判"已是最新版"、更新弹窗弹不出来。加 build 格式门禁，
             // 让语义版本发布走下面 AppVersion.isNewer 的正道；老 rN 客户端不受影响。
-            if (isValidBuild(info.build()) && isPatchOfCurrent(candidate)) {
-                return patchUpdateAvailable(info);
+            if (isValidBuild(info.build()) && isPatchOfCurrent(candidate, currentVersion)) {
+                return patchUpdateAvailable(info, currentVersion, currentBuild);
             }
-            if (AppVersion.isNewer(LauncherApp.VERSION, candidate)) {
+            if (AppVersion.isNewer(currentVersion, candidate)) {
                 return true;   // 1.0 -> 1.0.1/1.0.2 这类语义版本升级，与 build 批次无关
             }
-            if (AppVersion.compare(LauncherApp.VERSION, candidate) != 0) {
+            if (AppVersion.compare(currentVersion, candidate) != 0) {
                 return false;  // 线上版本比本机旧：回滚，不提示
             }
             // 版本号完全相同：再比 build。旧版 build 是 rN，1.0 起是语义版本号，两种口径都支持。
-            if (isValidBuild(info.build()) && isValidBuild(LauncherApp.BUILD)) {
-                return buildNumber(info.build()) > buildNumber(LauncherApp.BUILD);
+            if (isValidBuild(info.build()) && isValidBuild(currentBuild)) {
+                return buildNumber(info.build()) > buildNumber(currentBuild);
             }
             if (info.build() == null || info.build().isBlank()) {
                 return false;
             }
-            return AppVersion.isNewer(LauncherApp.BUILD, info.build());
+            return AppVersion.isNewer(currentBuild, info.build());
         } catch (RuntimeException ex) {
             // AppVersion 用 Long 解析数字段，畸形 / 超长版本串可能抛异常；
             // 更新判据必须永远「宁可不提示，也不能误报或卡住启动」。
@@ -317,7 +329,7 @@ public final class UpdateChecker {
     }
 
     /** 补丁号分支：补丁段数字优先，相同再看 build 批次。 */
-    private static boolean patchUpdateAvailable(UpdateInfo info) {
+    private static boolean patchUpdateAvailable(UpdateInfo info, String currentVersion, String currentBuild) {
         if (!isValidBuild(info.build())) {
             System.err.println("[update] 版本源 build 号格式异常，保守不提示更新: " + info.build());
             return false;
@@ -327,28 +339,28 @@ public final class UpdateChecker {
             System.err.println("[update] 版本源 build 号超出范围，保守不提示更新: " + info.build());
             return false;
         }
-        int currentBuild = buildNumber(LauncherApp.BUILD);
-        long candidatePatch = patchNumberOf(info.version());
+        int currentBuildNum = buildNumber(currentBuild);
+        long candidatePatch = patchNumberOf(info.version(), currentVersion);
         if (candidatePatch < 0) {
             System.err.println("[update] 补丁号超出范围，保守不提示更新: " + info.version());
             return false;
         }
-        long currentPatch = Math.max(0L, currentBuild - 1L);
+        long currentPatch = Math.max(0L, currentBuildNum - 1L);
         if (candidatePatch != currentPatch) {
             return candidatePatch > currentPatch;
         }
-        return candidateBuild > currentBuild;
+        return candidateBuild > currentBuildNum;
     }
 
     /**
      * 判断 candidate 是不是「当前版本 + 一个点 + 一段非空纯数字」，例如 0.9.8.2 相对 0.9.8。
      * 0.9.8.1.2 / 0.9.8.beta / 0.9.8.1x / 0.9.8. 都不算，避免被宽松 startsWith 误判。
      */
-    private static boolean isPatchOfCurrent(String candidate) {
+    private static boolean isPatchOfCurrent(String candidate, String currentVersion) {
         if (candidate == null) {
             return false;
         }
-        String head = LauncherApp.VERSION + ".";
+        String head = currentVersion + ".";
         if (!candidate.startsWith(head)) {
             return false;
         }
@@ -366,8 +378,8 @@ public final class UpdateChecker {
     }
 
     /** 取补丁段数字；超长溢出返回 -1，由调用方保守处理。 */
-    private static long patchNumberOf(String candidate) {
-        String tail = candidate.substring(LauncherApp.VERSION.length() + 1);
+    private static long patchNumberOf(String candidate, String currentVersion) {
+        String tail = candidate.substring(currentVersion.length() + 1);
         try {
             return Long.parseLong(tail);
         } catch (NumberFormatException ex) {
