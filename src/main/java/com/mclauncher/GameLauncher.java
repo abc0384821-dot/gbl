@@ -207,10 +207,15 @@ public final class GameLauncher {
         lastPlan = null;
         lastBlockedReason = "(无)";
         lastJavaAutoFill = "未尝试";
-        // HMCL ③：上次异常退出（解压后少文件 / 半截 jar）时，本局强制全量校验
-        boolean forceFullVerify = abnormalExitPending();
-        if (forceFullVerify) {
-            System.out.println("[launch] 上次是异常退出，本局强制全量校验依赖库与资源");
+        // HMCL ③：上次异常退出（解压后少文件 / 半截 jar）时，本局要在后台补校一轮。
+        // ★1.6 T5：补校**不再占启动路径**。以前是同步 forceFull，异常退出的下一次启动要把
+        // 88 个库 + 五千多个资源对象逐个读一遍算 SHA-1（461 MB 实测 NVMe 0.88 s、机械盘 5–10 s），
+        // 这段时间用户就盯着「正在核对本地依赖库…」。现在启动照常走「size + 台账」放行，
+        // 真正的全量 sha1 挪到 daemon 线程（见 {@link #scheduleDirtyVerify}）：
+        // 发现问题就地记进隔离单（{@link VerifyLedger}），下一次启动的 missing() 自然重下。
+        boolean dirtyExit = abnormalExitPending();
+        if (dirtyExit) {
+            System.out.println("[launch] 上次是异常退出，本次启动后台补校依赖库与资源（不占启动时间）");
         }
         String player = (account == null || account.name == null || account.name.isBlank())
                 ? DEFAULT_PLAYER : account.name;
@@ -341,9 +346,13 @@ public final class GameLauncher {
         // 否则用户为了几个音效文件多等三十秒，等到的还是一模一样的启动画面。
         // 关闭时（默认）assetLane 为 null，下面走逐字保留的老串行链。
         Future<AssetOutcome> assetLane = TurboConfig.pipelineEnabled()
-                ? startAssetLane(meta, forceFullVerify, onProgress) : null;
+                ? startAssetLane(meta, false, onProgress) : null;
         if (assetLane != null) {
             logJarLaneGuard(id);
+        }
+        // ★1.6 T5：脏退出的补校立刻丢到后台，与资源车道、补库同时跑
+        if (dirtyExit) {
+            scheduleDirtyVerify(id, meta);
         }
 
         // 4) 缺的依赖库 / 本机那份 natives 包：能补就补。
@@ -354,7 +363,7 @@ public final class GameLauncher {
         if (onProgress != null) {
             onProgress.accept("正在核对本地依赖库…");
         }
-        List<LibFetcher.Lib> absent = LibFetcher.missing(meta, forceFullVerify);
+        List<LibFetcher.Lib> absent = LibFetcher.missing(meta, false);
         if (onProgress != null) {
             onProgress.accept("正在检查依赖库…");
         }
@@ -422,7 +431,7 @@ public final class GameLauncher {
             }
             AssetFetcher.ensureIndex(meta.assetIndexId(), meta.assetIndexUrl());
             List<AssetFetcher.Obj> absentAssets = AssetFetcher.pickStartupEssentials(
-                    AssetFetcher.missing(meta.assetIndexId(), forceFullVerify));
+                    AssetFetcher.missing(meta.assetIndexId(), false));
             if (onProgress != null) {
                 onProgress.accept("正在检查资源文件…");
             }
@@ -564,11 +573,59 @@ public final class GameLauncher {
         Plan plan = new Plan(id, javaExe, List.copyOf(argv), List.copyOf(notes), nativesDir,
                 player, List.copyOf(cleanup));
         lastPlan = plan;
-        // 校验真的走完一轮才清标志：中途 Blocked 时下一次启动仍会强制全量校验
-        if (forceFullVerify) {
-            clearAbnormalExitFlag();
-        }
+        // 1.6 T5：异常退出标志不再在这里清——真正把它清掉的是后台补校跑完的那一刻
+        // （{@link #scheduleDirtyVerify}）。中途 Blocked 时标志仍在，下次启动还会补校。
         return plan;
+    }
+
+    /**
+     * 1.6 T5：脏退出后的<b>后台补校</b>（daemon，不占启动时间、不拦 JVM 退出）。
+     *
+     * <p><b>为什么可以挪走：</b>异常退出意味着「上次可能有半截文件」，但「有没有」只能靠
+     * 逐个算 sha1 才知道。以前这件事挡在启动路径上，用户为它等 0.9–10 秒（看盘）；
+     * 而现在「文件在 + size 对 + 台账里没变过」已经足以放行——真坏的那些，
+     * 由本线程算出来、记进 {@link VerifyLedger} 的隔离单，下一次启动的
+     * {@code missing()} 会因为隔离单命中而把它重新下掉。<b>修复闭环不靠这一局。</b>
+     *
+     * <p><b>为什么用 {@code missingTrusting} 而不是 {@code missing(meta, true)}：</b>
+     * 后者是「手动校验」的语义（连台账都不信、全部重算）；补校要的是「把还没证过的证一遍」，
+     * 已经证过且 size/mtime 都没变的文件重算是纯浪费。两者共用一份代码，只差一个 boolean。
+     *
+     * <p>线程随进程结束，异常一律吞掉：补校失败最多是「下次还按 size 放行」，
+     * 绝不能因为它把启动搞崩。
+     */
+    private static void scheduleDirtyVerify(String id, VersionJson.Meta meta) {
+        Path flag = ABNORMAL_EXIT_FLAG;
+        Thread worker = new Thread(() -> {
+            long startedAt = System.currentTimeMillis();
+            long sha1Before = VerifyLedger.sha1Count();
+            try {
+                List<LibFetcher.Lib> badLibs = LibFetcher.missingTrusting(meta);
+                int badAssets = 0;
+                if (meta != null && meta.assetIndexId() != null) {
+                    badAssets = AssetFetcher.missingTrusting(meta.assetIndexId()).size();
+                }
+                long cost = System.currentTimeMillis() - startedAt;
+                System.out.println("[verify] 后台补校完成（" + id + "）：坏库 " + badLibs.size()
+                        + " 个 / 坏资源 " + badAssets + " 个，算 sha1 "
+                        + (VerifyLedger.sha1Count() - sha1Before) + " 次，耗时 " + cost + " ms");
+                if (!badLibs.isEmpty() || badAssets > 0) {
+                    // 隔离单已经由 verifyExisting 就地写好；这里只提示用户下次启动会自愈
+                    System.out.println("[verify] 上面这些文件已记进隔离单 "
+                            + VerifyLedger.badFile() + "，下次启动会自动重下");
+                }
+                // 补校真的走完一轮才清标志（与旧语义一致：中途抛错时下一次启动还会补校）
+                try {
+                    Files.deleteIfExists(flag);
+                } catch (IOException ex) {
+                    System.err.println("[launch] 异常退出标志删不掉: " + ex);
+                }
+            } catch (RuntimeException ex) {
+                System.err.println("[verify] 后台补校中断（不影响本局启动）: " + ex);
+            }
+        }, "gbl-verify-dirty");
+        worker.setDaemon(true);
+        worker.start();
     }
 
     /**
@@ -697,6 +754,12 @@ public final class GameLauncher {
     /** 后台补资源的线程：真退出时最多等它们这么久（毫秒），超时就不等了。 */
     private static final long BACKGROUND_JOIN_MS = 20_000L;
 
+    /**
+     * 1.6 T7：音效补下载的分批粒度（个）。批间重看 {@code SoundGate}，
+     * 让「游戏被拉起」最多再发完当前这一批就停手。
+     */
+    private static final int SOUND_CHUNK = 64;
+
     /** 正在后台补资源的线程（退出时用来「等一会儿」而不是直接掐掉）。 */
     private static final java.util.List<Thread> BACKGROUND_JOINERS =
             java.util.Collections.synchronizedList(new java.util.ArrayList<>());
@@ -718,6 +781,11 @@ public final class GameLauncher {
             if (left <= 0 || !t.isAlive()) {
                 continue;
             }
+            // 1.6 T7：它可能正卡在「游戏在跑，等闸门放行」上——不打断就得白等满 20 秒。
+            // 打断让 awaitOpen 返回 false，循环收手并如实记一行日志。
+            if (t.isAlive()) {
+                t.interrupt();
+            }
             try {
                 t.join(left);
             } catch (InterruptedException ex) {
@@ -730,7 +798,38 @@ public final class GameLauncher {
     private static void startBackgroundAssetFill(List<AssetFetcher.Obj> rest) {
         Thread thread = new Thread(() -> {
             try {
-                List<AssetFetcher.Obj> stillFailed = AssetFetcher.fetchQuiet(rest, null);
+                // ★1.6 T7（音效闸门）：把一个「排好序的 rest」拆成两拨——
+                //   非音效：立刻补（图集/字体/语言包这些缺了会坏，且量小）；
+                //   音效  ：游戏在跑就等，退出立刻续（366.4MB / 79.1%，见 SoundGate 注释）。
+                // 为什么要在这里拆而不是在 AssetFetcher：AssetFetcher 是纯资源层，不该知道
+                // 「游戏进程是不是活着」；进程生命周期只有 GameLauncher 知道。
+                List<AssetFetcher.Obj> other = new ArrayList<>();
+                List<AssetFetcher.Obj> sounds = new ArrayList<>();
+                for (AssetFetcher.Obj obj : rest) {
+                    if (obj.name() != null && obj.name().startsWith("minecraft/sounds/")) {
+                        sounds.add(obj);
+                    } else {
+                        other.add(obj);
+                    }
+                }
+                List<AssetFetcher.Obj> stillFailed = new ArrayList<>();
+                if (!other.isEmpty()) {
+                    stillFailed.addAll(AssetFetcher.fetchQuiet(other, null));
+                }
+                // 音效分批补：每批 SOUND_CHUNK 个，批与批之间重看闸门——
+                // 这样「游戏突然被拉起」最多再发完当前这一批（几十个小文件）就停手，
+                // 而不是把 366MB 一口气排进池子里无法刹车。
+                for (int i = 0; i < sounds.size(); i += SOUND_CHUNK) {
+                    if (!com.mclauncher.turbo.SoundGate.awaitOpen()) {
+                        System.out.println("[launch] 音效补下载在 " + i + "/" + sounds.size()
+                                + " 处收手（启动器正在退出）");
+                        stillFailed.addAll(sounds.subList(i, sounds.size()));
+                        break;
+                    }
+                    int end = Math.min(i + SOUND_CHUNK, sounds.size());
+                    stillFailed.addAll(AssetFetcher.fetchQuiet(
+                            new ArrayList<>(sounds.subList(i, end)), null));
+                }
                 forgetAssetCache();
                 if (stillFailed.isEmpty()) {
                     System.out.println("[launch] 后台补完 " + rest.size() + " 个资源");
@@ -1391,6 +1490,8 @@ public final class GameLauncher {
                     .directory(Platform.minecraftDir().toFile())
                     .redirectErrorStream(true)
                     .start();
+            // 1.6 T7：从这一刻起音效停手（后台补音效的线程会在批间看到闸门关上）
+            com.mclauncher.turbo.SoundGate.gameStarted();
             // 0.9.2 r4：拉起 JVM 后到进程退出前，持续以不确定态心跳推「正在启动…」。
             // 游戏启动没有可量化的文件进度，进度条应显示脉动而不是定格；进程退出后
             // while 自然结束，daemon 线程不拦 JVM 退出。emit 内部在 sink 为 null 时零开销。
@@ -1461,6 +1562,8 @@ public final class GameLauncher {
          * 只碰一个标记文件，不起新线程、不加锁，读的时候只看文件在不在。
          */
         private void recordExit() {
+            // 1.6 T7：进程没了就放行——后台音效立刻续传（幂等，两条收尸路径都会走到这里）
+            com.mclauncher.turbo.SoundGate.gameExited();
             if (stoppedByUser) {
                 clearAbnormalExitFlag();
                 return;
@@ -2617,11 +2720,12 @@ public final class GameLauncher {
     }
 
     /**
-     * 找便携包自带的**完整** JRE（打包侧定稿 {@code GBL/jre/}，39 模块 / JDK 25.0.3，
-     * 自带 java.exe/javaw.exe）。三处探测按顺序取第一个存在且可执行的：
+     * 找便携包自带的**完整** JRE（1.6 起打包进 {@code GBL/core/jre/}，39 模块 / JDK 25.0.3，
+     * 自带 java.exe/javaw.exe）。按顺序取第一个存在且可执行的：
      * <ol>
+     *   <li>{@code core/jre/bin/java(.exe)}（新布局，{@link CoreLayout#jreDir()}）；</li>
      *   <li>{@code java.home/../jre/bin/java(.exe)}（jpackage 下 java.home = &lt;appDir&gt;/runtime）；</li>
-     *   <li>{@code <appDir>/jre/bin/java(.exe)}，appDir 由 GBL.exe 命令行推导；</li>
+     *   <li>{@code <appDir>/jre/bin/java(.exe)}（老布局，迁移没跑 / 失败时兜底）；</li>
      *   <li>{@code user.dir/jre/bin/java(.exe)}。</li>
      * </ol>
      *
@@ -2631,6 +2735,8 @@ public final class GameLauncher {
     private static Path findBundledJre() {
         String javaExe = exe("java");
         List<Path> probes = new ArrayList<>();
+        // 1.6：新布局 core/jre 排最前，后面三条老路径原样保留（迁移没跑 / 失败时天然兜底）
+        probes.add(CoreLayout.jreDir().resolve("bin").resolve(javaExe));
         String home = currentJavaHome();
         if (!home.isBlank()) {
             Path parent = Paths.get(home).toAbsolutePath().normalize().getParent();
@@ -2638,7 +2744,7 @@ public final class GameLauncher {
                 probes.add(parent.resolve("jre").resolve("bin").resolve(javaExe));
             }
         }
-        probes.add(appDir().resolve("jre").resolve("bin").resolve(javaExe));
+        probes.add(CoreLayout.legacyJreDir().resolve("bin").resolve(javaExe));
         probes.add(Paths.get(System.getProperty("user.dir", ""))
                 .resolve("jre").resolve("bin").resolve(javaExe));
         for (Path probe : probes) {
