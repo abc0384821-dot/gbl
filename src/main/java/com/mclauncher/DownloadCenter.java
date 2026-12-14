@@ -1,5 +1,7 @@
 package com.mclauncher;
 
+import com.mclauncher.turbo.TurboScheduler;
+
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -9,7 +11,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
@@ -38,8 +39,9 @@ import java.util.concurrent.atomic.AtomicLong;
  * 立刻断掉；{@link #remove} 同时 {@code Future.cancel(true)} 打断阻塞中的 IO。</li>
  * <li><b>Sink 是隔离区。</b>{@link Sink#onUpdate} 在下载线程上直接调（不切 FX 线程，由界面自己包
  * {@code Platform.runLater}），任何 Throwable 都被吞掉打印——界面一个空指针不该拖死下载线程。</li>
- * <li><b>同时最多 {@value #MAX_ACTIVE} 个。</b>daemon 固定线程池，排在第 4 个以后的老实等着，
- * 前一个收尾时自动把下一个拉起来。</li>
+ * <li><b>同时最多 {@value #MAX_ACTIVE} 个。</b>1.6 起不再有自己的线程池：任务提交到全仓唯一的
+ * 下载池（内容车道），{@value #MAX_ACTIVE} 只做本队列的切片数——排满就在自己的队列里老实等着，
+ * 前一个收尾时自动把下一个拉起来；真正的在途连接上限由车道配额统一收紧。</li>
  * </ul>
  *
  * <p>本类不引用任何 JavaFX 类，是纯服务层；对外统一走 {@link #DEFAULT} 这个单例。
@@ -304,14 +306,15 @@ public final class DownloadCenter {
     /** shutdown 之后不再接新活；DEFAULT 是单例，关了就关了。 */
     private volatile boolean closed = false;
     /**
-     * daemon 固定池：Platform.exit() 之后 JVM 不该被下载线程吊着不退。
-     * 线程名统一 {@code gbl-content-dl}，抓线程 dump 时一眼能认出来。
+     * 1.6：本类<b>不再持有下载池</b>——所有任务提交到全仓唯一的 {@link TurboScheduler}
+     * （内容车道 {@link TurboScheduler.Lane#MOD}）。
+     *
+     * <p>原来这里是一个 {@code MAX_ACTIVE = 8} 的固定池。池大小其实是「同时在跑几个任务」，
+     * 而真正的成本是「同时在飞几条连接」（每个文件还会再分 4 段），所以 1.6 把线程数这件事
+     * 交给统一池、把并发这件事交给车道配额：{@code MAX_ACTIVE} 只保留为<b>本队列的切片数</b>
+     * （超出的老实排在自己的队列里，界面仍是「排队中」而不是「假下载中」），
+     * 真正的在途上限由 {@link TurboBudget} 真计数压住。
      */
-    private final ExecutorService pool = Executors.newFixedThreadPool(MAX_ACTIVE, runnable -> {
-        Thread thread = new Thread(runnable, "gbl-content-dl");
-        thread.setDaemon(true);
-        return thread;
-    });
     /**
      * 进度帧新鲜度看门狗：daemon 单线程，命名 {@code gbl-download-watchdog}，随单例只启动一次。
      *
@@ -443,7 +446,7 @@ public final class DownloadCenter {
 
     /** 有空位就把排在前面的拉起来；队列每次变动、每个任务收尾都调一次。 */
     private synchronized void pump() {
-        if (closed || pool.isShutdown()) {
+        if (closed) {
             return;
         }
         int running = 0;
@@ -471,7 +474,11 @@ public final class DownloadCenter {
             job.bps = 0L;
             try {
                 // 只在这里提交；Work.run 绝不在这把锁里跑（否则界面查队列会被下载卡住）。
-                job.future = pool.submit(() -> execute(job));
+                // 1.6：提交到统一调度面（内容车道），本类不再有自己的池。
+                job.future = TurboScheduler.submit(TurboScheduler.Lane.MOD, () -> {
+                    execute(job);
+                    return null;
+                });
             } catch (RuntimeException ex) {
                 // 池子被关掉等极端情况：别让这一项永远停在 QUEUED。
                 job.state = State.FAILED;
@@ -741,14 +748,9 @@ public final class DownloadCenter {
             }
             job.silent = true;
         }
-        pool.shutdownNow();
+        // 1.6：池是共享的，这里<b>不能</b> shutdown 它（会把 jar / 资源 / 补库一起打死）。
+        // 本类的任务已在上面逐个 cancel(true)；统一池的线程是 daemon，
+        // 进程退出时不会被它们吊住，所以这里只需要停掉自己的看门狗。
         watchdog.shutdownNow();   // 看门狗一并停掉，关闭后不残留 daemon 调度线程
-        try {
-            if (!pool.awaitTermination(2, TimeUnit.SECONDS)) {
-                System.err.println("[content-dl] 下载线程池没收干净");
-            }
-        } catch (InterruptedException ex) {
-            Thread.currentThread().interrupt();
-        }
     }
 }
