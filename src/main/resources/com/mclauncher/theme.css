@@ -1,3 +1,8 @@
+/* 【第三方代码声明】本文件含参照 HMCL（Hello Minecraft! Launcher，
+ * https://github.com/HMCL-dev/HMCL）实现的样式（滚动条观感一段），
+ * 版权归 HMCL 作者与贡献者所有，依 GNU GPL v3 分发（含其 GPLv3 §7 附加条款）。
+ * GBL 自身修改同样依 GNU GPL v3 分发。整体许可证见仓库根目录 LICENSE / NOTICE。
+ */
 /* GBL 启动器 — 界面主题（浅色 / 卡片 / 圆角 / 绿色强调）
  *
  * 设计 token（改样式优先动这里，别在组件里写死色值）
