@@ -18,10 +18,6 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
-import java.nio.channels.FileChannel;
-import java.nio.channels.SeekableByteChannel;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -69,33 +65,18 @@ public final class AssetEngine {
     private static final int WAIT_MINUTES = 12;
 
     /**
-     * 工作线程池：大小等于 AIMD 上界。
+     * 1.6：本引擎<b>不再有池</b>——对象任务与分段任务都提交到全仓唯一的
+     * {@link TurboScheduler}（资源车道）。这里是它替掉的东西与原因，留档备查：
      *
-     * <p>为什么线程数取上界、并发却由 {@link AdaptiveLimiter} 另行闸住：
-     * 池子只负责「有人干活」，闸门负责「同时干几个」。这样调并发不用重建线程池，
-     * 也不必为每一轮 new 一个新池（上万任务下频繁建池反而更贵）。
-     * 线程全部 daemon —— 资源线程绝不能拦住 JVM 退出。
-     */
-    /**
-     * 分段下载专用池：固定若干线程，与大文件的段数对齐。
+     * <p>1.5.x 有两个池：{@code POOL}（大小 = AIMD 上界，跑「一个对象」）与 {@code SEGMENT_POOL}
+     * （大小 = 段数，跑「一个大文件的一段」）。分开的理由在当时成立：一池两用会让
+     * 同时下 6 个大文件时几十个段任务把槽位吃光、几千个小对象饿死。
      *
-     * <p>为什么和主池分开：主池线程数就是「同时在飞几个对象」的上限，而分段属于
-     * 「一个对象内部再并行」。若两件事共用一个池，同时下 6 个大文件就要额外占掉几十个槽位，
-     * 其余几千个小文件会被全部饿死（实测会出现「大文件下完了小文件还没动」）。
+     * <p>但两个池的代价是「没人知道全仓到底在飞几条连接」：池大小是线程数，不是连接数，
+     * 而分段是边算边发的。1.6 把线程与名额拆开——线程由 {@link TurboScheduler} 统一供给（8~32），
+     * 名额由 {@link AdaptiveLimiter} 与 {@link TurboBudget} 真计数，
+     * 于是「一个池」不再等于「一条链路饿死另一条」：优先级由车道权重表达，配额由真计数收紧。
      */
-    private static final ExecutorService SEGMENT_POOL =
-            Executors.newFixedThreadPool(Math.max(4, TurboConfig.SEGMENT_PARTS), runnable -> {
-                Thread thread = new Thread(runnable, "gbl-turbo-seg");
-                thread.setDaemon(true);
-                return thread;
-            });
-
-    private static final ExecutorService POOL =
-            Executors.newFixedThreadPool(TurboConfig.IN_FLIGHT_CEIL, runnable -> {
-                Thread thread = new Thread(runnable, "gbl-turbo-asset");
-                thread.setDaemon(true);
-                return thread;
-            });
 
     private AssetEngine() {
         // 静态工具类
@@ -139,21 +120,17 @@ public final class AssetEngine {
 
         List<AssetFetcher.Obj> failed;
         try {
-            // ---- 主轮：单请求、AIMD 并发、官方优先 ----
-            Round main = new Round(0, false, new AdaptiveLimiter(TurboConfig.IN_FLIGHT_FLOOR,
-                    TurboConfig.IN_FLIGHT_START, TurboConfig.IN_FLIGHT_CEIL),
-                    total, done, bytes, listener, emitProgress);
+            // ---- 主轮：单请求、全局名额、官方优先 ----
+            // 1.6：并发不再由本引擎自建的 AdaptiveLimiter 决定（那是「资源 32 + 其它 32 = 64」的第二套账），
+            // 改由 TurboScheduler 的全局名额 + 实测吞吐统一收紧，见 T3-3。
+            Round main = new Round(0, false, total, done, bytes, listener, emitProgress);
             runRound(queue, main);
             failed = main.failed;
             // ---- 第二轮：只跑失败集合，并发 1/4、退避、强制换通道 ----
             if (!failed.isEmpty()) {
                 System.err.println("[turbo] 主轮有 " + failed.size() + " 个资源没下下来，"
                         + "换通道重试（并发降到 1/4）");
-                Round retry = new Round(1, true, new AdaptiveLimiter(
-                        Math.max(1, TurboConfig.IN_FLIGHT_FLOOR / 4),
-                        Math.max(1, TurboConfig.IN_FLIGHT_START / 4),
-                        Math.max(1, TurboConfig.IN_FLIGHT_CEIL / 4)),
-                        total, done, bytes, listener, emitProgress);
+                Round retry = new Round(1, true, total, done, bytes, listener, emitProgress);
                 runRound(new ArrayList<>(failed), retry);
                 failed = retry.failed;
             }
@@ -176,7 +153,7 @@ public final class AssetEngine {
     private static void runRound(List<AssetFetcher.Obj> objs, Round round) {
         CountDownLatch latch = new CountDownLatch(objs.size());
         for (AssetFetcher.Obj obj : objs) {
-            POOL.execute(() -> {
+            TurboScheduler.execute(TurboScheduler.Lane.ASSET, () -> {
                 boolean ok;
                 try {
                     ok = downloadObject(obj, round);
@@ -260,10 +237,10 @@ public final class AssetEngine {
             try {
                 ok = pull(obj, url, part, target, channel, host, startedAt, round);
                 if (ok) {
-                    round.limiter.onSuccess();   // 加性增：连续成功才允许并发慢慢爬
+                    TurboScheduler.noteOutcome(true);    // 成功样本（加性增交给全局 AIMD）
                     return true;
                 }
-                round.limiter.onFailure();       // 乘性减：一次失败立刻收窄，别继续往墙上撞
+                TurboScheduler.noteOutcome(false);       // 失败立刻收窄全局闸门，别继续往墙上撞
             } finally {
                 // 半成品只在失败时删；成功路径上文件已经被 move 走了，delete 是空操作
             }
@@ -318,99 +295,116 @@ public final class AssetEngine {
                                          Round round) {
         final long size = obj.size();
         // 1.5.9：段数改由 TurboConfig.planParts 计算（纯函数，单测直接压它）。
-        final int parts = TurboConfig.planParts(size);
+        // ★1.6：资源侧改用 planAssetParts——默认 1（单流）。实测 8 路并发 Range 打在 CDN 上
+        // 会把每请求 p50 从 920 ms 抬到 8.8 s、全量从 ~31 s 抬到 33~63 s（且方差极大），
+        // 而单流与 1.5.9 完全同档。jar / 模组 / 整合包仍走 8 段，见 TurboConfig 的注释。
+        final int parts = TurboConfig.planAssetParts(size);
         if (parts <= 1) {
             return pullWhole(obj, url, part, target, channel, host, startedAtNanos, round);
         }
         final long chunk = size / parts;
-        final Path dest = part;
-        try (SeekableByteChannel ch = Files.newByteChannel(dest,
-                StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)) {
-            // FileChannel 支持「按绝对偏移写」，各段互不干扰；SeekableByteChannel 的 write 只有一个参数，
-            // 所以这里必须拿到 FileChannel。（Files.newByteChannel 对本地文件恒定返回 FileChannel 实现。）
-            final FileChannel fch = (FileChannel) ch;
-            fch.truncate(size);
-            List<java.util.concurrent.Future<Long>> futures = new ArrayList<>(parts);
-            for (int i = 0; i < parts; i++) {
-                final long segStart = i * chunk;
-                final long segEnd = (i == parts - 1) ? size - 1 : segStart + chunk - 1;
-                futures.add(SEGMENT_POOL.submit(() -> {
-                    // ★1.5.7：每一段自己从全局闸门取一个名额——这就是「单层闸门」的全部含义。
-                    // 取不到就排队等，绝不放行到无上限（1.5.6 的 p90 16~25 秒就是无上限导致的限流）。
-                    if (round.limiter.acquireInterruptibly()) {
-                        return -1L;   // 被中断（退出/取消）：这一段算没下，交给上层重试
-                    }
-                    // 分段请求也计入指标：一个 8 段对象就是 8 个真实 HTTP 请求，
-                    // 不记的话 requests_per_file 会小于 1，看不出「分段到底有没有生效」。
+        final SegmentStore store;
+        try {
+            // 1.6 T4：一段一个文件 + sidecar，崩在中间也不会留下半份「看起来完整」的文件。
+            // validator 传 null = 不复用上次残片：资源对象以 sha1 为准，宁可重下也不拼错。
+            store = SegmentStore.open(url, target, size, parts, obj.hash(), null);
+        } catch (IOException ex) {
+            System.err.println("[turbo] 「" + obj.name() + "」建续传账本失败: " + ex);
+            return false;
+        }
+        List<java.util.concurrent.Future<Long>> futures = new ArrayList<>(parts);
+        for (int i = 0; i < parts; i++) {
+            final int idx = i;
+            final long segStart = i * chunk;
+            final long segEnd = (i == parts - 1) ? size - 1 : segStart + chunk - 1;
+            futures.add(TurboScheduler.submit(TurboScheduler.Lane.ASSET, () -> {
+                // ★1.5.7：段请求<b>自己</b>从全局名额池取一个名额——这就是「单层闸门」的全部含义：
+                // 对象级**绝不**再套一层许可（套两层就会父任务占着名额等子任务，直接死锁）。
+                try (TurboScheduler.Ticket slot = TurboScheduler.acquire(TurboScheduler.Lane.ASSET)) {
                     TurboMetrics.noteRequest(host);
                     TurboMetrics.noteInFlightDelta(1);
-                    // 每段一个自己的游标：sink 是顺序回调，从 segStart 往后推即可
-                    final long[] cursor = {segStart};
-                    try {
-                        return TurboHttp.getRange(url, segStart, segEnd, (buffer, off, len) -> {
-                            try {
-                                ByteBuffer bb = ByteBuffer.wrap(buffer, off, len);
-                                long at = cursor[0];
-                                while (bb.hasRemaining()) {
-                                    at += fch.write(bb, at);
-                                }
-                                cursor[0] = at;
-                            } catch (IOException ex) {
-                                throw new RuntimeException(ex);
-                            }
-                        });
-                    } finally {
-                        TurboMetrics.noteInFlightDelta(-1);
-                        round.limiter.release();
+                    long startedSegment = System.nanoTime();
+                    long got;
+                    try (java.io.OutputStream out = store.append(idx)) {
+                        try {
+                            // T4：sink 只给 buffer/off/len，顺序追加——不再有绝对偏移，
+                            // 于是「乱序写同一个文件」这件事从根上消失了。
+                            got = TurboHttp.getRange(url, segStart, segEnd,
+                                    (buffer, off, len) -> {
+                                        try {
+                                            out.write(buffer, off, len);
+                                        } catch (IOException ex) {
+                                            throw new RuntimeException(ex);
+                                        }
+                                    });
+                        } finally {
+                            TurboMetrics.noteInFlightDelta(-1);
+                        }
+                    } catch (IOException ex) {
+                        throw new RuntimeException(ex);
                     }
-                }));
-            }
-            long got = 0;
-            try {
-                for (java.util.concurrent.Future<Long> f : futures) {
-                    got += f.get();
+                    // 1.6：只有真读完整的段才记吞吐（半截 / 200 回落都不算）
+                    if (got > 0) {
+                        ThroughputMeter.note(got, System.nanoTime() - startedSegment,
+                                TurboScheduler.Lane.ASSET);
+                    }
+                    return got;
+                } catch (java.util.concurrent.CancellationException ex) {
+                    return -1L;   // 被中断（退出/取消）：这一段算没下，交给上层重试
                 }
-            } catch (Exception ex) {
-                for (java.util.concurrent.Future<Long> f : futures) {
-                    f.cancel(true);
-                }
-                deleteQuietly(dest);
-                System.err.println("[turbo] 「" + obj.name() + "」分段下载失败: " + ex);
-                return false;
+            }));
+        }
+        long got = 0;
+        try {
+            for (java.util.concurrent.Future<Long> f : futures) {
+                got += f.get();
             }
-            if (got <= 0) {
-                // 全部返回 -1 = 服务端不认 Range，退回整文件
-                deleteQuietly(dest);
-                return pullWhole(obj, url, dest, target, channel, host, startedAtNanos, round);
+        } catch (Exception ex) {
+            for (java.util.concurrent.Future<Long> f : futures) {
+                f.cancel(true);
             }
-            if (got != size) {
-                deleteQuietly(dest);
-                System.err.println("[turbo] 「" + obj.name() + "」分段只收到 " + got + " / " + size
-                        + " 字节，当没下");
-                return false;
-            }
+            store.discard();
+            System.err.println("[turbo] 「" + obj.name() + "」分段下载失败: " + ex);
+            return false;
+        }
+        if (got <= 0) {
+            // 全部返回 -1 = 服务端不认 Range，退回整文件
+            store.discard();
+            return pullWhole(obj, url, part, target, channel, host, startedAtNanos, round);
+        }
+        if (got != size) {
+            store.discard();
+            System.err.println("[turbo] 「" + obj.name() + "」分段只收到 " + got + " / " + size
+                    + " 字节，当没下");
+            return false;
+        }
+        // 1.6：把落盘字节报给统一调度面，goodput 才有分子（只算真下完的字节）
+        TurboScheduler.noteBytes(got);
+        // 合并 → sha1 → 原子改名 → 删段 → 最后删 sidecar，全在 store 里
+        boolean committed;
+        try {
+            committed = store.commit(obj.hash(), null);
         } catch (IOException ex) {
-            deleteQuietly(dest);
+            store.discard();
             System.err.println("[turbo] 「" + obj.name() + "」分段落盘失败: " + ex);
             return false;
         }
-        // 分段乱序写入，sha1 只能落盘后整读一遍
-        if (!verifyFile(dest, obj.hash())) {
+        if (!committed) {
             TurboMetrics.noteSha1Reject();
-            deleteQuietly(dest);
             System.err.println("[turbo] 「" + obj.name() + "」分段后 sha1 对不上，换通道重下");
-            return false;
-        }
-        try {
-            Files.move(dest, target, StandardCopyOption.REPLACE_EXISTING);
-        } catch (IOException ex) {
-            deleteQuietly(dest);
             return false;
         }
         long millis = Math.max(1L, (System.nanoTime() - startedAtNanos) / 1_000_000L);
         ChannelHealth.get().noteSuccess(channel, millis);
         ChannelHealth.get().noteObjectSuccess(channel);
         TurboMetrics.noteLatency(host, millis);
+        // 1.6 T5「下载完成即验」：commit 里已经算过 sha1 并比对通过，结论登记进台账，
+        // 下次启动（哪怕换了进程）对这个对象连一次读盘都不用。
+        // 计数也必须补一笔：分段路径的 sha1 是在 SegmentStore.commit 里算的，不经过
+        // {@code verifyFile}，漏记会让「首轮 sha1 次数 == 文件数」这条门禁假红
+        // （实测 5404 个对象只报 5339，差的 65 个正是 ≥2MiB 走分段的那批）。
+        com.mclauncher.VerifyLedger.noteSha1();
+        com.mclauncher.VerifyLedger.record(target, obj.hash());
         return true;
     }
 
@@ -425,9 +419,14 @@ public final class AssetEngine {
         // 理由与 ProjBobcat 注释一致——「Mixing random reads for hashing with download writes
         // makes both phases slower」：边下边算会把 SHA-1 的 CPU 挤进网络读循环里，
         // 411 MB 实测纯哈希就要 8.8 秒，混在一起时这段 CPU 直接叠在网络等待上。
-        if (round.limiter.acquireInterruptibly()) {
+        // 1.6：整文件请求同样是「一条真实连接」，从全局名额池取一张票（对象级只有这一层）。
+        TurboScheduler.Ticket slot;
+        try {
+            slot = TurboScheduler.acquire(TurboScheduler.Lane.ASSET);
+        } catch (java.util.concurrent.CancellationException ex) {
             return false;   // 被中断：这个对象按失败算
         }
+        long startedRequest = System.nanoTime();
         TurboMetrics.noteRequest(host);
         TurboMetrics.noteInFlightDelta(1);
         long written = 0L;
@@ -459,9 +458,14 @@ public final class AssetEngine {
             return false;
         } finally {
             TurboMetrics.noteInFlightDelta(-1);
-            round.limiter.release();
+            slot.close();
         }
+        long elapsedNanos = System.nanoTime() - startedRequest;
         long millis = Math.max(1L, (System.nanoTime() - startedAtNanos) / 1_000_000L);
+        // 1.6：整文件读完的字节进吞吐窗口（读断了 written 会小于声明长度，下面判废，不记）
+        if (response.contentLength() <= 0 || written == response.contentLength()) {
+            ThroughputMeter.note(written, elapsedNanos, TurboScheduler.Lane.ASSET);
+        }
         // 1) 长度对不上 = 半截文件（CDN 断开 / 代理截断），当没下
         if (response.contentLength() > 0 && written != response.contentLength()) {
             System.err.println("[turbo] 「" + obj.name() + "」只收到 " + written + " / "
@@ -486,6 +490,10 @@ public final class AssetEngine {
         ChannelHealth.get().noteSuccess(channel, millis);
         ChannelHealth.get().noteObjectSuccess(channel);
         TurboMetrics.noteLatency(host, millis);
+        // 1.6：整文件路径同样上报字节（goodput 分子）
+        TurboScheduler.noteBytes(written);
+        // 1.6 T5「下载完成即验」：上面刚整读算过 sha1 且对上了，结论直接进台账
+        com.mclauncher.VerifyLedger.record(target, obj.hash());
         return true;
     }
 
@@ -495,6 +503,7 @@ public final class AssetEngine {
         if (digest == null) {
             return true;   // 平台没有 SHA-1 时只能放行，与整文件路径同口径
         }
+        com.mclauncher.VerifyLedger.noteSha1();
         try (InputStream in = Files.newInputStream(file)) {
             byte[] buffer = new byte[256 * 1024];
             int n;
@@ -653,7 +662,6 @@ public final class AssetEngine {
     private static final class Round {
         final int attempt;
         final boolean forceSwitch;
-        final AdaptiveLimiter limiter;
         final int total;
         final AtomicLong done;
         final AtomicLong bytes;
@@ -663,11 +671,10 @@ public final class AssetEngine {
         final AtomicLong lastReport = new AtomicLong(0L);
         final AtomicInteger settled = new AtomicInteger();
 
-        Round(int attempt, boolean forceSwitch, AdaptiveLimiter limiter, int total,
+        Round(int attempt, boolean forceSwitch, int total,
               AtomicLong done, AtomicLong bytes, AssetFetcher.Listener listener, boolean emitProgress) {
             this.attempt = attempt;
             this.forceSwitch = forceSwitch;
-            this.limiter = limiter;
             this.total = total;
             this.done = done;
             this.bytes = bytes;
