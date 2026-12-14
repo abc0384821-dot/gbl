@@ -4,19 +4,21 @@
 
 <h1 align="center">GBL 启动器</h1>
 
+<p align="center"><b>GBL</b> = <b>Grass Block Launcher</b></p>
+
 <div align="center">
 
 [![GitHub](https://img.shields.io/badge/GitHub-abc0384821--dot%2Fgbl-blue?style=flat-square&logo=github)](https://github.com/abc0384821-dot/gbl)
 [![Gitee](https://img.shields.io/badge/Gitee-abc0384821--dot%2Fgbl-c71d23?style=flat-square&logo=gitee)](https://gitee.com/abc0384821-dot/gbl)
 [![官网](https://img.shields.io/badge/website-gbl--website.pages.dev-2ea44f?style=flat-square)](https://gbl-website.pages.dev/)
-[![版本](https://img.shields.io/badge/version-1.6.2-orange?style=flat-square)](https://github.com/abc0384821-dot/gbl/releases)
+[![版本](https://img.shields.io/badge/version-1.6.3-orange?style=flat-square)](https://github.com/abc0384821-dot/gbl/releases)
 [![开源协议](https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square)](LICENSE)
 
 </div>
 
 ---
 
-GBL 是一款 Minecraft 启动器，界面用 JavaFX 自绘，跑在 Java 21 上。装游戏、装加载器、管模组、开联机，都在一个窗口里做完。
+GBL（全称 **Grass Block Launcher**）是一款 Minecraft 启动器，界面用 JavaFX 自绘，跑在 Java 21 上。装游戏、装加载器、管模组、开联机，都在一个窗口里做完。
 
 ## 功能
 
