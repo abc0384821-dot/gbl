@@ -883,7 +883,8 @@ public final class UpdateInstaller {
     }
 
     /** 安装根里真实存在的顶层目录：出现它们说明 zip 没有额外包装前缀。 */
-    private static final Set<String> KNOWN_ROOTS = Set.of("app", "runtime", "jre", ".minecraft");
+    private static final Set<String> KNOWN_ROOTS =
+            Set.of("app", "runtime", "jre", "core", ".minecraft");   // 1.6 T6：core/ 是新的收拢目录
 
     /** 必须成功覆盖并重验 CRC 的文件：应用类 / 启动配置就靠它们。 */
     private static final Set<String> KEY_FILES = Set.of(
@@ -968,6 +969,14 @@ public final class UpdateInstaller {
             return true;
         }
         String low = rel.toLowerCase(Locale.ROOT);
+        // 1.6：core/ 收拢后的新位置同样要放行——core/jre/bin 与老 jre/bin 同一套 dll/exe 规则，
+        // core/engines/ 里的二进制是联机引擎（运行中也可能被占用），跳过它不影响应用本体更新。
+        if (low.startsWith("core/jre/bin/")) {
+            return low.endsWith(".dll") || low.endsWith(".exe");
+        }
+        if (low.startsWith("core/engines/")) {
+            return true;
+        }
         if (low.startsWith("runtime/bin/") || low.startsWith("jre/bin/")) {
             return low.endsWith(".dll") || low.endsWith(".exe");
         }
