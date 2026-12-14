@@ -337,6 +337,14 @@ public final class UpdateInstaller {
                         } catch (IOException ignore) {
                             // 半包删不掉也会被下一次 newOutputStream 覆盖，不致命
                         }
+                        // 1.6.3：包结构级的拒绝是确定性的 —— 同一份 zip 重下 100 次还是同一份，
+                        // 再按 3 次重试只会白下 75MB，最后拿「可能是网络不稳定」把真因盖掉，
+                        // 用户看到的现象就是「更新又没用了、还赖我的网」。直接换下一条线路。
+                        if (isPackageShapeError(ex)) {
+                            System.err.println("[update] " + url + " 的更新包结构被拒（确定性失败，不重试）: "
+                                    + readable(ex));
+                            break;
+                        }
                         if (attempt < maxAttempts) {
                             System.err.println("[update] " + url + " 第 " + attempt
                                     + " 次下载未成功，准备重试: " + readable(ex));
@@ -368,6 +376,14 @@ public final class UpdateInstaller {
                             + "清理空间后重试，或到官网手动下载。", lastError);
                 }
                 // 0.9.9 r2：全部源都失败，多半是用户网络抖动而非包本身有问题，给可读话术。
+                // 1.6.3：但包结构被拒是确定性的（换网络、重下都不会变），这时必须把真因
+                // 原样交给用户/QA，不能再压成「可能是网络不稳定」——1.6.2 就是这样把
+                // 「licenses/ 被误判成包装前缀」藏了整整一个版本，用户只看到「更新又坏了」。
+                if (isPackageShapeError(lastError)) {
+                    throw new IOException(lastError.getMessage()
+                            + "（原来的版本没动，游戏和设置都没丢。这是更新包与当前安装器不匹配，"
+                            + "重试网络没有用，请到官网手动下载完整安装包。）", lastError);
+                }
                 throw new IOException("下载新版本失败，可能是网络不稳定。已保留原来的版本，"
                         + "游戏和设置都没变。请检查网络后重试，或到官网手动下载完整安装包。", lastError);
             }
@@ -882,9 +898,34 @@ public final class UpdateInstaller {
         }
     }
 
+    /**
+     * 1.6.3：这条 IOException 是不是「包结构与安装器不匹配」的确定性拒绝。
+     *
+     * <p>只认两条来自 zip 内容本身的判据：目录写法混杂（{@code detectPrefix}）与关键文件缺失
+     * （{@code validateDownloadedZip}）。{@code ZipException}（CDN 吐 HTML 错误页）、
+     * sha256 / 体积不符（半包）都可能是瞬时的，仍按原逻辑重试、换源。
+     */
+    private static boolean isPackageShapeError(Throwable t) {
+        int guard = 0;
+        for (Throwable c = t; c != null && guard < 8; c = c.getCause(), guard++) {
+            String m = c.getMessage();
+            if (m != null && (m.contains("混着两种目录写法") || m.contains("缺少新版要用的文件"))) {
+                return true;
+            }
+            if (c.getCause() == c) {
+                break;
+            }
+        }
+        return false;
+    }
+
     /** 安装根里真实存在的顶层目录：出现它们说明 zip 没有额外包装前缀。 */
     private static final Set<String> KNOWN_ROOTS =
-            Set.of("app", "runtime", "jre", "core", ".minecraft");   // 1.6 T6：core/ 是新的收拢目录
+            // 1.6.3（1.6.2 自动更新失效的真因）：1.6.2 起增量包开始随附 licenses/ 全文，
+            // 而这里只认 app/runtime/jre/core —— 于是 licenses/* 被当成「包装目录前缀」，
+            // 与 app/* 并存的瞬间被判成「混着两种目录写法」，每个源下载完都在验包时被否掉，
+            // 用户看到的就是「又提示更新、又装不上」。licenses 与 app 同级、同在安装根，必须列进来。
+            Set.of("app", "runtime", "jre", "core", "licenses", ".minecraft");   // 1.6 T6：core/ 是新的收拢目录
 
     /** 必须成功覆盖并重验 CRC 的文件：应用类 / 启动配置就靠它们。 */
     private static final Set<String> KEY_FILES = Set.of(
