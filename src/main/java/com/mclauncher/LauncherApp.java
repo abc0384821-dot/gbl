@@ -13,10 +13,10 @@ import java.nio.file.Path;
 public class LauncherApp extends Application {
 
     /** 版本号。界面状态栏与打包脚本的 APP_VERSION 都以此为准，改版本只改这一处。 */
-    public static final String VERSION = "1.6.1";
+    public static final String VERSION = "1.6.2";
 
     /** 构建批次号。用于自动更新判断新旧，用户无需关心。 */
-    public static final String BUILD = "1.6.1";
+    public static final String BUILD = "1.6.2";
 
     /** 界面展示版本号：带 v 前缀的完整版本号（如 v1.0.1），窗口标题与状态栏都用它。 */
     public static final String DISPLAY_VERSION = "v" + VERSION;
@@ -544,6 +544,11 @@ public class LauncherApp extends Application {
      * 独立真实字符串常量（进 class 常量池），历史指纹一条不删不改。勿改这串字。 */
     public static final String FP_1_6_1 = "GBL 1.6.1 自适应分段实测证伪改出厂恒单流·GBL_TURBO_ASSET_ADAPTIVE可开·滞回0.8禁跳档";
     static { System.err.println("[app] " + FP_1_6_1); }
+
+    /** 1.6.2：整体改用 GNU GPL v3.0（含 HMCL 移植代码的合规处置）+ 包内随附全部许可证全文。
+     * 独立真实字符串常量（进 class 常量池），历史指纹一条不删不改。勿改这串字。 */
+    public static final String FP_1_6_2 = "GBL 1.6.2 整体GPLv3·包内licenses全文·HMCL移植声明·出厂恒单流";
+    static { System.err.println("[app] " + FP_1_6_2); }
 
     private static final double MIN_WIDTH = 680;
     private static final double MIN_HEIGHT = 460;
