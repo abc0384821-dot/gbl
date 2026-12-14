@@ -268,7 +268,9 @@ public final class GameDownloader {
         // 且此处 Platform.minecraftDir() 只读系统属性，不依赖 JavaFX / 图形初始化，随时可算。
         if (SWEPT.compareAndSet(false, true)) {
             try {
-                com.mclauncher.turbo.SegmentStore.sweep(com.mclauncher.Platform.minecraftDir());
+                // 1.6.5：jar 残渣在 .minecraft/versions/<id>/，非递归扫 .minecraft 根一个都看不到；
+                // 改成从 versions 往下扫一层（SegmentStore#sweepTree）。
+                com.mclauncher.turbo.SegmentStore.sweepTree(com.mclauncher.GameScanner.versionsDir(), 1);
             } catch (RuntimeException ignore) {
                 // 清理是尽力而为：目录不存在 / 无权限都不该让下载器起不来
             }
@@ -389,6 +391,9 @@ public final class GameDownloader {
         startProbe(job);
         try {
             Files.createDirectories(dir);
+            // 1.6.5：本版本目录里「目标已在却留着账本 / 过期段残渣」先收掉。放在 installed() 早退
+            // 之前：以前这里直接 finish 交差，段残渣永远没人接手（QUIET 静默窗口保证不误删活跃段）。
+            com.mclauncher.turbo.SegmentStore.sweep(dir);
             if (installed(job.id)) {
                 // 1.4.9：已经装好了就别碰半成品——以前这里会把残留的 .part 挪成 .jar
                 // （finish 见 part 存在就 move），等于拿半个文件盖掉一个装好的游戏。
