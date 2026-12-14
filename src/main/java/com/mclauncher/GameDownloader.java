@@ -1,7 +1,14 @@
 package com.mclauncher;
 
+import com.mclauncher.turbo.SegmentStore;
+import com.mclauncher.turbo.ThroughputMeter;
+import com.mclauncher.turbo.TurboBudget;
+import com.mclauncher.turbo.TurboNet;
+import com.mclauncher.turbo.TurboScheduler;
+
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -153,6 +160,15 @@ public final class GameDownloader {
          */
         volatile String metaStatus = "";
         /**
+         * 1.6：元信息里 {@code downloads.client.sha1}（小写 hex，拿不到为 null）。
+         *
+         * <p>段级续传的<b>身份凭据</b>：{@link SegmentStore#open} 的 {@code validator} 传 null（不信
+         * ETag），能判「磁盘上那半份还是不是这个 jar」的就只剩它——两边都有值且一致才敢续，
+         * 没有它（精简版 json / 老清单）就只能整份重下。落盘时同一个值交给
+         * {@link SegmentStore#commit} 校验，等于把「下完的 jar 对不对」也钉在同一份元信息上。
+         */
+        volatile String jarSha1;
+        /**
          * 1.4.9 断点续传：本轮各段「下一个待写字节」的绝对偏移（下标 = 段号）。
          *
          * <p>只由段线程在写状态文件时读写，段线程之间写的是不同下标，收尾判定靠
@@ -197,6 +213,14 @@ public final class GameDownloader {
         }
     }
 
+    /**
+     * 1.6：段残渣的一次性清理闸门——每进程只扫一次（见 {@link #GameDownloader()}）。
+     *
+     * <p>必须 {@code static} 且声明在 {@link #DEFAULT} <b>之前</b>：{@link #DEFAULT} 的静态初始化
+     * 会调构造器，构造器里要读它；声明在后面，那一刻它还是 {@code null}。
+     */
+    private static final AtomicBoolean SWEPT = new AtomicBoolean();
+
     /** 全局这一个。界面、自测都走它，省得 instance 到处传。 */
     public static final GameDownloader DEFAULT = new GameDownloader();
 
@@ -212,32 +236,43 @@ public final class GameDownloader {
     private final LinkedHashMap<String, Job> list = new LinkedHashMap<>();
     private Sink sink;
     /**
-     * 池里的线程必须是 daemon：{@code Platform.exit()} 之后 JVM 还会等最后一个非 daemon 线程,
-     * 池子不回收的话「拍完了」那句话打出来进程也不肯走（v0.4 自测 420 秒才被按树杀）。
+     * 1.6：本类<b>不再持有线程池</b>——所有任务（任务本体、分段、失败换源重跑）都提交到
+     * {@link TurboScheduler} 的 jar 车道。原来这里是一个 {@code MAX_ACTIVE × SEGMENTS = 36} 的固定池，
+     * 36 个线程本身就是「全仓在途」里最大的一个黑洞：它自己知道开了几条，别人不知道，加起来也没人数。
+     *
+     * <p>线程仍然是 daemon（统一池保证），{@code Platform.exit()} 之后 JVM 不会被下载线程吊住
+     * （v0.4 自测 420 秒才被按树杀的那个坑）。
      */
-    private final ExecutorService pool = Executors.newFixedThreadPool(
-            Math.max(4, MAX_ACTIVE * SEGMENTS), runnable -> {
-                Thread thread = new Thread(runnable, "gbl-download");
-                thread.setDaemon(true);
-                return thread;
-            });
     /**
-     * 分段续发用的 client：竞速选出快线后，大 jar 按 Range 分段时由 {@link #copyInto} 用它对
-     * 胜出 URL 续发。强制 HTTP/1.1 + ProxyRoute 选路，保留 NORMAL 重定向以兼容官方 piston-data
-     * 跳转；连接超时收紧到 6s。
+     * 1.6：分段续发与竞速共用全仓唯一的 {@link TurboNet#client()}
+     * （HTTP/1.1 + {@code ProxyRoute.selector()} + {@code Redirect.NEVER} + 6s 连接超时）。
+     *
+     * <p>重定向策略从 {@code NORMAL} 换成 {@code NEVER} 不影响功能：正常路径上
+     * {@link #attemptDownload} 已经把 {@code job.jarUrl} 换成 {@link RaceFetch} 跟完 302 之后的
+     * <b>最终直链</b>，分段请求打的就是那个地址；真的再遇到 3xx 时，这里会诚实地判失败并
+     * 走 {@link #fail} 的「换官方地址整体重跑一次」兜底，而不是悄悄跟随一条出海慢线。
      */
-    private final HttpClient client = HttpClient.newBuilder()
-            .version(HttpClient.Version.HTTP_1_1)
-            .connectTimeout(Duration.ofSeconds(6))
-            .proxy(ProxyRoute.selector())
-            .followRedirects(HttpClient.Redirect.NORMAL)
-            .build();
+    private static HttpClient client() {
+        return TurboNet.client();
+    }
 
-    /** 竞速专用 client：HTTP/1.1 + ProxyRoute 选路 + NEVER 重定向，共享一个实例复用连接池。 */
-    private final HttpClient raceClient = RaceFetch.newClient(RACE_CONNECT_MS);
+    /** 竞速专用 client：与 {@link #client()} 是同一个实例（全仓唯一，不另建连接池）。 */
+    private static HttpClient raceClient() {
+        return TurboNet.client();
+    }
 
     private GameDownloader() {
         // 单例在 DEFAULT
+        // 1.6：入口的一次性清理——扫掉「目标已在却留着账本」「账本超过 7 天」的段残渣
+        // （见 SegmentStore#sweep）。放在单例初始化里：DEFAULT 只建一次，清理也就只跑一次；
+        // 且此处 Platform.minecraftDir() 只读系统属性，不依赖 JavaFX / 图形初始化，随时可算。
+        if (SWEPT.compareAndSet(false, true)) {
+            try {
+                com.mclauncher.turbo.SegmentStore.sweep(com.mclauncher.Platform.minecraftDir());
+            } catch (RuntimeException ignore) {
+                // 清理是尽力而为：目录不存在 / 无权限都不该让下载器起不来
+            }
+        }
     }
 
     /** {@code Snapshot} 用的静态影子，必须在 {@code buildPages()} 里指一次。 */
@@ -338,22 +373,27 @@ public final class GameDownloader {
             }
             running++;
             job.state = State.DOWNLOADING;
-            pool.execute(() -> run(job));
+            TurboScheduler.execute(TurboScheduler.Lane.JAR, () -> run(job));
         }
     }
 
     /** 一个任务的完整生命周期：探长度 → 分段下 → 落盘 → 收尾。 */
     private void run(Job job) {
+        // [turbo-transport:begin] jar 阶段标记：让配额与诊断知道「大文件正在跑」，
+        // 资源/元数据车道据此让路（口径见 TurboBudget#resourceCeiling）。
+        TurboScheduler.begin(TurboScheduler.Lane.JAR);
         Path dir = GameScanner.versionsDir().resolve(job.id);
-        Path part = dir.resolve(job.id + ".jar.part");
+        // 1.6：落盘目标就是最终 jar 本身。段文件 / 账本由 SegmentStore 放在它旁边
+        // （<id>.jar.part.0 .. .5 与 <id>.jar.part.json），合并与原子改名也在它里面做。
+        Path target = dir.resolve(job.id + ".jar");
         startProbe(job);
         try {
             Files.createDirectories(dir);
             if (installed(job.id)) {
                 // 1.4.9：已经装好了就别碰半成品——以前这里会把残留的 .part 挪成 .jar
                 // （finish 见 part 存在就 move），等于拿半个文件盖掉一个装好的游戏。
-                deleteQuietly(part);
-                deleteQuietly(resumeStatePath(part));
+                // 1.6：旧单文件 .part 与 .part.state 一并清掉（段残渣由 SegmentStore 管，这里不碰）。
+                discardPart(legacyPart(target));
                 finish(job, dir, null, "已经装好了");
                 return;
             }
@@ -372,7 +412,7 @@ public final class GameDownloader {
                 // 直连官方元信息重拉一次，避免把「元数据没拉下来」误判成「没客户端」而永久 FAILED。
                 System.err.println("[download] 「" + job.id + "」0.9.3 元信息双源竞速失败："
                         + res.metaStatus);
-                vanillaBackoff(job, part);
+                vanillaBackoff(job, target);
                 return;
             }
             // 官方地址留着（作为竞速的官方候选 + 失败兜底重试），jarUrl 先按恒镜像改写（保留 rewriteVanilla 指纹）。
@@ -383,16 +423,19 @@ public final class GameDownloader {
             // fail() 的官方兜底重试路径也能正确触发。
             job.jarUrlOfficial = res.clientUrl;
             job.jarUrl = Mirror.rewriteVanilla(res.clientUrl);
-            attemptDownload(job, part);
+            attemptDownload(job, target);
         } catch (IOException | RuntimeException ex) {
             System.err.println("[download] 「" + job.id + "」失败: " + ex);
             fail(job, describe(ex));
         } finally {
-            // 1.4.9：这里**不再** stopProbe / 删 .part。
+            // 1.4.9：这里**不再** stopProbe / 删半成品。
             // 分段下载是异步的（downloadSegmented 提交完就返回），run() 走到这里时各段可能还在下：
-            // 早停速率探针会让队列行的「X MB/s」从第一秒就冻住；删 .part 更会把正在写的文件抽走。
-            // 速率探针改由收尾口停（finish / fail 的终态分支），.part 由 keepOrDropResume 决定。
-            keepOrDropResume(job, part);
+            // 早停速率探针会让队列行的「X MB/s」从第一秒就冻住；删残片更会把正在写的文件抽走。
+            // 速率探针改由收尾口停（finish / fail 的终态分支），残片由 SegmentStore 自己收
+            // （commit / discard），这里只清 1.4.9 遗留的 .part.state。
+            keepOrDropResume(job, target);
+            // [turbo-transport:end] 与上面的 begin 严格配对：无论成功 / 失败 / 异常都要落回标记
+            TurboScheduler.end();
         }
     }
 
@@ -406,25 +449,37 @@ public final class GameDownloader {
      *   <li>其余（失败 / 取消）→ <b>留着</b>，下次点「重试」用 Range 从已完成字节续。</li>
      * </ul>
      */
-    private static void keepOrDropResume(Job job, Path part) {
-        if (part == null) {
+    /**
+     * 1.6：任务收尾时的旧残渣处理。
+     *
+     * <p>1.4.9 那套「一个 {@code <id>.jar.part} 写到底 + {@code .part.state} 记每段偏移」已经整条被
+     * {@link SegmentStore} 取代：段文件 {@code <id>.jar.part.N} 与账本 {@code <id>.jar.part.json}
+     * 由它自己的 {@code fresh()} / {@code discard()} / {@code commit()} 收干净，这里只删
+     * {@code .part.state} ——本版 {@code validator=null}，旧残片一律不认、直接重下，
+     * 留着这份偏移表只会让下一轮排查误以为还有断点可续。
+     */
+    private static void keepOrDropResume(Job job, Path target) {
+        if (target == null) {
             return;
         }
-        if (job.state == State.DONE || installed(job.id)) {
-            deleteQuietly(part);
-            deleteQuietly(resumeStatePath(part));
-            return;
+        Path legacy = legacyPart(target);
+        if (legacy != null && Files.isRegularFile(legacy)) {
+            System.out.println("[download] 「" + job.id + "」1.4.9 遗留半成品 "
+                    + legacy.getFileName() + " 不再复用（1.6 改走段级续传，旧残片下一轮 open 时清掉）");
         }
-        if (job.state == State.FAILED && Files.isRegularFile(part)) {
-            long size = -1L;
-            try {
-                size = Files.size(part);
-            } catch (IOException ignored) {
-                // 取不到大小不影响「留还是删」的结论
-            }
-            System.out.println("[download] 「" + job.id + "」保留断点文件 "
-                    + part.getFileName() + "（" + size + " 字节），下次重试从这里续");
-        }
+        clearResumeState(legacy);
+    }
+
+    /**
+     * 1.4.9 的单文件残片路径 {@code <id>.jar.part}。
+     *
+     * <p>1.6 起这个名字只剩两个用途：①清掉老版本留下的残渣 ②{@link SegmentStore#singlePart()} 的
+     * 合并中转名（服务端不认 Range 时的整文件模式、以及分段合并的临时文件）。真正的「写到哪儿」
+     * 全在 {@code <id>.jar.part.N} 的 size 里。
+     */
+    private static Path legacyPart(Path target) {
+        return target == null ? null
+                : target.resolveSibling(target.getFileName().toString() + ".part");
     }
 
     // ------------------------------------------------------- 1.4.9 断点续传状态
@@ -611,13 +666,13 @@ public final class GameDownloader {
      * 大 jar 且服务端认 Range 时改用胜出线路分段并发，其余直接从 {@code w.stream()} 单流灌到底。
      * 两路全失败时 {@code RaceFetch} 的 {@code IOException} 带两路状态，交由 {@link #fail} 记日志，不静默吞。
      */
-    private void attemptDownload(Job job, Path part) {
+    private void attemptDownload(Job job, Path target) {
         String official = job.jarUrlOfficial != null ? job.jarUrlOfficial : job.jarUrl;
         String[] c = Mirror.vanillaCandidates(official);
         RaceFetch.Winner w = null;
         try {
             w = RaceFetch.race(c[0], c.length > 1 ? c[1] : null,
-                    RACE_CONNECT_MS, RACE_FIRST_BYTE_MS, raceClient);
+                    RACE_CONNECT_MS, RACE_FIRST_BYTE_MS, raceClient());
             long total = w.contentLength();       // 缺失 -1
             boolean ranges = w.acceptRanges();
             job.jarUrl = w.url();                 // 记住胜出线路，分段续发用
@@ -625,14 +680,14 @@ public final class GameDownloader {
             job.total = total;
             emit(snapshotOf(job));
             if (ranges && total > 4 * 1024 * 1024L) {
-                // 大 jar + 服务端认 Range：关掉竞速流，用胜出线路走原分段并发（可断点续传）
+                // 大 jar + 服务端认 Range：关掉竞速流，用胜出线路走段级并发（每段一个文件，可断点续传）
                 w.close();
                 w = null;
-                downloadSegmented(job, part, total);
+                downloadSegmented(job, target, total);
             } else {
-                // 要么文件小、要么服务端不认 Range：只能一条流从头灌到底，半成品不可续
-                clearResumeState(part);
-                streamWinner(job, part, w, total);
+                // 要么文件小、要么服务端不认 Range：只能一条流从头灌到底（整文件模式，半成品不可续）
+                clearResumeState(legacyPart(target));
+                streamWinner(job, target, w, total);
             }
         } catch (IOException | RuntimeException ex) {
             System.err.println("[download] 「" + job.id + "」竞速 / 下载失败: " + ex);
@@ -649,22 +704,28 @@ public final class GameDownloader {
     }
 
     /**
-     * 0.9.2 r4：从竞速胜出的 {@code w.stream()} 单流灌进 part，边读边记字节数。
-     * 复用 {@link #pumpInto}（它只关心 InputStream，不关心流来自谁）；total 从 Winner 取，
-     * 缺失 -1 时 {@link #settle} 不校验长度、照常落盘。
+     * 0.9.2 r4：从竞速胜出的 {@code w.stream()} 单流灌进落盘文件，边读边记字节数。
      *
-     * <p>1.4.9：这条路径<b>不可续传</b>（一条流没有分段锚点），所以每次都
-     * {@code TRUNCATE_EXISTING} 从头写，绝不把这次的内容接到上次的残渣后面。
+     * <p>1.4.9：这条路径<b>不可续传</b>（一条流没有分段锚点），所以每次都从头写，绝不把这次的内容
+     * 接到上次的残渣后面。1.6：落盘改成 {@link SegmentStore} 的整文件模式（{@code markSingle()}），
+     * 合并 / 校验 / 原子改名 / 清账本全由 {@code commit()} 一次做完。
      */
-    private void streamWinner(Job job, Path part, RaceFetch.Winner w, long total) throws IOException {
-        try (SeekableByteChannel channel = Files.newByteChannel(part,
-                StandardOpenOption.CREATE, StandardOpenOption.WRITE,
-                StandardOpenOption.TRUNCATE_EXISTING);
-             InputStream in = w.stream()) {
-            channel.position(0);
-            pumpInto(job, channel, in, new AtomicLong(), -1L);
+    private void streamWinner(Job job, Path target, RaceFetch.Winner w, long total) throws IOException {
+        SegmentStore store = SegmentStore.open(job.jarUrl, target, Math.max(0L, total),
+                SEGMENTS, job.jarSha1, null);
+        try {
+            store.markSingle();   // 整文件模式：删掉可能残留的段文件，账本改记 single
+            try (OutputStream out = Files.newOutputStream(store.singlePart(),
+                    StandardOpenOption.CREATE, StandardOpenOption.WRITE,
+                    StandardOpenOption.TRUNCATE_EXISTING);
+                 InputStream in = w.stream()) {
+                pumpInto(job, out, in, new AtomicLong(), -1L);
+            }
+        } catch (IOException | RuntimeException ex) {
+            store.discard();
+            throw ex;
         }
-        settle(job, part, total);
+        settle(job, store, total);
     }
 
     /**
@@ -699,12 +760,40 @@ public final class GameDownloader {
         }
         // 0.8.6：这份就是官方完整版元信息，留着 finish 时写缓存（见 cacheFullMeta）
         job.metaJson = text;
+        job.jarSha1 = clientSha1(text);
         Matcher hit = CLIENT_URL.matcher(text);
         if (!hit.find()) {
             System.err.println("[download] 「" + job.id + "」的元信息里没有 client.url");
             return null;
         }
         return new Resolution(hit.group(1));
+    }
+
+    /**
+     * 从版本元信息里取 {@code downloads.client.sha1}（1.6 段级续传的身份凭据）。
+     *
+     * <p>用 {@link Json} 真解析而不是正则：一份 version.json 里 libraries / assetIndex 各有一堆
+     * {@code sha1}，只有 {@code downloads.client} 这个才是客户端 jar 的。取不到（精简版 json、
+     * 老清单、字段被手改）就返回 null —— 那样 {@link SegmentStore#open} 会 fresh() 从头下，
+     * 绝不用「猜的哈希」去认一份可能不是同一个文件。
+     */
+    private static String clientSha1(String metaJson) {
+        if (metaJson == null || metaJson.isBlank()) {
+            return null;
+        }
+        try {
+            Object parsed = Json.parse(metaJson);
+            if (parsed instanceof Map<?, ?> root
+                    && root.get("downloads") instanceof Map<?, ?> downloads
+                    && downloads.get("client") instanceof Map<?, ?> client
+                    && client.get("sha1") instanceof String sha1
+                    && sha1.matches("[0-9a-fA-F]{40}")) {
+                return sha1.toLowerCase(Locale.ROOT);
+            }
+        } catch (RuntimeException ex) {
+            System.err.println("[download] 元信息解析不出 client.sha1（续传退化为整份重下）: " + ex);
+        }
+        return null;
     }
 
     /**
@@ -726,7 +815,7 @@ public final class GameDownloader {
         RaceFetch.Winner w = null;
         try {
             w = RaceFetch.race(c[0], c.length > 1 ? c[1] : null,
-                    RACE_CONNECT_MS, RACE_FIRST_BYTE_MS, raceClient);
+                    RACE_CONNECT_MS, RACE_FIRST_BYTE_MS, raceClient());
             String text = new String(w.stream().readAllBytes(), StandardCharsets.UTF_8);
             if (!text.isBlank()) {
                 return text;
@@ -759,9 +848,9 @@ public final class GameDownloader {
      * 保证后续若仍失败，{@link #fail} 的官方兜底重试路径也能正确触发（带 0.9.3 指纹）。</p>
      *
      * @param job 当前任务
-     * @param part 落盘的 .part 路径
+     * @param target 落盘目标（最终 jar；段文件与账本由 SegmentStore 放在它旁边）
      */
-    private void vanillaBackoff(Job job, Path part) {
+    private void vanillaBackoff(Job job, Path target) {
         String text = fetchOfficialMeta(job.url);
         if (text == null || text.isBlank()) {
             // 官方元信息也拉不下来：确属拿不到，诚实判失败（带 0.9.3 指纹 + 双源状态，便于排查竞速失败）
@@ -769,6 +858,7 @@ public final class GameDownloader {
             return;
         }
         job.metaJson = text;
+        job.jarSha1 = clientSha1(text);
         Matcher hit = CLIENT_URL.matcher(text);
         if (!hit.find()) {
             System.err.println("[download] 「" + job.id + "」官方元信息里也没有 client.url");
@@ -779,7 +869,7 @@ public final class GameDownloader {
         // 先置官方候选，再竞速：后续失败兜底（fail 的官方重跑）也能正确落到官方源
         job.jarUrlOfficial = clientUrl;
         job.jarUrl = Mirror.rewriteVanilla(clientUrl);
-        attemptDownload(job, part);
+        attemptDownload(job, target);
     }
 
     /**
@@ -796,7 +886,7 @@ public final class GameDownloader {
         RaceFetch.Winner w = null;
         try {
             // secondary=null → RaceFetch 退化为单源，手动跟随 3xx（含 piston-data 302 链）
-            w = RaceFetch.race(url, null, RACE_CONNECT_MS, RACE_FIRST_BYTE_MS, raceClient);
+            w = RaceFetch.race(url, null, RACE_CONNECT_MS, RACE_FIRST_BYTE_MS, raceClient());
             String text = new String(w.stream().readAllBytes(), StandardCharsets.UTF_8);
             return text.isBlank() ? null : text;
         } catch (IOException | RuntimeException ex) {
@@ -824,7 +914,7 @@ public final class GameDownloader {
                     .method("HEAD", HttpRequest.BodyPublishers.noBody())
                     .build();
             HttpResponse<Void> response =
-                    client.send(head, HttpResponse.BodyHandlers.discarding());
+                    client().send(head, HttpResponse.BodyHandlers.discarding());
             String len = response.headers().firstValue("content-length").orElse(null);
             if (len != null) {
                 try {
@@ -844,65 +934,57 @@ public final class GameDownloader {
     }
 
     /**
-     * 分段下：每段一条 Range 请求，各写各的位置，段数收完才算这段结束。
+     * 段级下：每段一条 Range 请求、<b>各写各的文件</b>，段数收完才算这段结束。
      *
-     * <p><b>1.4.9 断点续传：</b>开跑前先读 {@code .part.state}——
+     * <p><b>1.6 落盘契约：</b>段文件是 {@code <id>.jar.part.0 .. <id>.jar.part.5}（{@link #SEGMENTS}
+     * 段固定），「这段写到哪儿」= 段文件的 size，不需要任何偏移表；账本
+     * {@code <id>.jar.part.json} 只记 url / 总长 / 段数 / sha1。
      * <ul>
-     *   <li>状态对得上：每段从「上次写到的位置」继续发 {@code Range}，已经下好的字节一个都不重下，
-     *       进度条也从已完成的字节数起步（不再从 0 跳）；</li>
-     *   <li>对不上 / 没状态：视为新文件，{@code .part} 作废重写，所有段从段首开始。</li>
+     *   <li>开跑：{@code SegmentStore.open(..., validator=null)} —— 1.4.9 的旧 {@code <id>.jar.part}
+     *       一律不认，{@code fresh()} 清干净后从头下（宁可重下，也不拼一份错的 jar）；</li>
+     *   <li>每段从 {@code start(i)+have(i)} 发 Range，body 追加进 {@code append(i)}；</li>
+     *   <li>收尾：全段齐 → {@code commit()} 合并 / 校验 / 原子改名 / 删段 / 删账本；
+     *       失败 / 取消 / 超时 → {@code discard()}，不留 {@code *.part*}。</li>
      * </ul>
-     * 段与段之间各写各的 {@code [from, to]} 闭区间，且响应体按段长截断
-     * （见 {@link #copyInto}），绝不会出现两段写重叠字节。
+     * 段与段之间各写各的文件、各截各的段长（见 {@link #copyInto}），绝不会写重叠字节。
      */
-    private void downloadSegmented(Job job, Path part, long total) {
-        // 小文件只开一段：切 6 段下 8 MB 只是把一次请求拆成六次
-        int segments = (int) Math.min(SEGMENTS, Math.max(1, total / (4 * 1024 * 1024)));
-        long[] next = loadResumeOffsets(job, part, total, segments);
-        boolean resuming = next != null;
-        if (resuming) {
-            long already = 0L;
-            for (int i = 0; i < segments; i++) {
-                already += next[i] - total * i / segments;
-            }
-            job.done.set(already);
-            job.note = "从断点继续（已下 " + already + " / " + total + " 字节）";
-            System.out.println("[download] 「" + job.id + "」断点续传：已完成 " + already
-                    + " / " + total + " 字节，只补剩余部分");
-            emit(snapshotOf(job));
-        } else {
-            discardPart(part);   // 源变了 / 没状态：半成品作废，从头下
-            next = new long[segments];
-            for (int i = 0; i < segments; i++) {
-                next[i] = total * i / segments;
-            }
+    private void downloadSegmented(Job job, Path target, long total) {
+        SegmentStore store;
+        try {
+            // 段数固定 SEGMENTS（=6）：段数一变，段的边界就变，账本对不上，只能整份重下。
+            store = SegmentStore.open(job.jarUrl, target, total, SEGMENTS, job.jarSha1, null);
+        } catch (IOException | RuntimeException ex) {
+            System.err.println("[download] 「" + job.id + "」段账本建不起来: " + ex);
+            fail(job, describe(ex));
+            return;
         }
-        job.segmentCount = segments;
-        job.segmentOffsets = next;
-        job.resumeTotal = total;
-        saveResumeState(job, part, total, next);
-        final long[] offsets = next;
+        long already = store.bytesHave();
+        job.done.set(already);
+        job.total = total;
+        if (already > 0L) {
+            job.note = "从断点继续（已下 " + already + " / " + total + " 字节）";
+            System.out.println("[download] 「" + job.id + "」段级续传：段文件里已有 "
+                    + already + " / " + total + " 字节，只补剩余部分");
+        }
+        emit(snapshotOf(job));
+        int segments = store.parts();
         AtomicLong alive = new AtomicLong(segments);
         AtomicBoolean rangeIgnored = new AtomicBoolean();
-        // 段间并行（与历史行为一致，只是每段自己从「上次写到哪儿」接着要）。
+        // 段间并行（与历史行为一致，只是每段自己从「段文件已有的字节」接着要）。
         // 万一哪个段发现服务端实际不认 Range，收尾时整体退化成单流整下——
-        // 那条路径会先把 .part 作废，绝不留一份「一半按段写、一半按整文件写」的脏数据。
+        // 那条路径先 markSingle() 把段文件全删，绝不留一份「一半按段写、一半按整文件写」的脏数据。
         for (int i = 0; i < segments; i++) {
-            long from = total * i / segments;
-            long to = total * (i + 1) / segments - 1;
+            final long start = store.start(i);
+            final long from = start + store.have(i);   // 这一段下一个待写字节的绝对偏移
+            final long to = store.end(i);
+            final int index = i;
             if (to < from) {
-                alive.decrementAndGet();
+                alive.decrementAndGet();   // 段已写完（或这段本来就空）：不发请求
                 continue;
             }
-            final long start = from;
-            final long end = to;
-            final int index = i;
-            pool.execute(() -> {
+            TurboScheduler.execute(TurboScheduler.Lane.JAR, () -> {
                 try {
-                    if (end >= offsets[index]) {
-                        long written = fetchRange(job, part, offsets[index], end, index);
-                        publishProgress(job, part, index, written);
-                    }
+                    fetchRange(job, store, index, from, to);
                 } catch (RangeIgnoredException ex) {
                     rangeIgnored.set(true);
                     System.err.println("[download] 「" + job.id + "」服务端不认 Range，退回单流整下");
@@ -913,24 +995,36 @@ public final class GameDownloader {
                     if (alive.decrementAndGet() == 0) {
                         if (rangeIgnored.get()) {
                             // 整份作废，退化成一条流从头灌（服务端不支持分段就没别的选择）
-                            discardPart(part);
-                            job.done.set(0);
-                            downloadStreaming(job, part);
+                            downloadStreaming(job, store);
                             return;
                         }
-                        settle(job, part, total);
+                        settle(job, store, total);
                     }
                 }
             });
         }
+        if (alive.get() == 0L) {
+            // 所有段本来就齐（理论上走不到：进这里说明 total > 4 MB，6 段都非空）——直接提交
+            settle(job, store, total);
+        }
     }
 
-    /** 服务端不认 Range：一条连接往下灌，写完看实际字节数。 */
-    private void downloadStreaming(Job job, Path part) {
+    /** 服务端不认 Range：一条连接往下灌（整文件模式），写完看实际字节数。 */
+    private void downloadStreaming(Job job, SegmentStore store) {
         try {
-            copyTo(job, part, 0, -1);
-            settle(job, part, -1);
+            store.markSingle();   // 段文件全删，账本改记 single
+            job.done.set(0);
+            Path single = store.singlePart();
+            Files.createDirectories(single.toAbsolutePath().getParent());
+            try (OutputStream out = Files.newOutputStream(single,
+                    StandardOpenOption.CREATE, StandardOpenOption.WRITE,
+                    StandardOpenOption.TRUNCATE_EXISTING)) {
+                AtomicLong mine = new AtomicLong();
+                copyInto(job, out, 0, -1, mine);
+            }
+            settle(job, store, -1);
         } catch (IOException | RuntimeException ex) {
+            store.discard();
             System.err.println("[download] 「" + job.id + "」下载失败: " + ex);
             fail(job, describe(ex));
         }
@@ -954,19 +1048,21 @@ public final class GameDownloader {
     }
 
     /**
-     * 写好一段（{@code end < 0} 表示一直读到连接结束），失败自动重试。
+     * 写好一段（闭区间 {@code [start, end]}），失败自动重试。
      *
      * <p>重试放在这一段里，不用把别的段一起拖下水。每次重试前把这段已经计入的字节退回去，
      * 否则进度条会越跳越远（v0.4 自测就盯着进度不会乱跳）。
      *
-     * <p><b>1.4.9：</b>重试不再从段首重来——已经从 {@code start} 写成功的那截留着，
-     * 下一次从「上一次写到的位置」接着要 Range。远端是同一条线路的同一份文件，
-     * 同一区间的内容逐字节相同，接着写既省流量又不会重下。
+     * <p><b>1.6：</b>段文件是追加流（{@link SegmentStore#append(int)}），重试不再从段首重来——
+     * 已经落盘的那截就留在段文件里，下一次从「{@code start + have(i)}」接着要 Range
+     * （{@code have(i)} 就是段文件的 size，跨进程也成立，不需要偏移状态文件）。
+     * 远端是同一条线路的同一份文件，同一区间内容逐字节相同，接着写既省流量又不会重下。
      *
-     * @param index 段号（给断点状态用）；{@code -1} 表示不记录
+     * @param index 段号
      * @return 这一段写到的绝对位置（下一个待写字节 = 正常时就是 {@code end + 1}）
      */
-    private long fetchRange(Job job, Path part, long start, long end, int index) throws IOException {
+    private long fetchRange(Job job, SegmentStore store, int index, long start, long end)
+            throws IOException {
         long next = start;
         IOException last = null;
         for (int attempt = 0; attempt < RETRY; attempt++) {
@@ -974,10 +1070,8 @@ public final class GameDownloader {
                 return next;
             }
             AtomicLong mine = new AtomicLong();
-            try (SeekableByteChannel channel = Files.newByteChannel(part,
-                    StandardOpenOption.CREATE, StandardOpenOption.WRITE)) {
-                channel.position(next);
-                copyInto(job, channel, next, end, mine);
+            try (OutputStream out = store.append(index)) {
+                copyInto(job, out, next, end, mine);
                 return next + mine.get();
             } catch (RangeIgnoredException ex) {
                 job.done.addAndGet(-mine.get());   // 这段没下成，别把它算进进度
@@ -985,54 +1079,53 @@ public final class GameDownloader {
             } catch (IOException | RuntimeException ex) {
                 job.done.addAndGet(-mine.get());   // 这段没下完，别把它算进进度
                 next += mine.get();                // 落盘了的部分留着，下次从这儿接着要
-                publishProgress(job, part, index, next);   // 半截也是有效前缀，记进断点状态
                 last = ex instanceof IOException io ? io : new IOException(describe(ex), ex);
                 if (attempt == RETRY - 1) {
                     break;
                 }
-                System.err.println("[download] 「" + job.id + "」"
-                        + (index >= 0 ? "第 " + index + " 段" : "这一段（偏移 " + start + "）")
-                        + "（偏移 " + next + "）第 " + (attempt + 1)
-                        + " 次失败，从落盘处续试: " + ex);
+                System.err.println("[download] 「" + job.id + "」第 " + index
+                        + " 段（偏移 " + next + "）第 " + (attempt + 1)
+                        + " 次失败，从段文件落盘处续试: " + ex);
                 sleepQuietly(400L * (attempt + 1));
             }
         }
-        throw last != null ? last : new IOException("这一轮没能把第 " + start + " 段下完");
-    }
-
-    /** 4 参数版本（不记段号）：给「整段一次写完」的调用点用。 */
-    private long fetchRange(Job job, Path part, long start, long end) throws IOException {
-        return fetchRange(job, part, start, end, -1);
-    }
-
-    /** 发一条（带 Range 的）GET，把响应体灌进 channel。 */
-    private void copyTo(Job job, Path part, long start, long end) throws IOException {
-        // start == 0 的整文件单流必须清空旧内容，否则上次留下的尾巴会把文件撑大
-        StandardOpenOption[] options = start == 0L
-                ? new StandardOpenOption[]{StandardOpenOption.CREATE, StandardOpenOption.WRITE,
-                        StandardOpenOption.TRUNCATE_EXISTING}
-                : new StandardOpenOption[]{StandardOpenOption.CREATE, StandardOpenOption.WRITE};
-        try (SeekableByteChannel channel = Files.newByteChannel(part, options)) {
-            channel.position(start);
-            AtomicLong mine = new AtomicLong();
-            copyInto(job, channel, start, end, mine);
-        }
+        throw last != null ? last : new IOException("这一轮没能把第 " + index + " 段下完");
     }
 
     /**
-     * 发一条（带 Range 的）GET，把响应体灌进 channel。
+     * 发一条（带 Range 的）GET，把响应体灌进这一段的追加流。
      *
-     * <p>1.4.9 两条硬规矩：
+     * <p>1.4.9 两条硬规矩（1.6 原样保留，只是落盘从「随机写一个 .part」换成「追加进本段文件」）：
      * <ol>
      *   <li>带 {@code end} 的段请求要把响应体<b>截断在段长以内</b>（{@link #pumpInto} 的 limit）
-     *       ——服务端多吐的字节一个都不许写，否则相邻两段就会写重叠；</li>
+     *       ——服务端多吐的字节一个都不许写，否则相邻两段就会各写各的、字节错位；</li>
      *   <li>{@code start > 0} 却收到 {@code HTTP 200}（整文件）→ 说明服务端根本没认 Range，
-     *       照写会把整个文件从段偏移处灌进去、把别的段全写坏。这里抛
+     *       照写会把整个文件从段偏移处灌进本段文件里。这里抛
      *       {@link RangeIgnoredException}，让上层退化成单流整下。</li>
      * </ol>
      */
-    private void copyInto(Job job, SeekableByteChannel channel, long start, long end, AtomicLong mine)
+    private void copyInto(Job job, OutputStream out, long start, long end, AtomicLong mine)
             throws IOException {
+        // 1.6：这条 Range 请求就是一条真实在飞的连接 → 先取一个 jar 车道名额（拿不到就等，
+        // 不占用提交线程）。名额只包住「发请求 + 读完 body」，不包住父任务等子任务的等待。
+        TurboScheduler.Ticket slot = TurboScheduler.acquire(TurboScheduler.Lane.JAR);
+        long before = mine.get();
+        long startedNanos = System.nanoTime();
+        try {
+            copyIntoLocked(job, out, start, end, mine);
+        } finally {
+            slot.close();
+        }
+        // 1.6：这一段真读完 → 记一笔吞吐（jar 车道；限速链路上单连接 KB/s 就是靠它算出来的）
+        long got = mine.get() - before;
+        if (got > 0) {
+            ThroughputMeter.note(got, System.nanoTime() - startedNanos, TurboScheduler.Lane.JAR);
+        }
+    }
+
+    /** {@link #copyInto} 的实现体（名额已由外层持有，这里只管发请求与灌字节）。 */
+    private void copyIntoLocked(Job job, OutputStream out, long start, long end,
+                                AtomicLong mine) throws IOException {
         HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(job.jarUrl))
                 .timeout(CHUNK_TIMEOUT)
                 .header("User-Agent", AGENT)
@@ -1046,7 +1139,7 @@ public final class GameDownloader {
         }
         HttpResponse<InputStream> response;
         try {
-            response = client.send(request.build(), HttpResponse.BodyHandlers.ofInputStream());
+            response = client().send(request.build(), HttpResponse.BodyHandlers.ofInputStream());
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
             throw new IOException("下载被中断", ex);
@@ -1059,7 +1152,7 @@ public final class GameDownloader {
         }
         if (code >= 200 && code < 300) {
             long limit = end >= 0 ? Math.max(0L, end - start + 1) : -1L;
-            pumpInto(job, channel, response.body(), mine, limit);
+            pumpInto(job, out, response.body(), mine, limit);
             return;
         }
         if (code == 416) {
@@ -1081,8 +1174,10 @@ public final class GameDownloader {
      * 边读边写边记数。{@code end < 0} 由 pumpInto 自己决定读到哪。
      *
      * <p>1.4.9：{@code limit >= 0} 时最多写这么多个字节（= 本段长度），多出来的直接丢弃并收流。
+     * 1.6：落盘目标是 {@link SegmentStore#append(int)} 给的追加流（整文件模式是
+     * {@code singlePart()} 的流），只追加、不定位——写到哪儿全由段文件的 size 决定。
      */
-    private void pumpInto(Job job, SeekableByteChannel channel, InputStream in, AtomicLong mine,
+    private void pumpInto(Job job, OutputStream out, InputStream in, AtomicLong mine,
                           long limit) throws IOException {
         byte[] buffer = new byte[64 * 1024];
         long written = 0L;
@@ -1102,7 +1197,7 @@ public final class GameDownloader {
                         toWrite = (int) left;
                     }
                 }
-                channel.write(ByteBuffer.wrap(buffer, 0, toWrite));
+                out.write(buffer, 0, toWrite);
                 written += toWrite;
                 mine.addAndGet(toWrite);
                 job.done.addAndGet(toWrite);
@@ -1114,35 +1209,60 @@ public final class GameDownloader {
     }
 
     /**
-     * 段全回来了、或者流式也读完了：总长对得上（或压根不知道）才算数。
+     * 段全回来了、或者流式也读完了：总长对得上（或压根不知道）才算数，然后交给
+     * {@link SegmentStore#commit} 合并 / 校验 / 原子改名 / 清段 / 清账本。
      *
-     * <p>1.4.9：长度校验改成「看磁盘上 .part 的真实大小」而不是只看计数器——
-     * 续传是跨进程的，计数器只反映本轮；文件大小才是那份数据的真相。
+     * <p>1.4.9：长度校验看「磁盘上真有那么多字节」而不是只看计数器——
+     * 计数器只反映本轮。1.6：真相从段文件读（{@code bytesHave()} 是各段 size 之和；
+     * 整文件模式下读 {@code singlePart()} 的 size），跨进程也成立。
      */
-    private synchronized void settle(Job job, Path part, long total) {
+    private synchronized void settle(Job job, SegmentStore store, long total) {
         if (job.cancelled.get()) {
+            store.discard();   // 取消：段与账本全清，不留 *.part*
             return;
         }
-        long got = job.done.get();
-        long onDisk = -1L;
-        if (part != null) {
-            try {
-                onDisk = Files.isRegularFile(part) ? Files.size(part) : -1L;
-            } catch (IOException ex) {
-                onDisk = -1L;
-            }
-        }
-        if (total > 0 && onDisk != total) {
-            // 少收了就是少收了，不拿「差不多」糊过去（.part 留着，下次从断点续）
-            fail(job, "只收到 " + (onDisk < 0 ? got : onDisk) + " / " + total + " 字节");
+        boolean single = "single".equals(store.mode());
+        long onDisk = single ? fileSize(store.singlePart()) : store.bytesHave();
+        long want = total > 0 ? total : (single ? -1L : store.size());
+        if (want > 0 && onDisk != want) {
+            // 少收了就是少收了，不拿「差不多」糊过去（超时 / 断流都走这里：全清，下一轮重下）
+            store.discard();
+            fail(job, "只收到 " + (onDisk < 0 ? job.done.get() : onDisk) + " / " + want + " 字节");
             return;
         }
-        if (total <= 0 && got <= 0L && onDisk <= 0L) {
+        if (want <= 0 && onDisk <= 0L && job.done.get() <= 0L) {
+            store.discard();
             fail(job, "一个字节都没下下来");
             return;
         }
+        try {
+            // 合并 → 校 sha → 原子改名 → 删段 → 最后删账本，全在 SegmentStore 一次做完。
+            // 校验用的是元信息里 downloads.client.sha1（见 Job#jarSha1）：段齐 + 总长对 + 逐字节对；
+            // 拿不到 sha1（精简版 json）时 commit 只信长度，不编一个哈希出来。
+            if (!store.commit(job.jarSha1, null)) {
+                fail(job, "下载内容校验没通过");
+                return;
+            }
+        } catch (IOException | RuntimeException ex) {
+            store.discard();
+            System.err.println("[download] 「" + job.id + "」合并落盘失败: " + ex);
+            fail(job, describe(ex));
+            return;
+        }
         job.state = State.DONE;
-        finish(job, part == null ? null : GameScanner.versionsDir().resolve(job.id), part, "");
+        finish(job, GameScanner.versionsDir().resolve(job.id), null, "");
+    }
+
+    /** 文件大小；不存在 / 读不到给 -1。 */
+    private static long fileSize(Path file) {
+        if (file == null) {
+            return -1L;
+        }
+        try {
+            return Files.isRegularFile(file) ? Files.size(file) : -1L;
+        } catch (IOException ex) {
+            return -1L;
+        }
     }
 
     /** 落盘：挪走 .part、写 version.json 与 <id>.json，让 GameScanner 扫得到。 */
@@ -1259,8 +1379,10 @@ public final class GameDownloader {
             // 断点状态里的「源」记的正是官方地址，所以这一轮照样能从已完成字节续；
             // 若身份对不上（拿不到官方地址时以实际地址为身份），loadResumeOffsets 会判定作废、
             // 由 downloadSegmented 自己 discardPart 从头下，不存在接错数据的可能。
-            pool.execute(() -> attemptDownload(job, GameScanner.versionsDir().resolve(job.id)
-                    .resolve(job.id + ".jar.part")));
+            // 1.6：段级残片按「段文件 size」续，换源重跑时由 SegmentStore.open(..., validator=null)
+            // 的 fresh() 清一遍再下——本版不吃旧残片，宁可重下也不拼错文件。
+            TurboScheduler.execute(TurboScheduler.Lane.JAR, () -> attemptDownload(job,
+                    GameScanner.versionsDir().resolve(job.id).resolve(job.id + ".jar")));
             return;
         }
         job.state = State.FAILED;
@@ -1359,15 +1481,25 @@ public final class GameDownloader {
                 ? ex.getClass().getSimpleName() : ex.getMessage();
     }
 
-    /** 收尾用的：等正在下的那些真的停了（退出 / 自测关窗口前调一下）。 */
+    /**
+     * 收尾用的：等正在下的那些真的停了（退出 / 自测关窗口前调一下）。
+     *
+     * <p>1.6：池是<b>全仓共享</b>的，这里绝不能 {@code shutdownNow()}——那会把资源、库、
+     * 整合包一起打死，而它们可能正在被别的界面流程用着。改成「等 jar 车道的在途自然归零」，
+     * 最多等 2 秒，超时就打一行日志（线程是 daemon，进程照样退得掉）。
+     */
     public void shutdown() {
-        pool.shutdownNow();
-        try {
-            if (!pool.awaitTermination(2, TimeUnit.SECONDS)) {
-                System.err.println("[download] 下载线程池没收干净");
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+        while (TurboBudget.inFlight(TurboScheduler.Lane.JAR) > 0 && System.nanoTime() < deadline) {
+            try {
+                Thread.sleep(100L);
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                return;
             }
-        } catch (InterruptedException ex) {
-            Thread.currentThread().interrupt();
+        }
+        if (TurboBudget.inFlight(TurboScheduler.Lane.JAR) > 0) {
+            System.err.println("[download] jar 车道 2 秒内没收干净（统一池不关，进程退出不依赖它）");
         }
     }
 }
