@@ -1,0 +1,58 @@
+GBL Minecraft Launcher
+Copyright (C) 2026 abc0384821-dot and GBL contributors
+
+本程序是自由软件：你可以依据自由软件基金会发布的 GNU 通用公共许可证第 3 版
+（或你选择的任何更新版本）的条款重新分发和/或修改它。
+
+本程序的发布是希望它有用，但不提供任何担保，甚至不提供适销性或特定用途适用性的
+默示担保。详见 GNU 通用公共许可证。
+
+你应当已随本程序收到一份 GNU 通用公共许可证副本（见同目录 LICENSE）。
+如果没有，见 <https://www.gnu.org/licenses/>。
+
+--------------------------------------------------------------------------------
+一、整体许可证
+--------------------------------------------------------------------------------
+GBL 整体（本仓库内的全部源码、资源与构建脚本）以 GNU GPL v3.0（GPL-3.0-or-later）
+授权分发。此前版本曾以 MIT 授权发布，已发出的旧版本其授权不会被追溯改变；
+自本许可证变更之后的版本一律以 GPLv3 分发。
+
+--------------------------------------------------------------------------------
+二、移植自 HMCL 的代码（必须保留的第三方版权声明）
+--------------------------------------------------------------------------------
+下列文件包含移植自 Hello Minecraft! Launcher（HMCL，
+https://github.com/HMCL-dev/HMCL）的代码。HMCL 的版权归其作者与贡献者所有
+（Copyright (C) Hello Minecraft! Launcher contributors），依 GNU GPL v3 分发，
+并附带 HMCL 依 GPLv3 第 7 条声明的两项附加条款：
+
+  1. 分发修改后的版本时，必须以合理方式更改软件名称或版本号，以与原版区分（GPLv3 §7(c)）；
+  2. 不得移除软件中显示的版权声明（GPLv3 §7(b)）。
+
+  - src/main/java/com/mclauncher/SkinCube.java
+  - src/main/java/com/mclauncher/SkinMultiCubes.java
+  - src/main/java/com/mclauncher/Skin3D.java
+  - src/main/java/com/mclauncher/Skin2D.java
+  - src/main/java/com/mclauncher/SkinRender.java
+  - src/main/java/com/mclauncher/ui/FloatScrollBarSkin.java
+  - src/main/java/com/mclauncher/UnlistedVersions.java
+  - src/main/resources/com/mclauncher/theme.css（滚动条观感一段）
+
+GBL 与本项目名称、标识均与 HMCL 无关，不以 HMCL 名义分发，也不声称获得其背书。
+
+--------------------------------------------------------------------------------
+三、随包分发的第三方组件
+--------------------------------------------------------------------------------
+JavaFX 21 / OpenJDK（Microsoft Build of OpenJDK）：GPL-2.0-with-classpath-exception；
+Terracotta（陶瓦联机）：AGPL-3.0-or-later（附例外，以未修改二进制、独立进程 + HTTP API 方式使用）；
+EasyTier：Apache-2.0（经 Terracotta 可执行文件内嵌分发）；
+TwelveMonkeys ImageIO：BSD-3-Clause。
+
+各许可证全文、版权行与对应源码获取地址见 THIRD_PARTY_LICENSES.md。
+
+--------------------------------------------------------------------------------
+四、对应源码
+--------------------------------------------------------------------------------
+本程序的完整对应源码随每个发布版本一并提供：
+  https://github.com/abc0384821-dot/gbl
+  https://gitee.com/abc0384821-dot/gbl
+若你需要任何一个已发布二进制对应的源码，也可通过上述仓库的 release 页面取得同一版本的源码归档。
