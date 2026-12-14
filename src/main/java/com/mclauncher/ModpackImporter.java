@@ -1,5 +1,7 @@
 package com.mclauncher;
 
+import com.mclauncher.turbo.TurboScheduler;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.Proxy;
@@ -16,8 +18,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -62,12 +62,6 @@ public final class ModpackImporter {
     private static final String CLIENT_OVERRIDES = "client-overrides/";
     /** 备份目录名：只备份真被覆盖的文件，不把用户目录塞满。 */
     private static final String BACKUP_DIR = ".gbl-modpack-backup";
-
-    private static final ExecutorService POOL = Executors.newFixedThreadPool(PARALLEL, runnable -> {
-        Thread thread = new Thread(runnable, "gbl-mrpack-file");
-        thread.setDaemon(true);   // 下载线程绝不能拦住 JVM 退出
-        return thread;
-    });
 
     /** 0.9.4 指纹：整合包失败有界重试。 */
     private static final String FP_094_BOUNDED_RETRY = "0.9.4 整合包失败有界重试";
@@ -639,14 +633,20 @@ public final class ModpackImporter {
         }
         System.out.println("[mrpack] files 下载并发=" + parallel
                 + (parallel < PARALLEL ? "（出海直连，已降并发避免批量超时）" : ""));
-        // 独立线程池：只服务本批文件，任务照样跑完后再由 shutdown() 回收，不打断 latch 等待。
-        ExecutorService filePool = Executors.newFixedThreadPool(parallel, runnable -> {
-            Thread thread = new Thread(runnable, "gbl-mrpack-file");
-            thread.setDaemon(true);   // 下载线程绝不能拦住 JVM 退出
-            return thread;
-        });
+        // 1.6：不再为这一批文件开独立线程池——任务提交到全仓唯一的下载池（整合包车道）。
+        // 「本批同时最多 parallel 条」（正常 32、判定出海直连时 6）用一张许可票保持原语义：
+        // 许可在<b>提交线程</b>上取，占不到就等（这正是原来排在池队列里的效果），
+        // 绝不把工作线程堵在许可上，也就不会把其它车道饿住。
+        java.util.concurrent.Semaphore quota =
+                new java.util.concurrent.Semaphore(Math.max(1, parallel));
         for (MrFile file : wanted) {
-            filePool.execute(() -> {
+            try {
+                quota.acquire();
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                throw new IOException("导入整合包时被中断了");
+            }
+            TurboScheduler.execute(TurboScheduler.Lane.MOD, () -> {
                 // 这一个文件的已下字节：进度条要在「整包已下」里算上正在下的这一份
                 AtomicLong fileDone = new AtomicLong();
                 boolean ok = true;
@@ -709,11 +709,11 @@ public final class ModpackImporter {
                         // countDown 必须在自己的 finally 里无条件执行，否则少 1 个计数 →
                         // latch.await 永久阻塞 → Work.run 永不返回、队列永远挂在 DOWNLOADING。
                         latch.countDown();
+                        quota.release();   // 与提交前的 acquire 严格配对，放在最内层 finally
                     }
                 }
             });
         }
-        filePool.shutdown();   // 提交完毕即关池；已提交任务照常跑完，latch 仍等到实际任务数归零
         try {
             // 0.9.2：任一文件卡住时不再无限等——20 分钟还没收敛就抛 IOException，
             // 上游会走失败收尾，下载队列才能收敛成 FAILED 而不是永远挂在「下载中」。
