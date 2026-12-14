@@ -1,13 +1,13 @@
 package com.mclauncher;
 
+import com.mclauncher.turbo.TurboScheduler;
+
 import java.io.IOException;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -39,18 +39,17 @@ import java.util.concurrent.atomic.AtomicReference;
 final class HttpRace {
 
     /**
-     * 有界竞速线程池：守护线程，线程名仍为 {@code gbl-json-race}。
+     * 竞速用的执行器：1.6 起不再自建 8 线程池，直接借用全仓唯一的
+     * {@link TurboScheduler}（资源车道）。
      *
      * <p>0.9.0 用无界 cached 池，而 {@code CompletableFuture.cancel(true)} 对阻塞在
      * {@code HttpClient.send()} 的线程并不会真正中断，落败请求仍会跑满自身超时（当时 10s），
-     * 高频切 tab 会攒出一堆线程和连接。改成固定 8 线程后，积压上限是「队列里等待的任务」而非
-     * 无限增长的线程；再叠加单请求 4s 超时与落败旗标跳过，池不会被拖垮。
+     * 高频切 tab 会攒出一堆线程和连接；0.9.1 改成固定 8 线程有界池。
+     * 1.6 把「有界」这件事上移到统一调度面：线程与在途都由它按车道配额收紧，
+     * 元数据竞速不再占一条独立管线，也不再是「没人知道它开了几条连接」的黑盒。
      */
-    private static final ExecutorService POOL = Executors.newFixedThreadPool(8, r -> {
-        Thread t = new Thread(r, "gbl-json-race");
-        t.setDaemon(true);
-        return t;
-    });
+    private static final java.util.concurrent.Executor RACE_EXECUTOR =
+            task -> TurboScheduler.execute(TurboScheduler.Lane.ASSET, task);
 
     /**
      * 整体等待预算（毫秒）。单请求超时 4s / 连接 3s，两源都慢时会在 ~4s 处双双异常并立即结束，
@@ -207,7 +206,7 @@ final class HttpRace {
             } catch (IOException e) {
                 throw new CompletionException(e);
             }
-        }, POOL);
+        }, RACE_EXECUTOR);
         CompletableFuture<Object> fo = CompletableFuture.supplyAsync(() -> {
             if (officialCancelled.get()) {
                 throw new CompletionException(new IOException("竞速已结束，官方请求跳过"));
@@ -217,7 +216,7 @@ final class HttpRace {
             } catch (IOException e) {
                 throw new CompletionException(e);
             }
-        }, POOL);
+        }, RACE_EXECUTOR);
 
         CompletableFuture<Object> winner = new CompletableFuture<>();
         final AtomicReference<Throwable> firstErr = new AtomicReference<>(null);
