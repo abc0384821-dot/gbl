@@ -36,6 +36,16 @@ public final class TurboUnitTest {
         testCeilingPlateauLocks();
         testCeilingGoodputDrop();
         testCeilingIdleDoesNotDecide();
+        testLimiterLimitedLinkConverges();
+        testLimiterLowGoodputAloneIsNotLimited();
+        testLimiterPinsOnlyWhenConcurrencySpread();
+        testLimiterWarmupWindowIsNotEvidence();
+        testLimiterPinnedIgnoresLowRun();
+        testLimiterAuditLiftsWhenLinkRecovered();
+        testLimiterAuditKeepsPinWhenStillLimited();
+        testLimiterAuditSkipsWhenConcurrencyLow();
+        testLimiterRecoversAfterUnthrottle();
+        testLimiterGateRespectsHardMax();
         testSegmentPlan();
         testAssetPartsAdaptive();
         testSegmentResumeAndReject();
@@ -485,6 +495,261 @@ public final class TurboUnitTest {
         ck("ceiling/零字节拍不决策",
                 limiter.ceiling() == 32 && "baseline".equals(limiter.ceilingSource()),
                 "ceiling=" + limiter.ceiling() + " src=" + limiter.ceilingSource());
+    }
+
+    /** 可控时钟：把「3 秒后才试探」虚拟推进，生产路径不塞 sleep。 */
+    private static final class FakeClock implements java.util.function.LongSupplier {
+        private long now;
+
+        FakeClock(long start) {
+            this.now = start;
+        }
+
+        @Override
+        public long getAsLong() {
+            return now;
+        }
+
+        void advance(long nanos) {
+            now += nanos;
+        }
+    }
+
+    /**
+     * 短跑（essentials 173 个对象）跑过 6s 地板后，连续两窗就收敛到 32。
+     *
+     * <p>并发 167 低于 {@code ceil(cap*0.9)=173}：限速判定若压在 {@code atCeiling} 之后，
+     * 每拍都在 {@code !atCeiling} 早退，一次都不收敛（首版 essentials p95 168 就是这么来的）。
+     * 喂的并发 167 就是这条用例的全部意义，别改成 192。
+     */
+    private static void testLimiterLimitedLinkConverges() {
+        com.mclauncher.turbo.AdaptiveLimiter lim = new com.mclauncher.turbo.AdaptiveLimiter(
+                TurboConfig.IN_FLIGHT_FLOOR, TurboConfig.IN_FLIGHT_CEIL,
+                TurboConfig.IN_FLIGHT_CEIL, true);
+        FakeClock clock = new FakeClock(1_000_000_000L);
+        lim.setClockForTests(clock);
+        StringBuilder trail = new StringBuilder();
+        com.mclauncher.turbo.TurboBudget.setCap(lim.ceiling());
+        lim.onWindow(167, 9.4);                     // 起跑首窗：起算 6s 时间地板
+        clock.advance(6_500_000_000L);
+        for (int i = 0; i < 2; i++) {
+            com.mclauncher.turbo.TurboBudget.setCap(lim.ceiling());
+            trail.append(lim.effectiveLimit()).append('/').append(lim.ceiling()).append("->");
+            lim.onWindow(167, 9.4);
+            clock.advance(500_000_000L);
+        }
+        ck("limiter/短跑(167并发)6s 后第 2 拍收敛到 32",
+                lim.ceiling() == 32 && lim.effectiveLimit() <= 32
+                        && "limited".equals(lim.ceilingSource()),
+                "trail=" + trail + " ceiling=" + lim.ceiling() + " eff=" + lim.effectiveLimit()
+                        + " cap=" + com.mclauncher.turbo.TurboBudget.cap()
+                        + " src=" + lim.ceilingSource());
+    }
+
+    /** 把闸门喂到「限速 32 档」稳态：先跑过 6s 时间地板，再连两窗 192 条 9.4 MB/s 压档。 */
+    private static com.mclauncher.turbo.AdaptiveLimiter pinnedOnLimited(FakeClock clock) {
+        com.mclauncher.turbo.AdaptiveLimiter lim = new com.mclauncher.turbo.AdaptiveLimiter(
+                TurboConfig.IN_FLIGHT_FLOOR, TurboConfig.IN_FLIGHT_CEIL,
+                TurboConfig.IN_FLIGHT_CEIL, true);
+        lim.setClockForTests(clock);
+        com.mclauncher.turbo.TurboBudget.setCap(lim.ceiling());
+        lim.onWindow(192, 9.4);                     // 起跑首窗：只用来起算时间地板
+        clock.advance(6_500_000_000L);              // 越过 LIMITED_EVIDENCE_NANOS(6s)
+        for (int i = 0; i < 2; i++) {               // 6s 之后仍然连续两窗才压档
+            com.mclauncher.turbo.TurboBudget.setCap(lim.ceiling());
+            lim.onWindow(192, 9.4);
+            clock.advance(500_000_000L);
+        }
+        return lim;
+    }
+
+    /**
+     * 并发没铺开时的低吞吐不算限速：直连 32 条只有 5.2 MB/s，按吞吐判会误压到 32，
+     * 而实测直连全量会因此慢 2.27 倍。判据是「并发铺开了还上不去」，不是「吞吐低」。
+     */
+    private static void testLimiterLowGoodputAloneIsNotLimited() {
+        com.mclauncher.turbo.TurboBudget.setCap(TurboConfig.IN_FLIGHT_CEIL);
+        com.mclauncher.turbo.AdaptiveLimiter lim = new com.mclauncher.turbo.AdaptiveLimiter(
+                TurboConfig.IN_FLIGHT_FLOOR, TurboConfig.IN_FLIGHT_CEIL,
+                TurboConfig.IN_FLIGHT_CEIL, true);
+        StringBuilder trail = new StringBuilder();
+        for (int i = 0; i < 3; i++) {
+            lim.onWindow(32, 5.0);
+            trail.append(lim.ceiling()).append('/').append(lim.ceilingSource()).append("->");
+        }
+        ck("limiter/并发没铺开时低吞吐不算限速",
+                lim.ceiling() == TurboConfig.IN_FLIGHT_CEIL
+                        && !"limited".equals(lim.ceilingSource()),
+                "trail=" + trail + " ceiling=" + lim.ceiling() + " src=" + lim.ceilingSource());
+    }
+
+    /**
+     * 起跑 6s 内不判限速，6s 后还要连续两窗才压。
+     *
+     * <p>为什么必须有时间地板：fast 期一拍只有 500ms，前 6s 每拍都决策，所以「两窗」只等于 1s；
+     * 而实测 0.3~1.3s 的窗吞吐只有 0.0~1.3MB/s（TLS 还没回来）、并发已 192 ⇒ 只靠窗数必然误压。
+     */
+    private static void testLimiterPinsOnlyWhenConcurrencySpread() {
+        FakeClock clock = new FakeClock(1_000_000_000L);
+        com.mclauncher.turbo.TurboBudget.setCap(TurboConfig.IN_FLIGHT_CEIL);
+        com.mclauncher.turbo.AdaptiveLimiter lim = new com.mclauncher.turbo.AdaptiveLimiter(
+                TurboConfig.IN_FLIGHT_FLOOR, TurboConfig.IN_FLIGHT_CEIL,
+                TurboConfig.IN_FLIGHT_CEIL, true);
+        lim.setClockForTests(clock);
+        lim.onWindow(190, 8.4);
+        lim.onWindow(190, 8.4);                     // 起跑期两窗（t 未动）：地板未到，不压
+        int inWarmup = lim.ceiling();
+        String warmupSrc = lim.ceilingSource();
+        clock.advance(6_500_000_000L);              // 越过 LIMITED_EVIDENCE_NANOS(6s)
+        lim.onWindow(190, 8.4);
+        lim.onWindow(190, 8.4);                     // 6s 后连续两窗：压 32
+        ck("limiter/起跑 6s 内不判限速、6s 后连两窗才压",
+                inWarmup != 32 && !"limited".equals(warmupSrc)
+                        && lim.ceiling() == 32 && "limited".equals(lim.ceilingSource()),
+                "inWarmup=" + inWarmup + "/" + warmupSrc + " ceiling=" + lim.ceiling()
+                        + " src=" + lim.ceilingSource() + " auditAt=" + lim.auditAtNanos());
+    }
+
+    /** 起跑期 0.5/1.3 MB/s（并发已 192）不许当链路证据；直连就靠这条不被误压。 */
+    private static void testLimiterWarmupWindowIsNotEvidence() {
+        FakeClock clock = new FakeClock(1_000_000_000L);
+        com.mclauncher.turbo.TurboBudget.setCap(TurboConfig.IN_FLIGHT_CEIL);
+        com.mclauncher.turbo.AdaptiveLimiter lim = new com.mclauncher.turbo.AdaptiveLimiter(
+                TurboConfig.IN_FLIGHT_FLOOR, TurboConfig.IN_FLIGHT_CEIL,
+                TurboConfig.IN_FLIGHT_CEIL, true);
+        lim.setClockForTests(clock);
+        lim.onWindow(192, 0.5);                 // 0.3~1.3s 那几窗的真实量级
+        clock.advance(500_000_000L);
+        lim.onWindow(192, 1.3);
+        clock.advance(500_000_000L);
+        lim.onWindow(192, 8.5);                 // 首字节回来
+        ck("limiter/起跑期低吞吐不压档（直连误判场景）",
+                lim.ceiling() == TurboConfig.IN_FLIGHT_CEIL
+                        && !"limited".equals(lim.ceilingSource()),
+                "ceiling=" + lim.ceiling() + " src=" + lim.ceilingSource()
+                        + " lowRunPending=" + lim.auditAtNanos());
+    }
+
+    /** 压档之后停在 32 的窗口不受 lowRun 影响：不重复压、不推迟已排好的复核。 */
+    private static void testLimiterPinnedIgnoresLowRun() {
+        FakeClock clock = new FakeClock(1_000_000_000L);
+        com.mclauncher.turbo.AdaptiveLimiter lim = pinnedOnLimited(clock);
+        long auditAfterPin = lim.auditAtNanos();
+        StringBuilder trail = new StringBuilder();
+        for (int i = 0; i < 3; i++) {
+            com.mclauncher.turbo.TurboBudget.setCap(lim.ceiling());
+            lim.onWindow(32, 7.6);              // 32 档低吞吐：并发没铺开，走 else 清 lowRun
+            trail.append(lim.ceiling()).append('/').append(lim.ceilingSource()).append("->");
+        }
+        ck("limiter/压档后停 32 不受 lowRun 影响",
+                lim.ceiling() == 32 && "limited".equals(lim.ceilingSource())
+                        && auditAfterPin > 0L && lim.auditAtNanos() == auditAfterPin,
+                "trail=" + trail + " auditAfterPin=" + auditAfterPin
+                        + " auditNow=" + lim.auditAtNanos());
+    }
+
+    /** 复核窗口跑得动（190 条 12.7 MB/s）⇒ 限速已解除，整档放开、交回常规 AIMD。 */
+    private static void testLimiterAuditLiftsWhenLinkRecovered() {
+        FakeClock clock = new FakeClock(1_000_000_000L);
+        com.mclauncher.turbo.AdaptiveLimiter lim = pinnedOnLimited(clock);
+        clock.advance(20_500_000_000L);             // 越过首次宽限 AUDIT_GRACE_NANOS(20s)
+        com.mclauncher.turbo.TurboBudget.setCap(lim.ceiling());
+        lim.onWindow(lim.effectiveLimit(), 8.4);    // 到点：整档放开一个复核窗
+        int lifted = lim.ceiling();
+        String liftedSrc = lim.ceilingSource();
+        com.mclauncher.turbo.TurboBudget.setCap(lim.ceiling());
+        lim.onWindow(190, 12.7);                    // 复核结算：能跑到 12.7 ⇒ 恢复
+        ck("limiter/复核窗口跑得动就解除压档（audit-up）",
+                lifted > 32 && "audit".equals(liftedSrc)
+                        && "audit-up".equals(lim.ceilingSource())
+                        && lim.effectiveLimit() > 32,
+                "lifted=" + lifted + " liftSrc=" + liftedSrc + " ceiling=" + lim.ceiling()
+                        + " src=" + lim.ceilingSource() + " eff=" + lim.effectiveLimit());
+    }
+
+    /** 复核窗口仍上不去（8.4 < 10）⇒ 继续压 32，且下一轮间隔 60s 而不是首次的 20s。 */
+    private static void testLimiterAuditKeepsPinWhenStillLimited() {
+        FakeClock clock = new FakeClock(1_000_000_000L);
+        com.mclauncher.turbo.AdaptiveLimiter lim = pinnedOnLimited(clock);
+        long firstAudit = lim.auditAtNanos();
+        clock.advance(20_500_000_000L);
+        com.mclauncher.turbo.TurboBudget.setCap(lim.ceiling());
+        lim.onWindow(lim.effectiveLimit(), 8.4);    // 到点：放开一窗
+        int lifted = lim.ceiling();
+        com.mclauncher.turbo.TurboBudget.setCap(lim.ceiling());
+        lim.onWindow(190, 8.4);                     // 结算：还是 8.4 ⇒ 探不动
+        ck("limiter/复核窗口仍上不去就继续压 32（下一轮 60s）",
+                lifted > 32 && lim.ceiling() == 32
+                        && "limited".equals(lim.ceilingSource())
+                        && lim.auditAtNanos() > firstAudit + 30_000_000_000L,
+                "lifted=" + lifted + " ceiling=" + lim.ceiling() + " src=" + lim.ceilingSource()
+                        + " firstAudit=" + firstAudit + " nextAudit=" + lim.auditAtNanos());
+    }
+
+    /**
+     * 复核窗并发只有个位数（收尾期）时不许结算：那条 0.3MB/s 证明不了链路，
+     * 结算成「限速」会把下一个任务卡在 32 直到下一次复核。
+     */
+    private static void testLimiterAuditSkipsWhenConcurrencyLow() {
+        FakeClock clock = new FakeClock(1_000_000_000L);
+        com.mclauncher.turbo.AdaptiveLimiter lim = pinnedOnLimited(clock);
+        clock.advance(20_500_000_000L);
+        com.mclauncher.turbo.TurboBudget.setCap(lim.ceiling());
+        lim.onWindow(lim.effectiveLimit(), 9.4);    // 到点：放开一窗 → 128
+        int lifted = lim.ceiling();
+        long nowAfterLift = clock.getAsLong();
+        com.mclauncher.turbo.TurboBudget.setCap(lim.ceiling());
+        lim.onWindow(5, 0.3);                       // 收尾期：只剩 5 条连接
+        ck("limiter/复核窗并发不足不结算（不误压 32）",
+                lifted > 32 && lim.ceiling() == lifted
+                        && !"limited".equals(lim.ceilingSource())
+                        && lim.auditAtNanos() >= nowAfterLift + 59_000_000_000L,
+                "lifted=" + lifted + " ceiling=" + lim.ceiling() + " src=" + lim.ceilingSource()
+                        + " now=" + nowAfterLift + " nextAudit=" + lim.auditAtNanos());
+    }
+
+    /**
+     * 解除限速后快链路仍可走老路：吞吐 ≥20 MB/s 时 rising 那条通道照样能爬到 96 以上。
+     *
+     * <p>喂 +8%/拍 的爬坡（不是常数 24.0）：{@code riseRun} 要连续两拍环比 ≥5% 才动上限。
+     */
+    private static void testLimiterRecoversAfterUnthrottle() {
+        FakeClock clock = new FakeClock(1_000_000_000L);
+        com.mclauncher.turbo.AdaptiveLimiter lim = pinnedOnLimited(clock);
+        boolean converged = lim.ceiling() == 32;
+        StringBuilder trail = new StringBuilder();
+        int afterSecondTick = -1;
+        double mbps = 24.0;
+        for (int i = 0; i < 8; i++) {
+            com.mclauncher.turbo.TurboBudget.setCap(lim.ceiling());
+            lim.onWindow(lim.effectiveLimit(), mbps);
+            trail.append(lim.ceiling()).append("->");
+            if (i == 1) {
+                afterSecondTick = lim.ceiling();
+            }
+            mbps *= 1.08;
+        }
+        ck("limiter/快链路仍能爬到 96 以上（probe-up）",
+                converged && lim.ceiling() >= 96 && "probe-up".equals(lim.ceilingSource()),
+                "converged=" + converged + " trail=" + trail
+                        + " ceiling=" + lim.ceiling() + " src=" + lim.ceilingSource());
+        ck("limiter/解除限速第二拍就已越过 32", afterSecondTick > 32,
+                "afterSecondTick=" + afterSecondTick + " trail=" + trail);
+    }
+
+    /**
+     * 硬门禁的不变式是「<b>实际放行上限</b> ≤ HARD_MAX」，不是「ceiling ≤ HARD_MAX」。
+     *
+     * <p>出厂 ceiling 故意保留 256（1.6.1 实测 256 档全量 29.34s 是最优档），真正封顶由
+     * {@link com.mclauncher.turbo.TurboBudget#setCap(int)} 的 [4,192] 夹取完成。
+     */
+    private static void testLimiterGateRespectsHardMax() {
+        com.mclauncher.turbo.TurboBudget.setCap(TurboConfig.IN_FLIGHT_CEIL);
+        com.mclauncher.turbo.AdaptiveLimiter lim = new com.mclauncher.turbo.AdaptiveLimiter(32, 256, 256, true);
+        int eff = lim.effectiveLimit();
+        ck("limiter/实际放行上限不超过 HARD_MAX", eff <= 192,
+                "eff=" + eff + " ceiling=" + lim.ceiling()
+                        + " cap=" + com.mclauncher.turbo.TurboBudget.cap());
     }
 
     // ---------------------------------------------------------------- 段级续传契约
