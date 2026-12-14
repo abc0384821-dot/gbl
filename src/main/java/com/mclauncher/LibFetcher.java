@@ -1,5 +1,9 @@
 package com.mclauncher;
 
+import com.mclauncher.turbo.ThroughputMeter;
+import com.mclauncher.turbo.TurboNet;
+import com.mclauncher.turbo.TurboScheduler;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
@@ -21,8 +25,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -68,7 +70,7 @@ public final class LibFetcher {
      * <b>10 次/60 秒/IP</b>，32 路齐发一瞬间就打穿，换回来的是整分钟 429，
      * 把本来能下的库一起卡死。12 路既能吃满带宽，也不会一把烧掉额度。
      */
-    private static final int PARALLEL = 12;
+    /** 1.6 起并行度由库车道配额决定，旧的 {@code PARALLEL = 12} 已随线程池一并移除。 */
     /** 单个库最多试几次（0.9.2 r4：3→2；0.9.9 r4：2→3，换源后多给一次的成本很低）。 */
     private static final int RETRY = 3;
     /** 对外进度节流：每 {@value} 毫秒最多报一次。 */
@@ -102,8 +104,10 @@ public final class LibFetcher {
      */
     private static final String MAVEN_PUBLIC = "https://maven.aliyun.com/repository/public/";
 
-    /** 竞速专用 client：HTTP/1.1 + ProxyRoute 选路 + NEVER 重定向，共享一个实例复用连接池。 */
-    private static final HttpClient RACE_CLIENT = RaceFetch.newClient(RACE_CONNECT_MS);
+    /** 1.6：竞速与分段共用全仓唯一的 {@link TurboNet#client()}（不再自建连接池）。 */
+    private static HttpClient raceClient() {
+        return TurboNet.client();
+    }
 
     /**
      * 一个要补的库；{@code nativeJar} 那几个是 natives 包（不进 classpath）。
@@ -144,37 +148,17 @@ public final class LibFetcher {
     }
 
     /**
-     * 分段续发用的 client：竞速选出快线后，大库按 Range 分段时由 {@link #copyInto} 用它对
-     * 胜出 URL 续发。强制 HTTP/1.1 + ProxyRoute 选路，保留 NORMAL 重定向以兼容官方 piston-data
-     * 跳转；连接超时已收紧到 6s。单源 / 单流主路径走 {@link #RACE_CLIENT} 竞速。
-     */
-    private static final HttpClient CLIENT = HttpClient.newBuilder()
-            .version(HttpClient.Version.HTTP_1_1)
-            .connectTimeout(CONNECT_TIMEOUT)
-            .proxy(ProxyRoute.selector())
-            .followRedirects(HttpClient.Redirect.NORMAL)
-            .build();
-
-    /**
-     * 跑「一个库」的池。
+     * 1.6：库任务与分段任务都提交到全仓唯一的下载池（库车道），本类不再持有线程池。
      *
-     * <p>{@link #SEGMENT_POOL} 必须和它**分开**：61 个库任务占满这个池以后，
-     * 每个库又要把自己的分段任务提交进来，排在同一个队列尾部就永远轮不到——
-     * 一池两用看着省线程，实际是让补库僵在那儿（v0.4.9 原样踩过，7 分钟一个库没下来）。
+     * <p>原来 {@code POOL}（跑「一个库」，12 线程）与 {@code SEGMENT_POOL}（跑「一个大库的一段」）
+     * 必须分开，否则 61 个库任务占满池以后，每个库再提交分段任务只能排在队尾，补库彻底僵住
+     * （v0.4.9 原样踩过，7 分钟一个库没下来）。合并到统一池后这件事由结构保证：
+     * 线程由 {@link TurboScheduler} 供给，「同时在飞几条」由车道配额与
+     * {@link AdaptiveLimiter} 真计数收紧，不再有「池被父任务占满」这种形态。
+     *
+     * <p>并行度口径：原来是固定 {@code PARALLEL = 12}。1.6 起由库车道的配额决定
+     * （上限仍是全仓 32，与 jar 同跑时按权重让位），这正是「配额取代线程数」的意思。
      */
-    private static final ExecutorService POOL = Executors.newFixedThreadPool(PARALLEL, runnable -> {
-        Thread thread = new Thread(runnable, "gbl-lib");
-        thread.setDaemon(true);   // 补库线程绝不能拦住 JVM 退出
-        return thread;
-    });
-
-    /** 跑「一个大库的一段」的池。 */
-    private static final ExecutorService SEGMENT_POOL =
-            Executors.newFixedThreadPool(PARALLEL, runnable -> {
-                Thread thread = new Thread(runnable, "gbl-lib-seg");
-                thread.setDaemon(true);
-                return thread;
-            });
 
     private LibFetcher() {
         // 静态工具类
@@ -256,9 +240,27 @@ public final class LibFetcher {
     /**
      * 0.8.6：完整性校验版（HMCL ①）。除了「在不在」，还验 sha1 与 jar 能不能打开。
      *
-     * @param forceFull 上次异常退出时为 true：绕过本进程内的校验缓存，逐条重验
+     * @param forceFull 上次异常退出 / 用户手动校验时为 true：绕过校验缓存，逐条重验
      */
     public static List<Lib> missing(VersionJson.Meta meta, boolean forceFull) {
+        // 1.6 T5：forceFull 现在是「硬全量」——连台账都不信（手动校验的语义），
+        // 异常退出的补校改走 {@link #missingTrusting}（信台账、只补未证者）。
+        return scan(meta, forceFull, !forceFull);
+    }
+
+    /**
+     * 1.6 T5：脏退出后的<b>后台补校</b>口径——先信台账，只对「台账里没有 / 变了」的
+     * 文件重算 SHA-1，算完就登记。等于「全量校验」但把上次已经证过的部分免掉，
+     * 于是 461 MB 里通常只有几个文件需要真读盘。
+     *
+     * <p>它与 {@link #missing(VersionJson.Meta, boolean)} 的区别只有一处：信不信台账。
+     * 用户点「手动校验」时不信（要的就是重新算一遍），自动补校时信。
+     */
+    public static List<Lib> missingTrusting(VersionJson.Meta meta) {
+        return scan(meta, true, true);
+    }
+
+    private static List<Lib> scan(VersionJson.Meta meta, boolean forceFull, boolean trustLedger) {
         if (meta == null) {
             return List.of();
         }
@@ -302,7 +304,7 @@ public final class LibFetcher {
             }
             // 0.8.6：文件「在」不等于「好」——半截 jar / CDN 错误页 / 解压截断都会被放行，
             // 进程能起来但 MC 崩在类初始化。逐条验，坏了就加进 out 让 prepare 重下。
-            String problem = verifyExisting(file, want, forceFull);
+            String problem = verifyExisting(file, want, forceFull, trustLedger);
             if (problem != null) {
                 System.err.println("[libfetch] 「" + want.name() + "」" + problem + "，当没下重补");
                 out.add(want);
@@ -345,8 +347,11 @@ public final class LibFetcher {
      * {@link #writeWinner} 的流式 SHA-1 保证，不丢。
      * {@code forceFull}（异常退出 / 用户手动重新校验）、mtime 确实变过、或 version.json 未给
      * 权威 size（无从判断半截文件）时一律退回完整 SHA-1 + ZipFile，绝不误放行缺库 / 半截文件。
+     *
+     * <p>1.6 T5 加的 {@code trustLedger}：允许「上次真的算过且文件没变」直接放行。
+     * 用户手动校验传 false（就是要重算），后台补校传 true（免掉已证部分）。
      */
-    private static String verifyExisting(Path file, Lib want, boolean forceFull) {
+    private static String verifyExisting(Path file, Lib want, boolean forceFull, boolean trustLedger) {
         String key = file.toAbsolutePath().normalize().toString();
         long size;
         long stamp;
@@ -361,6 +366,11 @@ public final class LibFetcher {
         }
         String expected = want.sha1() == null
                 ? "" : want.sha1().trim().toLowerCase(Locale.ROOT);
+        // 1.6 T5：后台全量补校判过坏的文件，即使 size 恰好对得上也不许放行——
+        // 否则「按 size 快速放行」会把它永久留在盘上，永远修不掉。
+        if (VerifyLedger.quarantineHit(file)) {
+            return "上次全量校验判定损坏（" + VerifyLedger.quarantineReason(file) + "）";
+        }
         // 同一个 path 可能被不同 MC 版本要求不同的 sha1（v0.5 的 jtracy 就是），
         // 指纹里必须带上期望值，否则换了版本会被「刚验过」误放行
         String fingerprint = size + ":" + stamp + ":" + expected;
@@ -370,6 +380,12 @@ public final class LibFetcher {
                 // 有权威 size 且对不上（半截文件 / CDN 错误页）→ 判坏，missing() 会加进待补重下
                 return "大小对不上（" + size + " / " + want.size() + "）";
             }
+            // 1.6 T5：跨进程台账命中 = 上次（下载完成 / 全量校验）真的算过 sha1。
+            // 这是「启动 sha1 次数=0」的来源：比 size 猜要硬，比本进程缓存要久。
+            if (VerifyLedger.trusted(file, size, stamp, expected)) {
+                VERIFIED.put(key, fingerprint);
+                return null;
+            }
             // 只有「version.json 给了权威 size 且与本地一致」才敢快速放行：
             // 元数据缺 size 时无从判断半截文件，一律落到下面的完整 SHA-1 + ZipFile，
             // 绝不把缺库 / 半截文件误判成已有（team-lead 对 V3 的 runtime 担心点）。
@@ -378,9 +394,17 @@ public final class LibFetcher {
                 return null;
             }
             // 无权威 size 可比 / mtime 变过（文件被外部改动）：落到下面的完整校验
+        } else if (trustLedger && VerifyLedger.trusted(file, size, stamp, expected)) {
+            // 后台补校：台账证过（size + mtime + sha1 都对得上）就不必再读一遍盘。
+            // 这不是「少校验一次」，而是「这次校验上次已经做过，结论没变」。
+            VERIFIED.put(key, fingerprint);
+            return null;
         }
         // forceFull / 无权威 size / mtime 变过：保留完整 SHA-1 + ZipFile
         if (!expected.isEmpty() && !expected.equals(sha1Of(file))) {
+            // 1.6 T5：这里是真的算过 sha1 才判坏的——顺手记进隔离单，
+            // 免得「size 恰好对得上」让它在下一次启动被快速放行、永远修不掉
+            VerifyLedger.quarantine(file, "sha1 对不上");
             return "文件不完整，需要重新下载";
         }
         // 只对 jar 验 zip 完整性：非 jar 条目不强制，字段缺失就跳过
@@ -388,10 +412,13 @@ public final class LibFetcher {
             try (java.util.zip.ZipFile ignored = new java.util.zip.ZipFile(file.toFile())) {
                 // ZipFile 构造时已校验中央目录，坏文件在这里抛
             } catch (IOException | RuntimeException ex) {
+                VerifyLedger.quarantine(file, "jar 打不开（" + ex + "）");
                 return "jar 打不开（" + ex + "）";
             }
         }
         VERIFIED.put(key, fingerprint);
+        // 真的算完 sha1 且过了：登记台账，下次启动（含新进程）都不用再算
+        VerifyLedger.record(file, size, stamp, expected);
         return null;
     }
 
@@ -433,12 +460,12 @@ public final class LibFetcher {
         }, "gbl-lib-beat");
         beat.setDaemon(true);
         beat.start();
-        // **别用 POOL.awaitTermination**：这个池不关（下次启动还要复用），
+        // **别用 awaitTermination**：统一池不关（下次启动还要复用），
         // awaitTermination 只会在超时那一刻返回——库早下完了也得多等 10 分钟，
         // 用户那边就是「点启动以后卡住不动」。用闩锁数任务数（v0.4.9 两处同源，一起改）。
         CountDownLatch latch = new CountDownLatch(libs.size());
         for (Lib lib : libs) {
-            POOL.execute(() -> {
+            TurboScheduler.execute(TurboScheduler.Lane.LIB, () -> {
                 boolean ok = false;
                 String note = "";
                 try {
@@ -509,7 +536,7 @@ public final class LibFetcher {
                 RaceFetch.Winner w = null;
                 try {
                     w = RaceFetch.race(primary, secondary,
-                            RACE_CONNECT_MS, RACE_FIRST_BYTE_MS, RACE_CLIENT);
+                            RACE_CONNECT_MS, RACE_FIRST_BYTE_MS, raceClient());
                     long total = w.contentLength();       // 缺失 -1
                     boolean ranges = w.acceptRanges();
                     String winnerUrl = w.url();
@@ -616,6 +643,7 @@ public final class LibFetcher {
         Files.createDirectories(target.getParent());
         Path part = target.resolveSibling(target.getFileName() + ".part");
         MessageDigest digest = newSha1();
+        VerifyLedger.noteSha1();
         long written = 0;
         try (InputStream in = w.stream();
              var out = Files.newOutputStream(part, StandardOpenOption.CREATE,
@@ -645,6 +673,9 @@ public final class LibFetcher {
             }
         }
         Files.move(part, target, StandardCopyOption.REPLACE_EXISTING);
+        // 1.6 T5「下载完成即验」：边下边算的 sha1 已经比对通过，直接把结论登记进台账，
+        // 于是下一次启动对这个库一次读盘都不需要。
+        VerifyLedger.record(target, want);
         return true;
     }
 
@@ -710,6 +741,8 @@ public final class LibFetcher {
             }
         }
         Files.move(part, target, StandardCopyOption.REPLACE_EXISTING);
+        // 1.6 T5「下载完成即验」：单源路径同样是验过 sha1 才挪位的，结论登记进台账
+        VerifyLedger.record(target, want);
         return true;
     }
 
@@ -788,7 +821,7 @@ public final class LibFetcher {
             }
             long start = from;
             long end = to;
-            SEGMENT_POOL.execute(() -> {
+            TurboScheduler.execute(TurboScheduler.Lane.LIB, () -> {
                 boolean good = false;
                 try {
                     good = writeOnce(url, part, start, end, digest);
@@ -839,9 +872,25 @@ public final class LibFetcher {
         return false;
     }
 
-    /** 一次（带 Range 的）GET，把响应体灌进 part 的指定位置。 */
+    /**
+     * 一次（带 Range 的）GET，把响应体灌进 part 的指定位置。
+     *
+     * <p>1.6：这条请求就是一条真实在飞的连接 → 先取一个库车道名额；名额不包住
+     * 「父任务等分段子任务」的等待，所以补库的分段任务再多也不会把名额锁死。
+     */
     private static void copyInto(String url, Path part, long start, long end,
                                  MessageDigest digest) throws IOException {
+        TurboScheduler.Ticket slot = TurboScheduler.acquire(TurboScheduler.Lane.LIB);
+        try {
+            copyIntoLocked(url, part, start, end, digest);
+        } finally {
+            slot.close();
+        }
+    }
+
+    /** {@link #copyInto} 的实现体（名额已由外层持有）。 */
+    private static void copyIntoLocked(String url, Path part, long start, long end,
+                                       MessageDigest digest) throws IOException {
         HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(url))
                 .timeout(CHUNK_TIMEOUT)
                 .header("User-Agent", GameDownloader.AGENT)
@@ -854,7 +903,9 @@ public final class LibFetcher {
         }
         HttpResponse<InputStream> response;
         try {
-            response = CLIENT.send(request.build(), HttpResponse.BodyHandlers.ofInputStream());
+            // 1.6：分段续发同样走全仓单例 client（胜出 URL 已是跟完 302 的最终直链）
+            response = TurboNet.client().send(request.build(),
+                    HttpResponse.BodyHandlers.ofInputStream());
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
             throw new IOException("下载被中断", ex);
@@ -877,12 +928,18 @@ public final class LibFetcher {
             channel.position(start);
             byte[] buffer = new byte[64 * 1024];
             int n;
+            long got = 0L;
+            long startedNanos = System.nanoTime();
             while ((n = in.read(buffer)) > 0) {
                 channel.write(ByteBuffer.wrap(buffer, 0, n));
+                got += n;
                 if (streamDigest) {
                     digest.update(buffer, 0, n);
                 }
             }
+            // 1.6：一次 Range / 整文件读完 → 记一笔吞吐（库车道）
+            ThroughputMeter.note(got, System.nanoTime() - startedNanos,
+                    TurboScheduler.Lane.LIB);
         }
     }
 
@@ -912,6 +969,7 @@ public final class LibFetcher {
         if (digest == null) {
             return "";
         }
+        VerifyLedger.noteSha1();
         try {
             byte[] buffer = new byte[64 * 1024];
             try (InputStream in = Files.newInputStream(file)) {
