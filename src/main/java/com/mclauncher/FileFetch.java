@@ -15,12 +15,14 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
+import com.mclauncher.turbo.TurboNet;
+import com.mclauncher.turbo.ThroughputMeter;
+import com.mclauncher.turbo.TurboScheduler;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -61,7 +63,7 @@ import java.util.concurrent.atomic.AtomicLong;
  *       {@code SpeedWatch} 仍在但本轮起 {@code allowSlowAbort} 恒 false，<b>不再主动掐断慢线</b>
  *       （0.9.1 把 13KB/s 的官方慢线掐断后死守 MCIM 兜底，正是「比以前还慢」的回归）。</li>
  *   <li><b>0.9.4 整合包提速（本轮根因修复）</b>：把方法体内 {@code newClient} 提为类级单例
- *       {@link #RACE_CLIENT} 复用连接池（F1）；恢复 {@link #MCIM_FILE_CACHE} 的一次性惰性判定，
+ *       {@link TurboNet#client()} 复用连接池（F1）；恢复 {@link #MCIM_FILE_CACHE} 的一次性惰性判定，
  *       命中「MCIM 文件分发 302 回官方即不可用」后把备源短路、走单源退化，且预检全异步、
  *       绝不阻塞首字节（F2）；新增 {@link Options} 重载给整合包单独的竞速首字节预算（F3）。</li>
  * </ul>
@@ -102,17 +104,6 @@ public final class FileFetch {
     private static final long MAX_429_BACKOFF_MS = 20_000L;
 
     /**
-     * 段级线程池——和 DownloadCenter 的「文件级」池分开（参考 LibFetcher 的教训：
-     * 一池两用会让分段任务互相排队卡死）。守护线程，JVM 退出不被拖住。
-     */
-    private static final ExecutorService SEGMENT_POOL =
-            Executors.newFixedThreadPool(24, runnable -> {
-                Thread thread = new Thread(runnable, "gbl-fetch-seg");
-                thread.setDaemon(true);
-                return thread;
-            });
-
-    /**
      * MCIM 文件分发状态按 host 的进程内缓存（0.9.2）。状态一次启动内不变，
      * 上游恢复服务后重启启动器即刷新；不设 TTL、不定时刷新（最小变更）。
      * key = {@link Mirror#hostOf} 的结果（解析失败退化为 {@code "mcim"}，保证非 null），
@@ -134,12 +125,14 @@ public final class FileFetch {
     // ---- 0.9.4 新增：共享连接池 / 指纹 / 一次性 MCIM 预检调度 / 可调策略（F1/F2/F3/F5） ----
 
     /**
-     * 0.9.4 F1：内容下载竞速专用 client 单例——HTTP/1.1 + ProxyRoute.selector() + NEVER 重定向，
-     * 共享一个实例复用连接池。照抄 AssetFetcher / LibFetcher 现成范本，根治「每文件新建
-     * HttpClient、几百个 cdn.modrinth.com 文件重复 TCP+TLS 握手」。HttpClient 本身线程安全，
-     * 且 RaceFetch.neverRedirectClient 对本 client 直接 return、零额外开销。
+     * 1.6：内容下载不再自建 client，统一用 {@link TurboNet#client()}（HTTP/1.1 +
+     * {@code ProxyRoute.selector()} + {@code Redirect.NEVER} + 6s 连接超时，
+     * 执行器挂在唯一的下载池上）。参数与原来的 {@code RaceFetch.newClient(6000)} 逐项相同，
+     * 所以竞速语义（落败一路取消、3xx 手动跟随）一个字都没变，变的只是「谁拥有连接池」。
      */
-    private static final HttpClient RACE_CLIENT = RaceFetch.newClient(6000);
+    private static HttpClient raceClient() {
+        return TurboNet.client();
+    }
 
     /**
      * 0.9.4 F2：按 host 记录「已提交过一次性 MCIM 备源预检」的标记，避免并发下重复提交。
@@ -250,7 +243,7 @@ public final class FileFetch {
 
     /**
      * 0.9.4：带可调策略的下载重载。{@link Options} 只控制本轮竞速首字节预算、MCIM 备源开关
-     * 与兜底线路；F1 复用类级单例 {@link #RACE_CLIENT}，F2 对 MCIM 备源做一次性惰性短路，
+     * 与兜底线路；F1 复用全仓单例 {@link TurboNet#client()}，F2 对 MCIM 备源做一次性惰性短路，
      * F4 的强制直连重试轮在此「换线路」。
      *
      * <p>0.9.2 r4 的「首字节前不串行 await 任何前置」红线继续保留：F2 的预检是异步的，
@@ -281,7 +274,7 @@ public final class FileFetch {
         // 走 RaceFetch.race 的单源退化分支，后续文件不再每文件白发一次注定 302 回官方的 MCIM GET。
         String secondary = resolveSecondary(url, opt);
 
-        // 0.9.4 F4：强制直连重试轮——跳过双源竞速（竞速用的 RACE_CLIENT 挂的是自动选路 selector，
+        // 0.9.4 F4：强制直连重试轮——跳过双源竞速（竞速用的 TurboNet.client() 挂的是自动选路 selector，
         // 换不了线路），直接走官方单源兜底链路并强制 NO_PROXY，真正换一条线路；不新建 client。
         if (opt.routeOverride() == Proxy.NO_PROXY) {
             boolean ok = tryDownload(url, target, part, sha1, sha512, cancelled, on,
@@ -294,14 +287,14 @@ public final class FileFetch {
             return false;
         }
 
-        // 0.9.4 F1：复用类级单例 RACE_CLIENT（HTTP/1.1 + ProxyRoute.selector() + Redirect.NEVER），
+        // 1.6：共享 {@link TurboNet#client()}（HTTP/1.1 + ProxyRoute.selector() + Redirect.NEVER），
         // 不再每文件 newClient；HttpClient 线程安全，RaceFetch.neverRedirectClient 对它直接 return。
         RaceFetch.Winner w = null;
         try {
             // 双源并发竞速：主源 = 官方 URL 原样，备源 = MCIM（可能为 null → 单源退化）；
             // firstByteMs 由 Options 决定（整合包快通道更短，慢文件更早进兜底），
             // 绝不改 GameDownloader.RACE_FIRST_BYTE_MS 全局常量。
-            w = RaceFetch.race(url, secondary, 6000, opt.firstByteMs(), RACE_CLIENT);
+            w = RaceFetch.race(url, secondary, 6000, opt.firstByteMs(), raceClient());
         } catch (IOException ex) {
             System.err.println("[fetch] 双源竞速没拿到有效响应，转官方单源兜底: " + url
                     + "（" + ex.getMessage() + "）");
@@ -397,9 +390,13 @@ public final class FileFetch {
                 && !isMcimHost(winnerUrl);
         if (ranged) {
             // 胜出 URL 另开 Range 连接分片；Winner 自带整文件流此档不用（由 download() 的 finally 关闭）。
-            SegResult r = fetchSegmented(winnerUrl, part, total, cancelled, on, new Attempt(false), null);
+            // 1.6：竞速胜出源（record Winner）不携带 ETag/Last-Modified，且 RaceFetch 是红线文件不能动
+            // → 只在「磁盘上已有 sidecar（上次确实没下完）」时才补一次 HEAD 取凭据；全新下载零额外开销。
+            // sha1 一定会传进去并记进 sidecar：即便没有 ETag，同 URL + 同长度 + 同 sha1 也足以判定可续。
+            SegResult r = fetchSegmented(winnerUrl, part, total, cancelled, on, new Attempt(false),
+                    null, resumeValidator(winnerUrl, part, null), sha1, sha512);
             if (r == SegResult.OK) {
-                return verifyByRead(part, sha1, sha512);
+                return true;   // 1.6：合并 + 哈希校验已在 SegmentStore.commit 内做完
             }
             if (r == SegResult.FALLBACK) {
                 return raceStream(w, part, total, sha1, sha512, cancelled, on);
@@ -412,6 +409,23 @@ public final class FileFetch {
     /** 胜出 URL 是否落在 MCIM 镜像域（该域文件分发常 302 回官方，且不宜分片）。 */
     private static boolean isMcimHost(String url) {
         return url != null && url.contains("mod.mcimirror.top");
+    }
+
+    /**
+     * 1.6：竞速胜出源的「续传凭据」——只在磁盘上确实留着上次的 sidecar 时才花一次 HEAD。
+     *
+     * <p>为什么要这么绕：{@link RaceFetch.Winner} 是 record 且 {@code RaceFetch} 属本轮红线
+     * （逐字不改），拿不到胜出响应的 ETag。全新下载时没有可续的残片，装配 validator 的 HEAD
+     * 就是纯浪费（每个文件多一次往返）；只有「上次没下完」才值得为「能不能续」付这一次探测。
+     */
+    private static com.mclauncher.turbo.SegmentStore.Validator resumeValidator(String url, Path part,
+                                                                             Proxy forceProxy) {
+        Path sidecar = part.resolveSibling(part.getFileName() + ".part.json");
+        if (!Files.exists(sidecar)) {
+            return null;
+        }
+        Probe p = probe(url, forceProxy);
+        return p == null ? null : p.validator();
     }
 
     /**
@@ -538,9 +552,11 @@ public final class FileFetch {
         boolean proxied = forceProxy == null ? ProxyRoute.isProxied(url) : (forceProxy != Proxy.NO_PROXY);
         boolean ranged = !proxied && probe != null && probe.acceptRanges && total > SEGMENT_MIN;
         if (ranged) {
-            SegResult r = fetchSegmented(url, part, total, cancelled, on, ctx, forceProxy);
+            SegResult r = fetchSegmented(url, part, total, cancelled, on, ctx, forceProxy,
+                    probe.validator(), sha1, sha512);
             if (r == SegResult.OK) {
-                return verifyByRead(part, sha1, sha512);
+                // 1.6 步 4：成功出口 = SegmentStore.commit 已校验并原子改名，不再二次整文件重读
+                return true;
             }
             if (r == SegResult.FALLBACK) {
                 // 服务端嘴上说支持 Range 实际不认（罕见）→ 整文件单流兜底
@@ -660,7 +676,10 @@ public final class FileFetch {
             long total = conn.getContentLengthLong();
             String ar = conn.getHeaderField("Accept-Ranges");
             boolean acceptRanges = ar != null && ar.toLowerCase(Locale.ROOT).contains("bytes");
-            return new Probe(total, acceptRanges);
+            // 1.6：ETag / Last-Modified 是跨进程续传的凭据——没有它们，SegmentStore 只能全清重下
+            String etag = conn.getHeaderField("ETag");
+            String lastModified = conn.getHeaderField("Last-Modified");
+            return new Probe(total, acceptRanges, etag, lastModified);
         } catch (IOException | RuntimeException ex) {
             return null;
         } finally {
@@ -673,9 +692,18 @@ public final class FileFetch {
     private static final class Probe {
         final long total;
         final boolean acceptRanges;
-        Probe(long total, boolean acceptRanges) {
+        /** 1.6：续传凭据（可为空——没有就退化成不可续）。 */
+        final String etag;
+        final String lastModified;
+        Probe(long total, boolean acceptRanges, String etag, String lastModified) {
             this.total = total;
             this.acceptRanges = acceptRanges;
+            this.etag = etag;
+            this.lastModified = lastModified;
+        }
+
+        com.mclauncher.turbo.SegmentStore.Validator validator() {
+            return new com.mclauncher.turbo.SegmentStore.Validator(etag, lastModified, total);
         }
     }
 
@@ -685,32 +713,44 @@ public final class FileFetch {
      */
     private static SegResult fetchSegmented(String url, Path part, long total,
                                           AtomicBoolean cancelled, ProgressListener on, Attempt ctx,
-                                          Proxy forceProxy) {
+                                          Proxy forceProxy,
+                                          com.mclauncher.turbo.SegmentStore.Validator validator,
+                                          String sha1, String sha512) {
         int segments = (int) Math.min(MAX_SEGMENTS, Math.max(1, total / SEGMENT_MIN));
-        // 先按总长截断/预扩，避免上一轮失败留下的残片干扰本轮
-        try (SeekableByteChannel trunc = Files.newByteChannel(part,
-                StandardOpenOption.CREATE, StandardOpenOption.WRITE,
-                StandardOpenOption.TRUNCATE_EXISTING)) {
-            trunc.truncate(total);
+        // ★1.6：落盘交给 SegmentStore —— 每段一个 <part>.part.N + sidecar，追加写。
+        // validator 传真实 ETag/Last-Modified，是为了「同一个文件下次启动还能接着下」；
+        // sha1 一并记进 sidecar，作为没有 ETag 时的第二种「同一份文件」凭据。
+        final com.mclauncher.turbo.SegmentStore store;
+        try {
+            store = com.mclauncher.turbo.SegmentStore.open(url, part, total, segments, sha1, validator);
         } catch (IOException ex) {
             return SegResult.FAIL;
         }
-        AtomicLong done = new AtomicLong(0);
+        final int parts = store.parts();
+        long haveInit = 0;
+        for (int i = 0; i < parts; i++) {
+            haveInit += store.have(i);
+        }
+        AtomicLong done = new AtomicLong(haveInit);
         AtomicLong lastEmit = new AtomicLong(0);
-        CountDownLatch latch = new CountDownLatch(segments);
-        List<SegResult> results = new ArrayList<>(segments);
-        for (int i = 0; i < segments; i++) {
+        CountDownLatch latch = new CountDownLatch(parts);
+        List<SegResult> results = new ArrayList<>(parts);
+        for (int i = 0; i < parts; i++) {
             results.add(SegResult.FAIL);
         }
-        for (int i = 0; i < segments; i++) {
-            final long from = total * i / segments;
-            final long to = total * (i + 1) / segments - 1;
+        for (int i = 0; i < parts; i++) {
+            // 本段已有字节（续传命中）→ 只补剩下的那一截
+            final long from = store.start(i) + store.have(i);
+            final long to = store.end(i);
             final int idx = i;
-            SEGMENT_POOL.execute(() -> {
+            // 1.6：段任务提交到全仓唯一的下载池（内容车道），并发由车道配额统一收紧
+            TurboScheduler.execute(TurboScheduler.Lane.MOD, () -> {
                 SegResult r = SegResult.FAIL;
                 try {
-                    r = fetchSegment(url, part, from, to, done, total, cancelled, on, lastEmit, ctx,
-                            forceProxy);
+                    r = from > to
+                            ? SegResult.OK        // 这一段上次已经下满，不发请求
+                            : fetchSegment(url, store, idx, from, to, done, total, cancelled, on,
+                                    lastEmit, ctx, forceProxy);
                 } catch (RuntimeException ex) {
                     System.err.println("[fetch] 第 " + from + " 段异常: " + ex);
                 }
@@ -754,25 +794,59 @@ public final class FileFetch {
             } catch (InterruptedException ex) {
                 Thread.currentThread().interrupt();
             }
+            // 1.6 步 4：取消 / 超时出口不留半成品（账本 + 段一并清掉），保证「零残留」
+            store.discard();
             return SegResult.FAIL;
         }
         if (cancelled != null && cancelled.get()) {
+            store.discard();
             return SegResult.FAIL;
         }
         boolean anyFallback = false;
+        boolean anyFail = false;
         for (SegResult r : results) {
             if (r == SegResult.FAIL) {
-                return SegResult.FAIL;
-            }
-            if (r == SegResult.FALLBACK) {
+                anyFail = true;
+            } else if (r == SegResult.FALLBACK) {
                 anyFallback = true;
             }
         }
-        return anyFallback ? SegResult.FALLBACK : SegResult.OK;
+        if (anyFallback) {
+            // 服务端不认 Range（回 200）：账本已 markSingle，整文件改单流重写，
+            // 段文件与 sidecar 必须清掉（否则违反「零残留」）
+            store.discard();
+            return SegResult.FALLBACK;
+        }
+        if (anyFail) {
+            // 不 discard：段文件留着，下一次同 URL 可直接续传
+            return SegResult.FAIL;
+        }
+        long have = 0;
+        for (int i = 0; i < parts; i++) {
+            have += store.have(i);
+        }
+        if (have != total) {
+            System.err.println("[fetch] 分段合计 " + have + " / " + total + " 字节，当没下");
+            return SegResult.FAIL;
+        }
+        try {
+            // 1.6 步 4：合并 → 校 sha → 原子改名 → 删段 → 删 sidecar，全部由 SegmentStore 收口。
+            // 校验失败时 commit 已自己 discard（不留 *.part*），这里只需把失败原因写成可读文案，
+            // 上层照旧走「删半成品 + 重试」；不再整文件重读一遍 verifyByRead。
+            if (!store.commit(sha1, sha512)) {
+                markFailure("文件校验没过（哈希不符），可能下到残包或被替换");
+                return SegResult.FAIL;
+            }
+        } catch (IOException ex) {
+            store.discard();
+            return SegResult.FAIL;
+        }
+        return SegResult.OK;
     }
 
     /** 下载并写入 [from, to] 这一段。 */
-    private static SegResult fetchSegment(String url, Path part, long from, long to,
+    private static SegResult fetchSegment(String url, com.mclauncher.turbo.SegmentStore store, int idx,
+                                        long from, long to,
                                         AtomicLong done, long total, AtomicBoolean cancelled,
                                         ProgressListener on, AtomicLong lastEmit, Attempt ctx,
                                         Proxy forceProxy) {
@@ -780,6 +854,8 @@ public final class FileFetch {
             if ((cancelled != null && cancelled.get()) || ctx.slowAbort.get()) {
                 return SegResult.FAIL;
             }
+            // 1.6：这一段是一条真实在飞的连接，从这里取一个名额；拿不到就等（不占用提交线程）
+            TurboScheduler.Ticket slot = TurboScheduler.acquire(TurboScheduler.Lane.MOD);
             HttpURLConnection conn = null;
             try {
                 conn = openResolved(url, "GET", from, to, true, forceProxy);
@@ -787,7 +863,13 @@ public final class FileFetch {
                 if (code == 206) {
                     // 正常分片响应
                 } else if (code == 200) {
-                    // 服务端忽略 Range、吐了整文件——各段都会冲突，整体退化为单流
+                    // 1.6 步 5：服务端忽略 Range、吐了整文件——账本退化成 single（删段 + 记 mode=single），
+                    // 由上层改单流写一次，绝不重复写
+                    try {
+                        store.markSingle();
+                    } catch (IOException ex) {
+                        System.err.println("[fetch] 退化整文件失败: " + ex);
+                    }
                     return SegResult.FALLBACK;
                 } else if (code == 429) {
                     // 0.9.9 r6：限流不按普通失败急促重试——登记服务端 Retry-After 退避，
@@ -799,24 +881,30 @@ public final class FileFetch {
                     throw new IOException("服务器不支持分片（HTTP " + code + "）");
                 }
                 try (InputStream in = conn.getInputStream();
-                     SeekableByteChannel ch = Files.newByteChannel(part,
-                             StandardOpenOption.CREATE, StandardOpenOption.WRITE)) {
-                    ch.position(from);
+                     java.io.OutputStream out = store.append(idx)) {
                     byte[] buffer = new byte[BUF];
                     int n;
+                    long segBytes = 0L;
+                    long segStartNanos = System.nanoTime();
                     while ((n = in.read(buffer)) > 0) {
                         if ((cancelled != null && cancelled.get()) || ctx.slowAbort.get()) {
                             return SegResult.FAIL;
                         }
-                        ch.write(ByteBuffer.wrap(buffer, 0, n));
+                        out.write(buffer, 0, n);
+                        segBytes += n;
                         long nd = done.addAndGet(n);
                         long now = System.currentTimeMillis();
                         long prev = lastEmit.get();
                         if (on != null && now - prev >= THROTTLE_MS
                                 && lastEmit.compareAndSet(prev, now)) {
-                            on.onProgress(nd, total);
+                            // 续传时 done 的初值就是已完成字节，四段并发累加可能略微越过 total，
+                            // 对外只报不超过 total 的进度
+                            on.onProgress(Math.min(nd, total), total);
                         }
                     }
+                    // 1.6：这一段真读完了 → 记一笔吞吐（限速链路上这才是「并发该多大」的证据）
+                    ThroughputMeter.note(segBytes, System.nanoTime() - segStartNanos,
+                            TurboScheduler.Lane.MOD);
                 }
                 return SegResult.OK;
             } catch (IOException ex) {
@@ -835,6 +923,7 @@ public final class FileFetch {
                 if (conn != null) {
                     conn.disconnect();
                 }
+                slot.close();
             }
         }
         return SegResult.FAIL;
@@ -847,6 +936,8 @@ public final class FileFetch {
                                       Proxy forceProxy) {
         MessageDigest d512 = newDigest("SHA-512");
         MessageDigest d1 = newDigest("SHA-1");
+        // 1.6：整文件单流同样是一条真实连接，取一个名额再发请求
+        TurboScheduler.Ticket slot = TurboScheduler.acquire(TurboScheduler.Lane.MOD);
         HttpURLConnection conn = null;
         try {
             conn = openResolved(url, "GET", 0, 0, true, forceProxy);
@@ -873,6 +964,7 @@ public final class FileFetch {
                 long done = 0;
                 long lastReport = 0;
                 long lastCheck = System.currentTimeMillis();
+                long streamStartNanos = System.nanoTime();
                 int n;
                 while ((n = in.read(buffer)) > 0) {
                     if (cancelled != null && cancelled.get()) {
@@ -904,6 +996,9 @@ public final class FileFetch {
                 if (on != null) {
                     on.onProgress(done, total);
                 }
+                // 1.6：整文件读完 → 记一笔吞吐
+                ThroughputMeter.note(done, System.nanoTime() - streamStartNanos,
+                        TurboScheduler.Lane.MOD);
             }
             return verifyByDigest(d1, d512, sha1, sha512);
         } catch (IOException ex) {
@@ -917,6 +1012,7 @@ public final class FileFetch {
             if (conn != null) {
                 conn.disconnect();
             }
+            slot.close();
         }
     }
 
