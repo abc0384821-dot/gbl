@@ -1,3 +1,12 @@
+/*
+ * 【第三方代码声明】本文件包含移植自 HMCL（Hello Minecraft! Launcher，
+ * https://github.com/HMCL-dev/HMCL）的代码，版权归 HMCL 作者与贡献者所有，
+ * 依 GNU GPL v3 分发，并附带其依 GPLv3 第 7 条声明的附加条款：
+ *   1) 分发修改版须以合理方式更改软件名称或版本号以示区别（§7(c)）；
+ *   2) 不得移除软件中显示的版权声明（§7(b)）。
+ * GBL 自身的修改同样依 GNU GPL v3 分发。整体许可证与全部第三方声明见
+ * 仓库根目录的 LICENSE / NOTICE / THIRD_PARTY_LICENSES.md。
+ */
 package com.mclauncher;
 
 import java.util.ArrayList;
