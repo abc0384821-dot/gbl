@@ -1,11 +1,13 @@
 package com.mclauncher;
 
+import com.mclauncher.turbo.TurboNet;
+import com.mclauncher.turbo.TurboScheduler;
+
 import java.io.BufferedInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.URI;
-import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
@@ -24,8 +26,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.Callable;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
@@ -65,12 +65,15 @@ public final class JavaInstaller {
     private static final Path RUNTIME_ROOT =
             Paths.get(System.getProperty("user.home"), ".gbl", "runtimes");
 
-    /** 共享 HttpClient：HTTP/1.1、跟随 302。连接超时压到 6 秒——连不上就赶紧换源，别干等。 */
-    private static final HttpClient CLIENT = HttpClient.newBuilder()
-            .version(HttpClient.Version.HTTP_1_1)
-            .connectTimeout(Duration.ofSeconds(6))
-            .followRedirects(HttpClient.Redirect.NORMAL)
-            .build();
+    /**
+     * 1.6：不再自建 client，统一走 {@link TurboNet#client()}（HTTP/1.1 + 代理选路 + 6s 连接超时）。
+     *
+     * <p>唯一的差别是它的重定向策略是 {@code NEVER}（全仓统一口径：3xx 由调用方自己跟，
+     * 这样才能拿到签名后的最终直链）。补 Java 走的是各家镜像的 zip 直链，302 到 CDN 是常态，
+     * 所以这里用一个最多 {@value #MAX_REDIRECTS} 跳的手动跟随（{@link #sendFollowing}），
+     * 行为与原来的 {@code Redirect.NORMAL} 一致，只是把控制权收了回来。
+     */
+    private static final int MAX_REDIRECTS = 3;
 
     private static final String USER_AGENT = "GBL-Launcher/1.1.3";
 
@@ -219,6 +222,61 @@ public final class JavaInstaller {
 
     // ---------------------------------------------------------------- 下载
 
+    /**
+     * 发一次 GET 并手动跟随最多 {@value #MAX_REDIRECTS} 跳 3xx。
+     *
+     * <p>为什么不用 {@code Redirect.NORMAL}：全仓的 client 是 {@code Redirect.NEVER}
+     * （统一口径——竞速链路必须拿到跟完 302 之后的签名直链）。这里自己跟，跳法、跳数、超时
+     * 都在自己手里：每一跳沿用原请求的方法 / 超时 / 头（{@code Range} 这种也要带过去），
+     * 中转那一跳的响应体立刻关掉，不白占连接。
+     */
+    private static HttpResponse<InputStream> sendFollowing(HttpRequest request)
+            throws IOException, InterruptedException {
+        HttpRequest current = request;
+        for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
+            HttpResponse<InputStream> response =
+                    TurboNet.client().send(current, HttpResponse.BodyHandlers.ofInputStream());
+            int code = response.statusCode();
+            if (code < 300 || code >= 400 || hop == MAX_REDIRECTS) {
+                return response;
+            }
+            String location = response.headers().firstValue("Location").orElse(null);
+            response.body().close();   // 中转响应没有内容，先关再走下一跳
+            if (location == null || location.isBlank()) {
+                throw new IOException("重定向缺少 Location: HTTP " + code + " " + current.uri());
+            }
+            URI next = current.uri().resolve(location.trim());
+            HttpRequest.Builder builder = HttpRequest.newBuilder(next);
+            current.timeout().ifPresent(builder::timeout);
+            builder.method(current.method(),
+                    current.bodyPublisher().orElse(HttpRequest.BodyPublishers.noBody()));
+            current.headers().map().forEach((name, values) -> {
+                if (name.equalsIgnoreCase("Host") || name.equalsIgnoreCase("Content-Length")) {
+                    return;   // JDK 不允许手动设置这两个头
+                }
+                for (String value : values) {
+                    builder.header(name, value);
+                }
+            });
+            current = builder.build();
+        }
+        throw new IOException("重定向超过 " + MAX_REDIRECTS + " 跳: " + request.uri());
+    }
+
+    /** 把一批任务提交到统一调度面（java 车道），返回与入参同序的 Future。 */
+    private static <T> List<Future<T>> submitAll(List<Callable<T>> tasks) {
+        List<Future<T>> futures = new ArrayList<>(tasks.size());
+        for (Callable<T> task : tasks) {
+            futures.add(TurboScheduler.submit(TurboScheduler.Lane.JAVA, task));
+        }
+        return futures;
+    }
+
+    /** 到截止时间还剩多少纳秒（至少 1ns，避免 get 传 0 变成「不等待」）。 */
+    private static long remainingNanos(long deadlineNanos) {
+        return Math.max(1L, deadlineNanos - System.nanoTime());
+    }
+
     /** 下载到唯一命名的临时 zip；成功返回临时文件路径，失败抛异常（临时文件不删）。 */
     private static Path download(String url, int major, long stamp, Progress progress)
             throws IOException, InterruptedException {
@@ -227,8 +285,7 @@ public final class JavaInstaller {
                 .header("User-Agent", USER_AGENT)
                 .GET()
                 .build();
-        HttpResponse<InputStream> response = CLIENT.send(request,
-                HttpResponse.BodyHandlers.ofInputStream());
+        HttpResponse<InputStream> response = sendFollowing(request);
         if (response.statusCode() / 100 != 2) {
             throw new IOException("下载服务器返回 " + response.statusCode());
         }
@@ -352,18 +409,21 @@ public final class JavaInstaller {
     private static List<String> resolveZipNamesInParallel(List<DownloadSource> sources,
                                                           int major, String os, String arch) {
         List<String> result = new ArrayList<>();
-        ExecutorService pool = Executors.newFixedThreadPool(Math.max(2, sources.size()));
+        List<Callable<String>> tasks = new ArrayList<>();
+        for (DownloadSource src : sources) {
+            tasks.add(() -> resolveZipName(src, major, os, arch));
+        }
+        // 1.6：并行探测提交到统一调度面（java 车道），不再是本方法自建一个池；
+        // 「4 秒内收不完就放弃慢源」的语义由下面的统一截止时间兑现（等价于原来的 invokeAll 超时）。
+        List<Future<String>> futures = submitAll(tasks);
         try {
-            List<Callable<String>> tasks = new ArrayList<>();
-            for (DownloadSource src : sources) {
-                tasks.add(() -> resolveZipName(src, major, os, arch));
-            }
-            List<Future<String>> futures = pool.invokeAll(tasks, 4, TimeUnit.SECONDS);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4);
             for (int i = 0; i < futures.size(); i++) {
                 String name;
                 try {
-                    name = futures.get(i).get();
+                    name = futures.get(i).get(remainingNanos(deadline), TimeUnit.NANOSECONDS);
                 } catch (Exception ex) {
+                    futures.get(i).cancel(true);
                     name = null;   // 这个源没赶上，跳过
                 }
                 if (name != null && !name.isEmpty()) {
@@ -374,10 +434,10 @@ public final class JavaInstaller {
                     }
                 }
             }
-        } catch (InterruptedException ex) {
-            Thread.currentThread().interrupt();
         } finally {
-            pool.shutdownNow();
+            for (Future<String> f : futures) {
+                f.cancel(true);   // 已完成的无副作用；没跑完的不再占车道
+            }
         }
         return result;
     }
@@ -392,16 +452,20 @@ public final class JavaInstaller {
                     .header("User-Agent", USER_AGENT)
                     .GET()
                     .build();
-            HttpResponse<String> response = CLIENT.send(request,
-                    HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            HttpResponse<InputStream> response = sendFollowing(request);
             if (response.statusCode() / 100 != 2) {
+                response.body().close();
                 return null;
+            }
+            String text;
+            try (InputStream in = response.body()) {
+                text = new String(in.readAllBytes(), StandardCharsets.UTF_8);
             }
             Pattern pattern = official
                     ? Pattern.compile("\"link\"\\s*:\\s*\"[^\"]*?/([^\"/]+\\.zip)\"")
                     : Pattern.compile("OpenJDK" + major + "U-jre_[^\"'<>\\s]+\\.zip",
                             Pattern.CASE_INSENSITIVE);
-            Matcher matcher = pattern.matcher(response.body());
+            Matcher matcher = pattern.matcher(text);
             String last = null;
             while (matcher.find()) {
                 last = official ? matcher.group(1) : matcher.group();
@@ -421,18 +485,20 @@ public final class JavaInstaller {
         if (candidates.size() <= 1) {
             return candidates;
         }
-        ExecutorService pool = Executors.newFixedThreadPool(Math.min(6, candidates.size()));
+        List<Callable<Ranked>> tasks = new ArrayList<>();
+        for (Ranked candidate : candidates) {
+            tasks.add(() -> probeOne(candidate));
+        }
+        // 1.6：同上去统一池；原来的「最多 6 条并发」由 java 车道的配额收紧，
+        // 「5 秒内收不完就按不可用排最后」由统一截止时间兑现。
+        List<Future<Ranked>> futures = submitAll(tasks);
         try {
-            List<Callable<Ranked>> tasks = new ArrayList<>();
-            for (Ranked candidate : candidates) {
-                tasks.add(() -> probeOne(candidate));
-            }
             List<Ranked> probed = new ArrayList<>();
-            List<Future<Ranked>> futures = pool.invokeAll(tasks, 5, TimeUnit.SECONDS);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
             for (int i = 0; i < futures.size(); i++) {
                 Ranked ranked;
                 try {
-                    ranked = futures.get(i).get();
+                    ranked = futures.get(i).get(remainingNanos(deadline), TimeUnit.NANOSECONDS);
                 } catch (Exception ex) {
                     // 探测超时也不丢候选：按不可用排到最后，正式下载时仍会试
                     ranked = new Ranked(candidates.get(i).url(), candidates.get(i).name(),
@@ -450,11 +516,10 @@ public final class JavaInstaller {
             }
             System.out.println(log);
             return probed;
-        } catch (InterruptedException ex) {
-            Thread.currentThread().interrupt();
-            return candidates;
         } finally {
-            pool.shutdownNow();
+            for (Future<Ranked> f : futures) {
+                f.cancel(true);
+            }
         }
     }
 
@@ -468,8 +533,7 @@ public final class JavaInstaller {
                     .header("User-Agent", USER_AGENT)
                     .GET()
                     .build();
-            HttpResponse<InputStream> response = CLIENT.send(request,
-                    HttpResponse.BodyHandlers.ofInputStream());
+            HttpResponse<InputStream> response = sendFollowing(request);
             response.body().close();   // 只要响应头，正文一字节都不多读
             int status = response.statusCode();
             if (status == 200 || status == 206) {
