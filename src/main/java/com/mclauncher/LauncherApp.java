@@ -13,10 +13,10 @@ import java.nio.file.Path;
 public class LauncherApp extends Application {
 
     /** 版本号。界面状态栏与打包脚本的 APP_VERSION 都以此为准，改版本只改这一处。 */
-    public static final String VERSION = "1.6.2";
+    public static final String VERSION = "1.6.3";
 
     /** 构建批次号。用于自动更新判断新旧，用户无需关心。 */
-    public static final String BUILD = "1.6.2";
+    public static final String BUILD = "1.6.3";
 
     /** 界面展示版本号：带 v 前缀的完整版本号（如 v1.0.1），窗口标题与状态栏都用它。 */
     public static final String DISPLAY_VERSION = "v" + VERSION;
@@ -550,6 +550,12 @@ public class LauncherApp extends Application {
     public static final String FP_1_6_2 = "GBL 1.6.2 整体GPLv3·包内licenses全文·HMCL移植声明·出厂恒单流";
     static { System.err.println("[app] " + FP_1_6_2); }
 
+    /** 1.6.3：修复「增量包带 licenses/ 后自动更新全线装不上」——安装器的已知根目录加上 licenses，
+     * 混写闸门不再把随附许可证当成 GBL/GBL 影子前缀；本机判据同时提成可打靶的纯函数。
+     * 独立真实字符串常量（进 class 常量池），历史指纹一条不删不改。勿改这串字。 */
+    public static final String FP_1_6_3 = "GBL 1.6.3 增量包licenses认作安装根·混写闸门不再误杀·更新判据可打靶";
+    static { System.err.println("[app] " + FP_1_6_3); }
+
     private static final double MIN_WIDTH = 680;
     private static final double MIN_HEIGHT = 460;
 
@@ -584,15 +590,15 @@ public class LauncherApp extends Application {
             // 本类在 com.mclauncher 包内，Platform 必须写全限定 javafx.application.Platform，
             // 裸写会被解析成 com.mclauncher.Platform 导致编译失败。
             javafx.application.Platform.setImplicitExit(false);
-            initAndShowStage(primaryStage);
+            initAndShowStage(primaryStage, false);
             return;
         }
 
         // 正常启动：同样关掉 implicitExit，保证「关闭到托盘」与托盘菜单弹出/收起都不会误退出进程。
         javafx.application.Platform.setImplicitExit(false);
-        ShellView opened = initAndShowStage(primaryStage);
-        // 1.5.5：打开启动器就播 GBL 开场（静默/托盘唤回不播，别让用户白等）。
-        if (opened != null) opened.playOpeningSplash();
+        ShellView opened = initAndShowStage(primaryStage, true);
+        // 1.6.4：开场层已经在 show() 之前挂好了，这里只负责「首屏稳 160ms 之后起表」。
+        if (opened != null) opened.startOpeningSplash();
     }
 
     /**
@@ -629,8 +635,11 @@ public class LauncherApp extends Application {
     /**
      * 装配并显示主窗口：代理探测 / 索引回填 / 场景 / 自动更新检查都在这里。
      * 正常启动与静默启动共用这一条路径，避免逻辑分叉；成功后才把 uiInitialized 置位（C5 懒建失败可重试）。
+     *
+     * @param withOpeningSplash 是否播「打开启动器」开场。静默启动（--silent）传 false：
+     *                          开机自启不该先给用户看 1.2 秒动画，那条路径也不调任何新方法。
      */
-    private static ShellView initAndShowStage(Stage stage) {
+    private static ShellView initAndShowStage(Stage stage, boolean withOpeningSplash) {
         // 出海域名（Modrinth / CurseForge / GitHub / 各 maven）在后台先测一次线路：
         // 本机实测 cdn.modrinth.com 直连 13.6 KB/s、走 Clash 混合口 2.06 MB/s，差 150 倍。
         // 只影响这些域名，微软登录 / Mojang / BMCLAPI 仍按原样直连。
@@ -656,6 +665,12 @@ public class LauncherApp extends Application {
         stage.setMinWidth(MIN_WIDTH);
         stage.setMinHeight(MIN_HEIGHT);
         stage.centerOnScreen();
+        // 1.6.4：开场层必须在 show() 之前挂进场景——否则第一帧先画出完整主界面，
+        // 下一帧才盖上黑底，30fps 录屏里就是「3.13s 完整界面 / 3.17s 变黑」那一闪。
+        // 只在正常启动挂：静默启动不给用户看开场。
+        if (withOpeningSplash) {
+            shell.prepareOpeningSplash();
+        }
         stage.show();
         // 1.4.7：加载层已在 createScene 末尾显示，窗口第一帧就看得见；show 之后投一个 hide，
         // 覆盖 show 前后用户真正看得见的初始化窗口。300ms 最短显示由组件内部兜底，不阻塞 FX 线程。
@@ -814,7 +829,8 @@ public class LauncherApp extends Application {
         // C5：懒建失败可重试 —— initAndShowStage 成功后才会把 uiInitialized 置 true，
         // 失败就保持 false，下次点托盘再试，不再「先置位后初始化」把窗口卡死。
         try {
-            initAndShowStage(primaryStage);
+            // 托盘唤回才懒建窗口：与静默路径同款，不播开场（用户是在等窗口出来，不是在看品牌）。
+            initAndShowStage(primaryStage, false);
             TraySupport.removeIcon();
         } catch (Throwable ex) {
             uiInitialized = false;
