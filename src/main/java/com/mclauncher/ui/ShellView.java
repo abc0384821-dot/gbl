@@ -380,6 +380,12 @@ public final class ShellView implements UpdateController.UpdateUi {
 
     private final BorderPane root = new BorderPane();
     private StackPane shell;
+    /**
+     * 1.6.4：顶栏原先只是 {@code createScene} 里的局部变量。启动动画要按它的真实高度留边
+     * （{@code StackPane.setMargin}），让顶栏在开场 1.2s 里也可见、可拖、可关，
+     * 所以提升成字段；null 表示场景还没建完（此时动画不该被请求）。
+     */
+    private HBox appBar;
     private final Rectangle frameClip = new Rectangle();
     private final VBox nav = new VBox(6);
     private final Region navSpacer = new Region();
@@ -1180,7 +1186,7 @@ public final class ShellView implements UpdateController.UpdateUi {
         CoverCodecs.install();
         // 托盘那一路要拿 stage 把窗口叫回来（收进托盘时只是 hide，没销毁）
         this.stage = stage;
-        HBox appBar = buildAppBar(stage);
+        appBar = buildAppBar(stage);
         buildNav();
         buildLower();
         buildPages();
@@ -12928,8 +12934,11 @@ public final class ShellView implements UpdateController.UpdateUi {
         // 旧逻辑只从主安装文件推 loader；主文件没带 loader token 时 loader=null，
         // resolveAutoDepTarget 的 `loader == null || ...` 让过滤恒真，会选错加载器的前置。
         // 主文件 loader 保留作辅助：当前游戏读不到加载器（原版 / 读盘失败）时仍用它。
+        // 1.6.4：以「被安装对象自身」的加载器为准；自身读不到（整合包/元数据缺 token）才退当前游戏。
+        // 1.4.1 那次反转是为了防 loader=null 让前置过滤恒真，保留 null 兜底即可；
+        // 无条件盖成游戏列表的加载器会让 Iris(fabric/26.4) 在选中 neoforge 时挑错 Sodium 那一份。
         LoaderType gameLoader = currentGameLoader();
-        if (gameLoader != null) {
+        if (loader == null) {
             loader = gameLoader;
         }
         DepTargetEnv env = new DepTargetEnv(mc, loader);
@@ -13347,15 +13356,25 @@ public final class ShellView implements UpdateController.UpdateUi {
         installConfirmAuto.setVisible(true);
         installConfirmAuto.setManaged(true);
         installConfirmAuto.setOnAction(e -> onAutoInstallDepsClicked());
-        // 1.5.4：老「安装」只装本体，是「漏装前置」的唯一漏口，因此退居兜底：
-        // 不露面、不占位，动作同样接到含前置链路（QA 钩子 fire 它也安全）。
+        // 1.5.4 曾把老「安装」藏起来防「漏装前置」；1.6.4 反转：用户明确需要「我只想装这一个」
+        // 的路径，主推仍是含前置，但本体入口要露出、不占位也不藏。
+        // 1.6.4：恢复可见的「安装」——只装当前这一个模组/整合包本体，不装前置。
+        // 主推仍是「安装（含前置）」；样式用 btn-ghost 与「取消」同款，避免两颗主色按钮打架。
         installConfirmOk = new Button("安装");
-        installConfirmOk.getStyleClass().add("btn-download");
+        installConfirmOk.getStyleClass().add("btn-ghost");
         installConfirmOk.setMinHeight(32);
         installConfirmOk.setMinWidth(78);
-        installConfirmOk.setVisible(false);
-        installConfirmOk.setManaged(false);
-        installConfirmOk.setOnAction(e -> onAutoInstallDepsClicked());
+        installConfirmOk.setVisible(true);
+        installConfirmOk.setManaged(true);
+        installConfirmOk.setOnAction(e -> {
+            InstallCtx ctx = installConfirmCtx;
+            Button btn = installConfirmBtn;
+            if (ctx == null) {
+                return;
+            }
+            closeInstallConfirm();                 // 必须先快照：它会清 ctx/btn
+            dispatchInstallConfirmed(ctx, btn, null);
+        });
         actions.getChildren().addAll(installConfirmCancel, installConfirmAuto, installConfirmOk);
 
         card.getChildren().addAll(installConfirmTitle, installConfirmVersionBar,
@@ -17321,15 +17340,49 @@ public final class ShellView implements UpdateController.UpdateUi {
      * <p>动画可点一下 / 按 Esc 跳过，收尾回调只跑一次——开场动画绝不耽搁启动。
      */
     /**
-     * 1.5.5：主窗口 show() 之后由 LauncherApp 调用——打开启动器就能看见 GBL 开场。
-     * 只播一次、点一下或 Esc 跳过、没有续跑回调，不阻塞任何初始化。
+     * 1.6.4：{@code stage.show()} <b>之前</b>调一次——只把开场层挂进 {@code shell}，<b>不启时间轴</b>。
+     *
+     * <p>旧顺序是「show() → 主界面先上屏 → 160ms 后才挂层」：30fps 录屏里 3.13s 那一帧是完整主界面、
+     * 3.17s 才变黑，就是「先闪一帧真界面，再播开场」的闪帧。提前挂层后首帧即开场，中间不再有裸界面帧。
+     *
+     * <p>顶栏一起传进去：{@link GblLaunchSplash#attach} 按它的真实高度留边距，开场期间顶栏仍在、
+     * 仍能拖能关——用户没有理由为了看 1.2 秒动画就失去窗口控制。
      */
-    public void playOpeningSplash() {
-        // 1.5.5：窗口刚 show 时清单回填 / 主题探测还在抢 FX 线程，先让首屏稳 160ms 再挂开场，
-        // 否则 1200ms 时间轴被掉帧吃掉（首轮实测 41.7fps，稳态 75.9fps）。160ms 肉眼仍是「打开即播」。
+    public void prepareOpeningSplash() {
+        if (shell == null) {
+            return;
+        }
+        GblLaunchSplash.attach(shell, appBar);
+    }
+
+    /**
+     * 1.5.5 / 1.6.4：{@code stage.show()} 之后调——层已挂好，先让首屏稳 160ms 再起表。
+     *
+     * <p>窗口刚 show 时清单回填 / 主题探测还在抢 FX 线程，直接起表会被掉帧吃掉
+     * （首轮实测 41.7fps，稳态 75.9fps）。这 160ms 里用户看到的是开场的静止首帧，不是主界面。
+     */
+    public void startOpeningSplash() {
         PauseTransition settle = new PauseTransition(Duration.millis(160));
-        settle.setOnFinished(e -> GblLaunchSplash.playOpening(shell));
+        settle.setOnFinished(e -> GblLaunchSplash.start(shell));
         settle.play();
+    }
+
+    /** 兼容入口：老的「一次调完」（探针 / 旧调用点）＝ 先挂层再起表。 */
+    public void playOpeningSplash() {
+        prepareOpeningSplash();
+        startOpeningSplash();
+    }
+
+    /** 1.6.4 探针：顶栏真实高度（px）。> 0 才能证明开场按顶栏留边生效。 */
+    public double appBarHeightForTests164() {
+        if (appBar == null) {
+            return 0.0;
+        }
+        double h = appBar.getLayoutBounds() == null ? 0.0 : appBar.getLayoutBounds().getHeight();
+        if (h <= 0) {
+            h = appBar.prefHeight(-1);
+        }
+        return h;
     }
 
     private void startGame() {
