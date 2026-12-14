@@ -1,9 +1,12 @@
 package com.mclauncher;
 
+import com.mclauncher.turbo.AssetEngine;
+import com.mclauncher.turbo.TurboConfig;
+import com.mclauncher.turbo.TurboNet;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
-import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
@@ -18,16 +21,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
-
-import com.mclauncher.turbo.AssetEngine;
-import com.mclauncher.turbo.TurboConfig;
 
 /**
  * 补下载一个版本缺的**资源**（assets，v0.4.9）。
@@ -53,38 +49,19 @@ import com.mclauncher.turbo.TurboConfig;
  */
 public final class AssetFetcher {
 
-    /** 同时下几个资源对象（0.9.2 r4：32→64，对齐 LauncherX 高并发；上万小对象并发拉满才有意义）。 */
-    private static final int PARALLEL = 64;
-    /** 单个对象最多试几次（0.9.2 r4：双源竞速已淘汰慢线，3→2）。 */
-    private static final int RETRY = 2;
-    /** 对外进度节流：每 {@value} 毫秒最多报一次，别让上万个小文件刷爆 UI。 */
-    private static final long THROTTLE_MS = 150L;
-    /** 0.9.2 r4：连接 / 读超时收紧（6s / 15s），双源竞速淘汰慢线后不再长超时硬等。 */
-    private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(6);
-    private static final Duration IO_TIMEOUT = Duration.ofSeconds(15);
-    /** 一轮最多等这么久；超时按「还缺」算，让上层说人话，别无限等下去。 */
-    private static final int WAIT_MINUTES = 12;
-
-    /** 0.9.2 r4 双源竞速预算（毫秒）：连接 6s / 首字节 8s，慢线当场淘汰。 */
+    /**
+     * 0.9.2 r4 双源竞速预算（毫秒）：连接 6s / 首字节 8s，慢线当场淘汰。
+     *
+     * <p>1.6：本类<b>不再持有线程池，也不再自建 client</b>——下载动作整段在
+     * {@code com.mclauncher.turbo.AssetEngine}（唯一池 + 车道配额），
+     * 索引竞速用全仓单例 {@code TurboNet.client()}。这里只剩「索引 / 缺什么 / essentials /
+     * 失败文案」这些语义，调用方一行都不用改。
+     */
     private static final int RACE_CONNECT_MS = 6000;
     private static final int RACE_FIRST_BYTE_MS = 8000;
-    /** 竞速专用 client：HTTP/1.1 + ProxyRoute 选路 + NEVER 重定向，共享一个实例复用连接池。 */
-    private static final HttpClient RACE_CLIENT = RaceFetch.newClient(RACE_CONNECT_MS);
 
     /** 官方资源 CDN：对象地址是 {@code <前两位>/<hash>}。 */
     private static final String OBJECT_CDN = "https://resources.download.minecraft.net/";
-
-    /** 保留的单源 client（已收紧连接超时）；0.9.2 r4 起下载主路径是 {@link #RACE_CLIENT} 竞速，此实例留作兼容。 */
-    private static final HttpClient CLIENT = HttpClient.newBuilder()
-            .connectTimeout(CONNECT_TIMEOUT)
-            .followRedirects(HttpClient.Redirect.NORMAL)
-            .build();
-
-    private static final ExecutorService POOL = Executors.newFixedThreadPool(PARALLEL, runnable -> {
-        Thread thread = new Thread(runnable, "gbl-asset");
-        thread.setDaemon(true);   // 资源线程绝不能拦住 JVM 退出
-        return thread;
-    });
 
     /** 一个待补的资源对象。 */
     public record Obj(String name, String hash, long size) {
@@ -92,14 +69,14 @@ public final class AssetFetcher {
         /**
          * 对象地址：官方 CDN 经 {@link Mirror#rewriteVanilla} 恒改写到 BMCLAPI（0.9.2 r2 起）。
          *
-         * <p>0.9.2 r4：实际下载已改由 {@link #downloadOne} 走 {@link Mirror#vanillaCandidates}
+         * <p>0.9.2 r4：实际下载已整段搬到 {@code AssetEngine}，它用 {@link Mirror#vanillaCandidates}
          * 双源竞速，本方法保留供兼容 / 指纹；{@code GBL_MIRROR=off} 时它是恒等函数、返回官方地址。
          */
         public String url() {
             return Mirror.rewriteVanilla(OBJECT_CDN + hash.substring(0, 2) + "/" + hash);
         }
 
-        /** 官方原址：{@link #downloadOne} 用它经 {@link Mirror#vanillaCandidates} 生成双源竞速候选。 */
+        /** 官方原址：{@code AssetEngine} 用它经 {@link Mirror#vanillaCandidates} 生成双源竞速候选。 */
         public String originUrl() {
             return OBJECT_CDN + hash.substring(0, 2) + "/" + hash;
         }
@@ -162,7 +139,7 @@ public final class AssetFetcher {
         RaceFetch.Winner w = null;
         try {
             w = RaceFetch.race(primary, secondary,
-                    RACE_CONNECT_MS, RACE_FIRST_BYTE_MS, RACE_CLIENT);
+                    RACE_CONNECT_MS, RACE_FIRST_BYTE_MS, TurboNet.client());
             byte[] body = w.stream().readAllBytes();
             if (body.length < 2) {
                 System.err.println("[asset] 资源索引内容异常（空体）");
@@ -204,6 +181,20 @@ public final class AssetFetcher {
      * 大小校验已经能挡住 0 字节 / 半截 / 错误页，字段缺失就跳过。
      */
     public static List<Obj> missing(String indexId, boolean forceFull) {
+        return scan(indexId, forceFull, !forceFull);
+    }
+
+    /**
+     * 1.6 T5：脏退出后的<b>后台补校</b>口径——信台账，只对「台账里没有 / 变了」的对象重算 sha1。
+     *
+     * <p>与 {@link #missing(String, boolean)} 的唯一区别就是信不信台账：用户点「手动校验」
+     * 时不信（要重新算一遍），自动补校时信。461 MB 里通常只有零星几个对象需要真读盘。
+     */
+    public static List<Obj> missingTrusting(String indexId) {
+        return scan(indexId, true, true);
+    }
+
+    private static List<Obj> scan(String indexId, boolean forceFull, boolean trustLedger) {
         List<Obj> out = new ArrayList<>();
         Path index = indexPath(indexId);
         if (!Files.isRegularFile(index)) {
@@ -236,7 +227,7 @@ public final class AssetFetcher {
                 out.add(obj);
                 continue;
             }
-            String problem = verifyExisting(file, obj, forceFull);
+            String problem = verifyExisting(file, obj, forceFull, trustLedger);
             if (problem != null) {
                 if (reported++ < 20) {
                     System.err.println("[asset] 「" + obj.name() + "」" + problem + "，重新下");
@@ -253,9 +244,9 @@ public final class AssetFetcher {
      * <p>0.9.2 r4 V3 快速放行：正常启动只按 size 判（在 + 非 0 + 与期望一致即放行），
      * <b>不逐个重算 SHA-1</b>——资源动辄 5221 个小对象，全量读一遍会把补资源拖死；
      * {@code forceFull}（异常退出 / 手动重校）才补一道 sha1。首次下载仍由
-     * {@link #tryDownload} 边下边算 sha1，完整性校验不丢。
+     * {@code AssetEngine} 边下边算 sha1（落盘后整读），完整性校验不丢。
      */
-    private static String verifyExisting(Path file, Obj obj, boolean forceFull) {
+    private static String verifyExisting(Path file, Obj obj, boolean forceFull, boolean trustLedger) {
         try {
             long actual = Files.size(file);
             if (actual == 0) {
@@ -264,8 +255,22 @@ public final class AssetFetcher {
             if (obj.size() > 0 && actual != obj.size()) {
                 return "大小对不上（" + actual + " / " + obj.size() + "）";
             }
-            if (forceFull && !obj.hash().equalsIgnoreCase(sha1Of(file))) {
-                return "sha1 对不上";
+            // 1.6 T5：后台补校判过坏的对象，size 恰好对得上也不放行（否则永远修不掉）
+            if (VerifyLedger.quarantineHit(file)) {
+                return "上次全量校验判定损坏（" + VerifyLedger.quarantineReason(file) + "）";
+            }
+            if (forceFull) {
+                long stamp = Files.getLastModifiedTime(file).toMillis();
+                // 台账命中 = 上次真的算过 sha1 且文件没变；只有「手动校验」才强制重算
+                if (trustLedger && VerifyLedger.trusted(file, actual, stamp, obj.hash())) {
+                    return null;
+                }
+                if (!obj.hash().equalsIgnoreCase(sha1Of(file))) {
+                    // 1.6 T5：真算过 sha1 才判坏 → 记进隔离单，下次启动不许按 size 快速放行
+                    VerifyLedger.quarantine(file, "sha1 对不上");
+                    return "sha1 对不上";
+                }
+                VerifyLedger.record(file, actual, stamp, obj.hash());
             }
             return null;
         } catch (IOException | RuntimeException ex) {
@@ -331,13 +336,11 @@ public final class AssetFetcher {
     /**
      * 并发补下载，返回**没下下来的**那几个（空列表 = 齐了）。
      *
-     * <p>1.5.6：本方法变成入口分发。<b>默认走 {@link AssetEngine}</b>（官方优先 + 镜像兜底、
-     * 一个对象只发一个 GET、AIMD 并发）；只有总闸被关掉时（{@code GBL_TURBO=off} 或设置项
-     * {@code turbo=false}）才走下面 {@link #fetchLegacy} 里保留的旧实现（逐对象双源竞速）。
-     *
-     * <p>为什么保留整份旧实现而不是删掉：新引擎的选源是「学出来的」，在极端网络下
-     * （比如官方和镜像轮流失效）表现不如「每对象双发取最快」直观。留一条能一键切回的路径，
-     * 现场出问题时改一个环境变量就能恢复，不必回滚版本。
+     * <p>1.6：<b>只有一条路</b>——{@link AssetEngine}（官方优先 + 镜像兜底、一个对象只发一个 GET、
+     * AIMD 并发、全仓唯一的池）。1.5.x 那个「总闸关掉就回退到逐对象双源竞速」的分支连同它的
+     * 线程池一起删掉了：它每个对象要发两个 GET（请求数翻倍、keep-alive 全废），
+     * 在 1.5.6 之后的实测里从来没有比新引擎快过，留着只会让「回退」这条路自己先坏掉。
+     * 现场要救火仍然有 {@code GBL_TURBO=off}——但它现在只关掉流水线编排，不动资源下载路径。
      *
      * @param objs     待补对象
      * @param listener 进度回调，可空
@@ -346,192 +349,20 @@ public final class AssetFetcher {
         if (objs == null || objs.isEmpty()) {
             return List.of();
         }
-        if (TurboConfig.enabled()) {
-            return AssetEngine.fetch(objs, listener);
-        }
-        return fetchLegacy(objs, listener);
+        return AssetEngine.fetch(objs, listener);
     }
 
     /**
-     * 1.5.6：同 {@link #fetch}，但<b>不推数值进度</b>（{@link LaunchProgress} 一帧都不发）。
+     * 同 {@link #fetch}，但<b>不推数值进度</b>（{@link LaunchProgress} 一帧都不发）。
      *
      * <p>给「essentials 已放行、其余后台补」用：游戏已经在启动了，后台再往进度条推资源帧，
      * 用户看到的是启动进度倒退回去——那比不显示更让人心里没底。
-     * 总闸关掉时仍走旧实现（旧实现无条件推帧，但那条路径不会产生后台补全，见 GameLauncher）。
      */
     public static List<Obj> fetchQuiet(List<Obj> objs, Listener listener) {
         if (objs == null || objs.isEmpty()) {
             return List.of();
         }
-        if (TurboConfig.enabled()) {
-            return AssetEngine.fetch(objs, listener, false);
-        }
-        return fetchLegacy(objs, listener);
-    }
-
-    /**
-     * 1.5.5 及以前的实现（{@code GBL_TURBO=off} 的回退分支，逐字保留）。
-     *
-     * <p>逐对象调 {@code downloadOne → tryDownload → RaceFetch.race}：镜像与官方同时发 GET、
-     * 取最快 2xx。请求数是对象数的两倍，这是 1.5.6 要改掉的根因，但作为退路它仍然可用。
-     */
-    private static List<Obj> fetchLegacy(List<Obj> objs, Listener listener) {
-        List<Obj> failed = new CopyOnWriteArrayList<>();
-        if (listener != null) {
-            listener.onStart(objs.size());
-        }
-        AtomicLong done = new AtomicLong();
-        AtomicLong doneBytes = new AtomicLong();
-        AtomicLong lastReport = new AtomicLong(0L);
-        // 0.9.2 r4 数值进度旁路（不改原有 Listener 文案通道）：起始帧先把关卡推到 0，
-        // 再起一个 150ms 心跳，即使还没有文件 settle 也持续用 bytes 增量上报，
-        // 让进度条与数字一直「在动」，不再定格在 0/N、0 B。
-        LaunchProgress.emit("正在补资源…", 0, objs.size(), 0, 0.0);
-        AtomicBoolean beatStop = new AtomicBoolean();
-        Thread beat = new Thread(() -> {
-            while (!beatStop.get()) {
-                int d = (int) done.get();
-                LaunchProgress.emit("正在补资源…", d, objs.size(), doneBytes.get(),
-                        d / (double) objs.size());
-                try {
-                    Thread.sleep(THROTTLE_MS);
-                } catch (InterruptedException ex) {
-                    Thread.currentThread().interrupt();
-                    return;
-                }
-            }
-        }, "gbl-asset-beat");
-        beat.setDaemon(true);
-        beat.start();
-        // **别用 POOL.awaitTermination**：这个池从来不关（要留给下次启动复用），
-        // awaitTermination 只会一直等到超时——哪怕资源早就下完了，也得干等满
-        // WAIT_MINUTES 才返回，用户看到的就是「点启动后卡住不动」（v0.4.9 踩过，
-        // LibFetcher 里同一个写法也一起改了）。改用闩锁数任务数。
-        CountDownLatch latch = new CountDownLatch(objs.size());
-        for (Obj obj : objs) {
-            POOL.execute(() -> {
-                boolean ok;
-                try {
-                    ok = downloadOne(obj);
-                } catch (IOException | RuntimeException ex) {
-                    System.err.println("[asset] 「" + obj.name() + "」没下下来: " + ex);
-                    ok = false;
-                }
-                if (!ok) {
-                    failed.add(obj);
-                }
-                int finished = (int) done.incrementAndGet();
-                doneBytes.addAndGet(Math.max(0, obj.size()));
-                if (listener != null) {
-                    listener.onSettled(obj, ok);
-                    long now = System.currentTimeMillis();
-                    long prev = lastReport.get();
-                    boolean last = finished == objs.size();
-                    if (last || now - prev >= THROTTLE_MS) {
-                        // 最后一帧必报，别停在 99%；其余靠 CAS 保证每 THROTTLE_MS 至多一帧
-                        if (last || lastReport.compareAndSet(prev, now)) {
-                            listener.onProgress(finished, objs.size(), doneBytes.get());
-                        }
-                    }
-                }
-                latch.countDown();
-            });
-        }
-        try {
-            if (!latch.await(WAIT_MINUTES, TimeUnit.MINUTES)) {
-                System.err.println("[asset] 补资源 " + WAIT_MINUTES + " 分钟内没收完，剩下的按失败算");
-            }
-        } catch (InterruptedException ex) {
-            Thread.currentThread().interrupt();
-        } finally {
-            beatStop.set(true);
-            beat.interrupt();
-            // 最后一帧必报：无论超时 / 是否有失败，都收在 1.0，别停在 99%
-            LaunchProgress.emit("正在补资源…", objs.size(), objs.size(), doneBytes.get(), 1.0);
-        }
-        return failed;
-    }
-
-    /**
-     * 0.9.2 r4：单文件下载改双源竞速。镜像与官方同时发 GET、取最快 2xx，
-     * 不再「先镜像、失败再串行回落官方」——那会为每个慢对象白等一个超时。
-     * {@code GBL_MIRROR=off} 时 {@link Mirror#vanillaCandidates} 退化为单元素，secondary 传 null。
-     */
-    private static boolean downloadOne(Obj obj) throws IOException {
-        String[] c = Mirror.vanillaCandidates(obj.originUrl());
-        return tryDownload(obj, c[0], c.length > 1 ? c[1] : null);
-    }
-
-    /**
-     * 从双源候选竞速下一个对象（{@value #RETRY} 次重试，<b>边下边算 sha1</b> 后挪位）。
-     *
-     * <p>0.9.2 r4：用 {@code RaceFetch.race} 拿到胜出流，从 {@code w.stream()} 读流落盘；
-     * {@code w.contentLength()} 作 total（缺失 -1，用于落盘字节数校验，不再发每文件 HEAD probe）、
-     * {@code w.acceptRanges()} 仅备查（资源对象按内容 sha1 寻址、不切段，故意不分片）、
-     * {@code w.close()} 放 finally。首次下载仍流式验 sha1，完整性校验不丢；
-     * 两路全失败时 {@code RaceFetch} 的 {@code IOException} 带两路状态，由重试到头的日志打出，不静默吞。
-     */
-    private static boolean tryDownload(Obj obj, String primary, String secondary) throws IOException {
-        Path target = assetsDir().resolve("objects")
-                .resolve(obj.hash().substring(0, 2)).resolve(obj.hash());
-        Files.createDirectories(target.getParent());
-        Path part = target.resolveSibling(target.getFileName() + ".part");
-        for (int attempt = 0; attempt < RETRY; attempt++) {
-            MessageDigest digest = newSha1();
-            RaceFetch.Winner w = null;
-            try {
-                w = RaceFetch.race(primary, secondary,
-                        RACE_CONNECT_MS, RACE_FIRST_BYTE_MS, RACE_CLIENT);
-                long total = w.contentLength();       // 缺失 -1
-                boolean ranges = w.acceptRanges();    // 资源对象按 hash 寻址、不切段，仅按契约备查
-                long written = 0;
-                try (InputStream in = w.stream();
-                     var out = Files.newOutputStream(part, StandardOpenOption.CREATE,
-                             StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
-                    byte[] buffer = new byte[64 * 1024];
-                    int n;
-                    while ((n = in.read(buffer)) > 0) {
-                        out.write(buffer, 0, n);
-                        written += n;
-                        if (digest != null) {
-                            digest.update(buffer, 0, n);
-                        }
-                    }
-                }
-                // total 从 Winner 取；对不上就是半个文件，当没下重来
-                if (total > 0 && written != total) {
-                    System.err.println("[asset] 「" + obj.name() + "」只收到 "
-                            + written + " / " + total + " 字节，当没下");
-                    sleepQuietly(300L * (attempt + 1));
-                    continue;
-                }
-                // 资源名就是它的 sha1，顺手验一道（对不上多半是 CDN 给了错误页）
-                if (digest == null || !obj.hash().equalsIgnoreCase(toHex(digest.digest()))) {
-                    System.err.println("[asset] 「" + obj.name() + "」sha1 对不上，当没下");
-                    Files.deleteIfExists(part);
-                    sleepQuietly(300L * (attempt + 1));
-                    continue;
-                }
-                Files.move(part, target, StandardCopyOption.REPLACE_EXISTING);
-                return true;
-            } catch (IOException | RuntimeException ex) {
-                if (attempt == RETRY - 1) {
-                    System.err.println("[asset] 「" + obj.name() + "」第 "
-                            + RETRY + " 次仍失败: " + ex);
-                } else {
-                    sleepQuietly(300L * (attempt + 1));
-                }
-            } finally {
-                if (w != null) {
-                    try {
-                        w.close();
-                    } catch (IOException ignored) {
-                        // 关闭失败不影响结果
-                    }
-                }
-            }
-        }
-        return false;
+        return AssetEngine.fetch(objs, listener, false);
     }
 
     /** 进度文案（给界面直接显示）。 */
@@ -589,6 +420,7 @@ public final class AssetFetcher {
         } catch (java.security.NoSuchAlgorithmException ex) {
             return "";
         }
+        VerifyLedger.noteSha1();
         try (InputStream in = Files.newInputStream(file)) {
             byte[] buffer = new byte[64 * 1024];
             int n;
