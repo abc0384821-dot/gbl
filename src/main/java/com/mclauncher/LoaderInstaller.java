@@ -1367,6 +1367,8 @@ public final class LoaderInstaller {
     private static String installerJavaExe() throws IOException {
         String exe = isWindows() ? "java.exe" : "java";
         List<Path> probes = new ArrayList<>();
+        // 1.6：新布局 core/jre 排最前，原有老路径全部保留在列表里兜底
+        probes.add(com.mclauncher.CoreLayout.jreDir().resolve("bin").resolve(exe));
         String home = System.getProperty("java.home", "");
         if (!home.isBlank()) {
             Path parent = Paths.get(home).toAbsolutePath().normalize().getParent();
@@ -1374,10 +1376,9 @@ public final class LoaderInstaller {
                 probes.add(parent.resolve("jre").resolve("bin").resolve(exe));
             }
         }
+        probes.add(com.mclauncher.CoreLayout.legacyJreDir().resolve("bin").resolve(exe));
         probes.add(Paths.get(System.getProperty("user.dir", ""))
                 .toAbsolutePath().normalize().resolve("jre").resolve("bin").resolve(exe));
-        // 1.2.5 F：非本机 user.dir / 不同路径分隔符场景，按便携根再探一次。
-        probes.add(Platform.appDir().resolve("jre").resolve("bin").resolve(exe));
         if (!home.isBlank()) {
             // 兜底：java.home/bin/java 仅当确实存在（如开发机上的完整 JDK）。便携包的
             // runtime 是裁剪镜像、没有 java.exe，此候选会被 isRegularFile 挡掉。
