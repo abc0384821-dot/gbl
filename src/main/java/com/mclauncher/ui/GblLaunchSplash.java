@@ -155,6 +155,8 @@ public final class GblLaunchSplash {
     private Runnable pending;
     /** 当前宿主（收尾时从这里摘掉自己）。 */
     private Pane host;
+    /** 1.6.4：attach 时要露出来的顶栏（null = 整窗铺满；重播时复用，别退化成盖住顶栏）。 */
+    private Node attachedBar;
     /** 当前挂着的 Esc 过滤器所在场景。 */
     private Scene escScene;
     /** Esc 过滤器本身（摘的时候要同一个引用）。 */
@@ -240,7 +242,116 @@ public final class GblLaunchSplash {
      * 用户点一下 / 按 Esc 同样跳过。
      */
     public static void playOpening(Pane host) {
-        playImpl(host, null, true);
+        // 1.6.4：兼容壳——先挂层再启动时间轴，等价于 LauncherApp 里「show() 前 attach + show() 后 start」
+        // 两段式（老调用点 / 探针不必改）。
+        attach(host, null);
+        start(host);
+    }
+
+    /** 1.6.4：attach 时算出的顶栏高度（0 = 无顶栏，整窗铺满）。探针只读。 */
+    private static double attachedBarHeight;
+
+    /** 1.6.4：上一次 attach 预留的顶栏高度（px）。探针只读。 */
+    public static double attachedBarHeight() {
+        return attachedBarHeight;
+    }
+
+    /** 1.6.4：顶栏缺席时的兜底高度，与 theme.css 的 {@code .app-bar { -fx-min-height: 46 }} 对齐。 */
+    private static final double APP_BAR_FALLBACK_HEIGHT = 46.0;
+
+    /**
+     * 1.6.4：在 {@code Stage.show()} 之前把覆盖层挂进场景（<b>不启时间轴</b>），让首帧就是启动动画。
+     *
+     * <p>旧路径是「show() 先上屏主界面 → 返回后再挂动画层」：30fps 录屏里 3.13s 是完整主界面、
+     * 3.17s 才变黑，就是那一帧闪。提前挂层 + 交给 {@link #start(Pane)} 起表，中间不再有「裸界面」的帧。
+     *
+     * <p>{@code appBar} 非 null 时整层从顶栏下沿开始铺（{@link StackPane#setMargin}），
+     * 顶栏因此在动画期间可见也可点；底边仍保留窗口圆角，上边贴着顶栏改成直角。
+     *
+     * @param host   整窗容器（ShellView 传 {@code shell}）
+     * @param appBar 需要露出来的顶栏；null = 整窗铺满（点启动游戏那一次沿用）
+     */
+    public static void attach(Pane host, Node appBar) {
+        if (host == null) {
+            return;
+        }
+        if (!Platform.isFxApplicationThread()) {
+            Platform.runLater(() -> attach(host, appBar));
+            return;
+        }
+        GblLaunchSplash splash = instance;
+        if (splash == null) {
+            splash = new GblLaunchSplash();
+            instance = splash;
+        }
+        splash.attachImpl(host, appBar);
+    }
+
+    /**
+     * 1.6.4：show() 之后启动时间轴（与 {@link #attach} 成对）。首屏稳 160ms 由调用方掌握。
+     */
+    public static void start(Pane host) {
+        if (host == null) {
+            return;
+        }
+        if (!Platform.isFxApplicationThread()) {
+            Platform.runLater(() -> start(host));
+            return;
+        }
+        GblLaunchSplash splash = instance;
+        if (splash == null) {
+            // 没 attach 就直接 start（老路径 / 探针）：先补一次整窗 attach，再起表。
+            attach(host, null);
+            splash = instance;
+            if (splash == null) {
+                return;
+            }
+        }
+        splash.start(host, null, host.getScene(), true);
+    }
+
+    /** 顶栏高度：优先真实布局高度，其次 CSS 前预布局的 prefHeight，最后退回 46px。 */
+    private static double resolveBarHeight(Node appBar) {
+        if (appBar == null) {
+            return 0.0;
+        }
+        double h = appBar.getLayoutBounds() == null ? 0.0 : appBar.getLayoutBounds().getHeight();
+        if (h <= 0 && appBar instanceof Region region) {
+            h = region.prefHeight(-1);
+        }
+        return h > 0 ? h : APP_BAR_FALLBACK_HEIGHT;
+    }
+
+    /** 挂层（幂等）：复位状态、按顶栏高度留边、压到宿主最上层。不碰时间轴、不装 Esc。 */
+    private void attachImpl(Pane host, Node appBar) {
+        this.host = host;
+        this.attachedBar = appBar;
+        paintForTheme(GblMotion.isDarkActive());
+        resetState();
+
+        double barH = resolveBarHeight(appBar);
+        attachedBarHeight = barH;
+        // 顶边内缩时上直下圆：上沿贴着顶栏，圆角只留在窗口底部两角。
+        backdrop.setBackground(new Background(new BackgroundFill(
+                currentBg(), barH > 0
+                        ? new CornerRadii(0, 0, WINDOW_RADIUS, WINDOW_RADIUS, false)
+                        : new CornerRadii(WINDOW_RADIUS), Insets.EMPTY)));
+        StackPane.setMargin(layer, barH > 0 ? new Insets(barH, 0, 0, 0) : Insets.EMPTY);
+
+        // 重新 add 一次 = 压到宿主最上层（ShellView 的 shell 里还有菜单 / 涟漪 / toast 层）。
+        host.getChildren().remove(layer);
+        host.getChildren().add(layer);
+        layer.setManaged(true);
+        layer.setVisible(true);
+        layer.setOpacity(1.0);
+    }
+
+    /** 当前主题的底色渐变（paintForTheme 与 attachImpl 共用，避免两处渐变漂移）。 */
+    private LinearGradient currentBg() {
+        boolean dark = GblMotion.isDarkActive();
+        return new LinearGradient(0.0, 0.0, 0.0, 1.0, true, CycleMethod.NO_CYCLE,
+                new Stop(0.0, dark ? DARK_BG_TOP : LIGHT_BG_TOP),
+                new Stop(1.0, dark ? DARK_BG_BOTTOM : LIGHT_BG_BOTTOM));
     }
 
     private static void playImpl(Pane host, Runnable onFinished, boolean opening) {
@@ -302,11 +413,8 @@ public final class GblLaunchSplash {
         resetState();
 
         // 重新 add 一次 = 压到宿主最上层（ShellView 的 shell 里还有菜单 / 涟漪 / toast 层）。
-        host.getChildren().remove(layer);
-        host.getChildren().add(layer);
-        layer.setManaged(true);
-        layer.setVisible(true);
-        layer.setOpacity(1.0);
+        // 1.6.4：改走 attachImpl，保证重播时仍按顶栏留边 + 上直下圆（不能再用整窗圆角盖掉）。
+        attachImpl(host, attachedBar);
 
         escFilter = event -> {
             if (event.getCode() == KeyCode.ESCAPE) {
@@ -355,6 +463,9 @@ public final class GblLaunchSplash {
             host.getChildren().remove(layer);
         }
         host = null;
+        // 1.6.4：边距是 attach 时按「顶栏高」设的，收尾要清掉——否则下一次 attach 前的那一瞬
+        // 还带着上回的高度（顶栏换成别的壳时会出现一条错位的空档）。
+        StackPane.setMargin(layer, Insets.EMPTY);
         Runnable next = pending;
         pending = null;
         runSafely(next);
