@@ -73,8 +73,11 @@ public final class TraversalProvider {
     private static final Path STAGING_TAR = CACHE_DIR.resolve(ASSET);
     private static final Path CANDIDATE_INSTALL_DIR = ENGINES_DIR.resolve("terracotta-0.4.2");
 
-    /** 1.2.1 内置引擎目录：发行包内 GBL/engines/terracotta/（与 jre/、runtime/ 平级，只读零写入）。 */
-    static final Path BUILTIN_ENGINE_DIR = appRoot().resolve("engines").resolve("terracotta");
+    /**
+     * 1.6 内置引擎目录：发行包内 {@code GBL/core/engines/terracotta/}（只读零写入）。
+     * 老布局 {@code GBL/engines/terracotta/} 由 {@link #builtinEngineDir()} 兜底。
+     */
+    static final Path BUILTIN_ENGINE_DIR = com.mclauncher.CoreLayout.enginesDir().resolve("terracotta");
 
     private static final String ENGINE_PREFIX = "terracotta-0.4.2-";
     private static final String COMPLETE_MARKER = ".complete";
@@ -148,7 +151,7 @@ public final class TraversalProvider {
     /**
      * 1.2.1 三级引擎解析（离线冷启动优先）：
      * <ol>
-     *   <li><b>内置</b> {@link #BUILTIN_ENGINE_DIR}（发行包内 GBL/engines/terracotta/）——
+     *   <li><b>内置</b> {@link #BUILTIN_ENGINE_DIR}（发行包内 GBL/core/engines/terracotta/，老布局兜底）——
      *       若 {@code .complete} 标记 + exe/DLL 齐全即直接命中，<b>无需联网</b>，最高优先；</li>
      *   <li><b>用户目录</b> 扫 {@code ~/.gbl/multiplayer/engines/}（服务更新上来的老用户与已装过者）；</li>
      *   <li><b>联网兜底</b> 前两层都没有则返回 {@code null}，由 {@code ensureInstalledAsync()} 走下载。</li>
@@ -169,9 +172,22 @@ public final class TraversalProvider {
         return scanUserEnginesDir();
     }
 
-    /** 内置目录是否存在且非空；不存在返回自身路径（供 isCompleteEngine 判 false）。 */
+    /**
+     * 内置目录是否存在且非空；不存在返回自身路径（供 isCompleteEngine 判 false）。
+     *
+     * <p>1.6 T6：新布局把引擎收进了 {@code GBL/core/engines}。这里按「新布局优先、老布局兜底」
+     * 依次试，两个都认，所以「搬成功了」和「迁移失败还在老位置」都能跑。
+     */
     private static Path builtinEngineDir() {
-        return BUILTIN_ENGINE_DIR;
+        Path core = com.mclauncher.CoreLayout.enginesDir().resolve("terracotta");
+        if (isCompleteEngine(core)) {
+            return core;
+        }
+        Path legacy = com.mclauncher.CoreLayout.legacyEnginesDir().resolve("terracotta");
+        if (isCompleteEngine(legacy)) {
+            return legacy;
+        }
+        return core;   // 两边都没有：返回新布局路径，供 isCompleteEngine 判 false 后走联网兜底
     }
 
     /** 扫 {@code ~/.gbl/multiplayer/engines/} 找 .complete 齐全的版本化目录；取时间戳最新。 */
