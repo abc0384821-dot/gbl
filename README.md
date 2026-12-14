@@ -9,8 +9,8 @@
 [![GitHub](https://img.shields.io/badge/GitHub-abc0384821--dot%2Fgbl-blue?style=flat-square&logo=github)](https://github.com/abc0384821-dot/gbl)
 [![Gitee](https://img.shields.io/badge/Gitee-abc0384821--dot%2Fgbl-c71d23?style=flat-square&logo=gitee)](https://gitee.com/abc0384821-dot/gbl)
 [![官网](https://img.shields.io/badge/website-gbl--website.pages.dev-2ea44f?style=flat-square)](https://gbl-website.pages.dev/)
-[![版本](https://img.shields.io/badge/version-1.5.9-orange?style=flat-square)](https://github.com/abc0384821-dot/gbl/releases)
-[![开源协议](https://img.shields.io/badge/license-MIT-green?style=flat-square)](LICENSE)
+[![版本](https://img.shields.io/badge/version-1.6.1-orange?style=flat-square)](https://github.com/abc0384821-dot/gbl/releases)
+[![开源协议](https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square)](LICENSE)
 
 </div>
 
@@ -99,7 +99,14 @@ docs/                          架构、需求、类图与时序图
 
 ## 开源协议
 
-本项目以 [MIT](LICENSE) 协议开源。
+本项目以 [GNU GPL v3.0](LICENSE)（GPL-3.0-or-later）授权。版权与第三方声明见 [NOTICE](NOTICE)，
+各类第三方组件的许可证全文、版权行与对应源码地址见 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)。
+
+本程序是自由软件：你可以依据自由软件基金会发布的 GPLv3（或你选择的任何更新版本）重新分发和/或修改它；
+发布时不提供任何担保。分发修改版时须保留版权声明，并以合理方式更改名称或版本号以与原版区分。
+
+部分皮肤预览与滚动条代码移植自 [HMCL](https://github.com/HMCL-dev/HMCL)（GPL-3.0，含其 GPLv3 §7 附加条款），
+逐文件清单见 `NOTICE`。GBL 与 HMCL 无隶属或背书关系。
 
 第三方组件（JavaFX、authlib-injector、terracotta 等）各按自己原有的协议发布，详见各自的发行说明和 `pom.xml`。
 
