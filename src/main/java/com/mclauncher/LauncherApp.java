@@ -13,10 +13,10 @@ import java.nio.file.Path;
 public class LauncherApp extends Application {
 
     /** 版本号。界面状态栏与打包脚本的 APP_VERSION 都以此为准，改版本只改这一处。 */
-    public static final String VERSION = "1.6.5";
+    public static final String VERSION = "1.6.6";
 
     /** 构建批次号。用于自动更新判断新旧，用户无需关心。 */
-    public static final String BUILD = "1.6.5";
+    public static final String BUILD = "1.6.6";
 
     /** 界面展示版本号：带 v 前缀的完整版本号（如 v1.0.1），窗口标题与状态栏都用它。 */
     public static final String DISPLAY_VERSION = "v" + VERSION;
@@ -561,6 +561,12 @@ public class LauncherApp extends Application {
 
     public static final String FP_1_6_5 = "GBL 1.6.5 限速并发一步收敛32·段残渣按树回收·软404按字节sha判定";
     static { System.err.println("[app] " + FP_1_6_5); }
+
+    /** 1.6.6：联机玩家列表改读引擎 /state.profiles 全量成员（房主/自己/成员+头像+行卡 UI），
+     * 修掉房主退房按钮置忙后不复位、「退一次之后再开房退不了」的问题。
+     * 独立真实字符串常量（进 class 常量池），历史指纹一条不删不改。勿改这串字。 */
+    public static final String FP_1_6_6 = "GBL 1.6.6 玩家列表读profiles全员·房主关房可复点·列表行卡头像24";
+    static { System.err.println("[app] " + FP_1_6_6); }
 
     private static final double MIN_WIDTH = 680;
     private static final double MIN_HEIGHT = 460;
