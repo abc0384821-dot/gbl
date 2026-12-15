@@ -12,16 +12,26 @@ import java.util.Set;
 /**
  * 联机引擎状态模型（纯数据，无线程、无 IO）。
  *
- * <p>引擎 {@code GET /state} 返回的 JSON 形状：
+ * <p>引擎 {@code GET /state} 返回的 JSON 形状（Terracotta 0.4.2，Scaffolding 协议）：
  * <pre>{@code
- * {"state":"host-ok","index":3,"room":"U/ABCD-EFGH-IJKL-MNOP",
- *  "profiles":{"target_tuple":"...","easytier_version":"..."},
- *  "difficulty":"...","url":"...","exception_type":0}
+ * {"state":"host-ok","index":3,"room":"U/ABCD-EFGH-IJKL-MNOP","profile_index":1,
+ *  "profiles":[{"machine_id":"...","name":"Lhy","vendor":"...","kind":"HOST"},
+ *              {"machine_id":"...","name":"Guest","vendor":"...","kind":"GUEST"}]}
+ * {"state":"guest-ok","index":7,"url":"127.0.0.1:38937","profile_index":2,
+ *  "profiles":[{"machine_id":"...","name":"Lhy","vendor":"...","kind":"HOST"},
+ *              {"machine_id":"...","name":"Guest","vendor":"...","kind":"LOCAL"}]}
+ * {"state":"waiting","index":8}
  * }</pre>
  *
- * <p>本文件把三个公开类型都收在 {@link RoomState} 里（一个 .java 只能有一个 public 顶层类型）。
- * 外部引用写作 {@code RoomState.State} / {@code RoomState.StateSnapshot} / {@code RoomState.Profiles}。
- * 所有解析都宽容降级：字段缺失、类型不对、坏 JSON 一律给出可安全使用的默认值，绝不抛到调用线程。
+ * <p>1.6.6：玩家全量来自 {@code profiles} 数组（房主 HostOk 里是 HOST + 全部 GUEST；
+ * 访客 GuestOk 里是 HOST + 全部 GUEST + 本机 LOCAL）。{@link #members()} 保留
+ * 名字与 kind（HOST / LOCAL / GUEST），{@link #players()} 是同一批名字（保持旧
+ * 消费面 {@code List<String>} 不变，并继续兼容 players / peers / members / clients / users 旧键）。
+ *
+ * <p>本文件把公开类型都收在 {@link RoomState} 里（一个 .java 只能有一个 public 顶层类型）。
+ * 外部引用写作 {@code RoomState.State} / {@code RoomState.StateSnapshot} / {@code RoomState.Profiles} /
+ * {@code RoomState.Member}。所有解析都宽容降级：字段缺失、类型不对、坏 JSON 一律给出可安全使用的
+ * 默认值，绝不抛到调用线程。
  */
 public final class RoomState {
 
@@ -65,10 +75,37 @@ public final class RoomState {
     public record Profiles(String targetTuple, String easytierVersion, Object raw) {
     }
 
+    /**
+     * 1.6.6 房间成员：引擎 {@code /state.profiles} 数组的一条。
+     * {@code kind} 取 {@code HOST}（房主）/ {@code LOCAL}（本机访客）/ {@code GUEST}（其他访客）/
+     * 空串（旧快照或坏数据）。
+     */
+    public record Member(String name, String machineId, String vendor, String kind) {
+
+        public boolean isHost() {
+            return "HOST".equalsIgnoreCase(kind);
+        }
+
+        public boolean isLocal() {
+            return "LOCAL".equalsIgnoreCase(kind);
+        }
+
+        public boolean isGuest() {
+            return "GUEST".equalsIgnoreCase(kind);
+        }
+    }
+
     /** 一份状态快照。{@code state} 保留引擎原始串，便于日志/诊断；枚举用 {@link #stateEnum()}。 */
     public record StateSnapshot(String state, long index, String room, Profiles profiles,
                                 String difficulty, String url, int exceptionType,
-                                List<String> players) {
+                                List<String> players, List<Member> members) {
+
+        /** 1.6.6 兼容构造：不传 members 时按「无 kind 信息」处理（旧调用方与历史探针不用改）。 */
+        public StateSnapshot(String state, long index, String room, Profiles profiles,
+                             String difficulty, String url, int exceptionType,
+                             List<String> players) {
+            this(state, index, room, profiles, difficulty, url, exceptionType, players, List.of());
+        }
 
         public State stateEnum() {
             return State.parse(state);
@@ -114,6 +151,7 @@ public final class RoomState {
             Object rawEx = map.get("exception_type") != null
                     ? map.get("exception_type") : map.get("exceptionType");
             int ex = (int) longOf(rawEx, 0L);
+            List<Member> members = parseMembers(map.get("profiles"));
             return new StateSnapshot(
                     state,
                     index,
@@ -122,22 +160,77 @@ public final class RoomState {
                     difficulty == null ? "" : difficulty,
                     url == null ? "" : url,
                     ex,
-                    parsePlayers(map));
+                    parsePlayers(map, members),
+                    members);
         } catch (RuntimeException e) {
             return UNKNOWN_SNAPSHOT;
         }
     }
 
     /**
-     * 宽容解析玩家列表：优先 players，其次 peers / members / clients / users；
-     * 支持字符串数组与对象数组（name / player / nickname / user 键，大小写不敏感）。
-     * 坏数据、嵌套错类型、超长文本一律安全降级为空表，绝不抛到调用线程。
+     * 1.6.6：解析 {@code profiles} 数组（房主 HostOk / 访客 GuestOk 都带全量成员）。
+     * 每条取 {@code name}（兼容 player / nickname / user），kind 统一大写；缺名/超长/坏元素跳过，
+     * 同一 machine_id 重复出现只留第一条。任何异常结构都返回空表，绝不抛。
      */
-    private static List<String> parsePlayers(Object root) {
-        if (!(root instanceof Map<?, ?> map)) {
+    private static List<Member> parseMembers(Object raw) {
+        if (!(raw instanceof List<?> items)) {
             return List.of();
         }
+        List<Member> out = new ArrayList<>();
+        Set<String> seenIds = new LinkedHashSet<>();
+        Set<String> seenNames = new LinkedHashSet<>();
+        for (Object item : items) {
+            if (out.size() >= 64) {
+                break;
+            }
+            if (!(item instanceof Map<?, ?> m)) {
+                continue;
+            }
+            String name = null;
+            for (String k : new String[]{"name", "player", "nickname", "user", "playerName"}) {
+                name = str(m.get(k));
+                if (name != null) {
+                    break;
+                }
+            }
+            if (name == null) {
+                continue;
+            }
+            name = name.trim();
+            if (name.isEmpty() || name.length() > 64) {
+                continue;
+            }
+            String mid = str(m.get("machine_id"));
+            if (mid == null) {
+                mid = str(m.get("machineId"));
+            }
+            mid = mid == null ? "" : mid.trim();
+            String vendor = str(m.get("vendor"));
+            String kind = str(m.get("kind"));
+            kind = kind == null ? "" : kind.toUpperCase(Locale.ROOT);
+            if (!mid.isEmpty() && !seenIds.add(mid)) {
+                continue;
+            }
+            if (!seenNames.add(name.toLowerCase(Locale.ROOT))) {
+                continue;
+            }
+            out.add(new Member(name, mid, vendor == null ? "" : vendor, kind));
+        }
+        return out.isEmpty() ? List.of() : List.copyOf(out);
+    }
+
+    /**
+     * 宽容解析玩家名单：优先 {@code profiles} 数组里的名字（1.6.6 起），再兼容旧键
+     * players / peers / members / clients / users；支持字符串数组与对象数组
+     * （name / player / nickname / user 键，大小写不敏感）。坏数据一律安全降级为空表。
+     */
+    private static List<String> parsePlayers(Map<?, ?> map, List<Member> members) {
         Set<String> seen = new LinkedHashSet<>();
+        if (members != null) {
+            for (Member m : members) {
+                addPlayer(m.name(), seen);
+            }
+        }
         for (String key : new String[]{"players", "peers", "members", "clients", "users"}) {
             Object raw = map.get(key);
             collectPlayers(raw, seen);
@@ -205,7 +298,7 @@ public final class RoomState {
             return new Profiles(tuple == null ? "" : tuple, ver == null ? "" : ver, map);
         }
         if (raw != null) {
-            // 引擎偶尔把 profiles 塞成字符串，仍保留原始值供诊断，不丢信息
+            // 引擎 0.4.2 的 profiles 是成员数组；保留原始值供诊断，不丢信息
             return new Profiles("", "", raw);
         }
         return null;
