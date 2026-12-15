@@ -13,10 +13,10 @@ import java.nio.file.Path;
 public class LauncherApp extends Application {
 
     /** 版本号。界面状态栏与打包脚本的 APP_VERSION 都以此为准，改版本只改这一处。 */
-    public static final String VERSION = "1.6.7";
+    public static final String VERSION = "1.6.8";
 
     /** 构建批次号。用于自动更新判断新旧，用户无需关心。 */
-    public static final String BUILD = "1.6.7";
+    public static final String BUILD = "1.6.8";
 
     /** 界面展示版本号：带 v 前缀的完整版本号（如 v1.0.1），窗口标题与状态栏都用它。 */
     public static final String DISPLAY_VERSION = "v" + VERSION;
@@ -573,6 +573,10 @@ public class LauncherApp extends Application {
      * 历史指纹一条不删不改。勿改这串字。 */
     public static final String FP_1_6_7 = "GBL 1.6.7 拖拽导入模组整合包资源包光影世界·拖入提示叠加层·松手即消失";
     static { System.err.println("[app] " + FP_1_6_7); }
+
+    /** 1.6.8：拖放只在游戏管理五个对应页面生效（其它界面无效）；拖入提示入场动画一次拖放只播一次，不闪。 */
+    public static final String FP_1_6_8 = "GBL 1.6.8 拖放只在五个管理页生效·拖入提示动画只播一次·其它界面无效";
+    static { System.err.println("[app] " + FP_1_6_8); }
 
     private static final double MIN_WIDTH = 680;
     private static final double MIN_HEIGHT = 460;
