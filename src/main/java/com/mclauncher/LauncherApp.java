@@ -13,10 +13,10 @@ import java.nio.file.Path;
 public class LauncherApp extends Application {
 
     /** 版本号。界面状态栏与打包脚本的 APP_VERSION 都以此为准，改版本只改这一处。 */
-    public static final String VERSION = "1.6.6";
+    public static final String VERSION = "1.6.7";
 
     /** 构建批次号。用于自动更新判断新旧，用户无需关心。 */
-    public static final String BUILD = "1.6.6";
+    public static final String BUILD = "1.6.7";
 
     /** 界面展示版本号：带 v 前缀的完整版本号（如 v1.0.1），窗口标题与状态栏都用它。 */
     public static final String DISPLAY_VERSION = "v" + VERSION;
@@ -567,6 +567,12 @@ public class LauncherApp extends Application {
      * 独立真实字符串常量（进 class 常量池），历史指纹一条不删不改。勿改这串字。 */
     public static final String FP_1_6_6 = "GBL 1.6.6 玩家列表读profiles全员·房主关房可复点·列表行卡头像24";
     static { System.err.println("[app] " + FP_1_6_6); }
+
+    /** 1.6.7：拖拽导入——把模组/整合包/资源包/光影/世界的压缩包或文件夹直接拖到游戏管理对应管理页，
+     * 拖入窗口内显示提示叠加层（松开即添加），松手消失并落地导入。独立真实字符串常量（进 class 常量池），
+     * 历史指纹一条不删不改。勿改这串字。 */
+    public static final String FP_1_6_7 = "GBL 1.6.7 拖拽导入模组整合包资源包光影世界·拖入提示叠加层·松手即消失";
+    static { System.err.println("[app] " + FP_1_6_7); }
 
     private static final double MIN_WIDTH = 680;
     private static final double MIN_HEIGHT = 460;
