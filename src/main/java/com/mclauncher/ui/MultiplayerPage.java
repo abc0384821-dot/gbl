@@ -38,6 +38,7 @@ import javafx.scene.shape.SVGPath;
 import javafx.util.Duration;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -224,6 +225,12 @@ public final class MultiplayerPage {
     private volatile String lastCreatedCode = "";
     private volatile String lastRoomForRetry = "";
     private volatile boolean lastWasCreate = true;
+
+    /** 1.6.6：关房/退房在途标志。按钮置忙只认它，回调一回来就复位，避免「退一次之后永远点不动」。 */
+    private final AtomicBoolean stoppingRoom = new AtomicBoolean(false);
+
+    /** 1.6.6：玩家列表头像边长（原 18px 偏小，24px 更清楚；列表行高按它撑开）。 */
+    private static final double PLAYER_HEAD_PX = 24;
 
     public MultiplayerPage() {
         VBox page = new VBox();
@@ -1016,7 +1023,7 @@ public final class MultiplayerPage {
         boolean running = RoomService.get().isRunning();
 
         String sig = s.name() + "|" + room + "|" + diff + "|" + snap.exceptionType() + "|" + running
-                + "|" + snap.players();
+                + "|" + snap.players() + "|" + snap.members();
         if (sig.equals(lastUiSignature)) {
             return;
         }
@@ -1069,7 +1076,7 @@ public final class MultiplayerPage {
             hideBusyOverlay();
         }
         try {
-            updatePlayerList(snap.players(), s);
+            updatePlayerList(snap.players(), snap.members(), s);
         } catch (RuntimeException playerEx) {
             renderPlayerList(List.of(), s);   // 坏数据降级空表，绝不带崩 UI
         }
@@ -1109,54 +1116,128 @@ public final class MultiplayerPage {
     }
 
     /** 玩家列表刷新入口：所有 JavaFX ObservableList 变更都在 FX 线程。 */
-    private void updatePlayerList(List<String> rawPlayers, RoomState.State state) {
+    private void updatePlayerList(List<String> rawPlayers, List<RoomState.Member> rawMembers,
+                                  RoomState.State state) {
         runFx(() -> {
             try {
+                // 1.6.6：玩家全量取快照 members（引擎 /state.profiles 解析而来），
+                // 旧 players 名单只作并集兜底；两边都空时再补本机身份，保证「自己」始终在列。
+                List<RoomState.Member> members = new ArrayList<>();
+                if (rawMembers != null) {
+                    for (RoomState.Member m : rawMembers) {
+                        if (m == null) {
+                            continue;
+                        }
+                        String n = str(m.name()).trim();
+                        if (!n.isEmpty() && n.length() <= 64) {
+                            members.add(new RoomState.Member(n, str(m.machineId()), str(m.vendor()),
+                                    str(m.kind()).trim().toUpperCase(Locale.ROOT)));
+                        }
+                    }
+                }
                 List<String> players = new ArrayList<>();
                 if (rawPlayers != null) {
                     for (String p : rawPlayers) {
                         if (p != null && !p.isBlank()) {
-                            players.add(p.trim());
+                            String n = p.trim();
+                            if (players.stream().noneMatch(x -> x.equalsIgnoreCase(n))) {
+                                players.add(n);
+                            }
                         }
                     }
                 }
-                String me = playerName();
-                if (!me.isEmpty() && players.stream().noneMatch(p -> p.equalsIgnoreCase(me))) {
-                    players.add(me);
+                for (String p : players) {
+                    if (members.stream().noneMatch(m -> m.name().equalsIgnoreCase(p))) {
+                        members.add(new RoomState.Member(p, "", "", ""));
+                    }
                 }
-                renderPlayerList(players, state);
+                String me = playerName();
+                if (!me.isEmpty() && members.stream().noneMatch(m -> m.name().equalsIgnoreCase(me))) {
+                    members.add(new RoomState.Member(me, "", "", "LOCAL"));
+                }
+                List<String> names = new ArrayList<>();
+                for (RoomState.Member m : members) {
+                    names.add(m.name());
+                }
+                renderPlayerList(names, members, state);
             } catch (RuntimeException ex) {
                 runFx(() -> renderPlayerList(List.of(), state));
             }
         });
     }
 
-    /** 真正改 ObservableList：必须在 FX 线程调用。 */
+    /** 兼容入口：只有名字名单（旧快照 / 异常兜底），无 kind 信息时走旧标签口径。 */
     private void renderPlayerList(List<String> players, RoomState.State state) {
-        List<String> safe = players == null ? List.of() : players;
-        setTextIfChanged(playerListTitle, "玩家列表（" + safe.size() + " 人）");
+        List<RoomState.Member> members = new ArrayList<>();
+        List<String> safe = new ArrayList<>();
+        if (players != null) {
+            for (String p : players) {
+                if (p == null || p.isBlank()) {
+                    continue;
+                }
+                String n = p.trim();
+                safe.add(n);
+                members.add(new RoomState.Member(n, "", "", ""));
+            }
+        }
+        renderPlayerList(safe, members, state);
+    }
+
+    /**
+     * 1.6.6 真正改 ObservableList：必须在 FX 线程调用。
+     * 行序固定为「房主 → 自己 → 其他成员」，同组按名字排序；每行 = 24px 头像 + 名字 + 角色标签。
+     */
+    private void renderPlayerList(List<String> players, List<RoomState.Member> rawMembers,
+                                  RoomState.State state) {
+        String me = playerName();
+        Set<String> seen = new LinkedHashSet<>();
+        List<RoomState.Member> ordered = new ArrayList<>();
+        if (rawMembers != null) {
+            for (RoomState.Member m : rawMembers) {
+                if (m == null || m.name() == null || m.name().isBlank()) {
+                    continue;
+                }
+                if (seen.add(m.name().toLowerCase(Locale.ROOT))) {
+                    ordered.add(m);
+                }
+            }
+        }
+        if (ordered.isEmpty() && players != null) {
+            for (String p : players) {
+                String n = str(p).trim();
+                if (!n.isEmpty() && seen.add(n.toLowerCase(Locale.ROOT))) {
+                    ordered.add(new RoomState.Member(n, "", "", ""));
+                }
+            }
+        }
+        ordered.sort(Comparator
+                .comparingInt((RoomState.Member m) -> playerRank(m, me))
+                .thenComparing(m -> m.name().toLowerCase(Locale.ROOT)));
+        int count = ordered.size();
+        setTextIfChanged(playerListTitle, "玩家列表（" + count + " 人）");
         // 1.4.8：2D 头像随行节点一起丢弃，无 dispose 步骤。
         playerListRows.getChildren().clear();
-        if (safe.isEmpty()) {
+        if (count == 0) {
             setShown(playerListEmpty, true);
             return;
         }
         setShown(playerListEmpty, false);
-        String me = playerName();
-        for (int i = 0; i < safe.size(); i++) {
-            String name = safe.get(i);
+        for (int i = 0; i < count; i++) {
+            RoomState.Member member = ordered.get(i);
+            String name = member.name();
             // 1.3.1：绿点占位（.mp-player-dot 门禁锁定，绝不删）+ 皮肤头像覆盖。
             // 头像：本机同名账号 → CSL → 名字稳定默认头；IO 在 worker 线程，回调已切回 FX 线程。
             Label dot = new Label();
             dot.getStyleClass().add("mp-player-dot");
             StackPane avatar = new StackPane(dot);
+            avatar.getStyleClass().add("mp-player-avatar");
             avatar.setAlignment(Pos.CENTER);
-            // 1.4.8：18px 房间头像固定 2D；绿点占位门禁与按名取皮肤链原样保留。
+            // 1.6.6：房间头像 24px 2D；绿点占位与按名取皮肤链原样保留。
             StackPane headBox = new StackPane();
             headBox.getStyleClass().add("mp-player-head");
-            headBox.setPrefSize(18, 18);
-            headBox.setMinSize(18, 18);
-            headBox.setMaxSize(18, 18);
+            headBox.setPrefSize(PLAYER_HEAD_PX, PLAYER_HEAD_PX);
+            headBox.setMinSize(PLAYER_HEAD_PX, PLAYER_HEAD_PX);
+            headBox.setMaxSize(PLAYER_HEAD_PX, PLAYER_HEAD_PX);
             headBox.setMouseTransparent(true);
             avatar.getChildren().add(headBox);
             byte[] cached = RoomSkinCache.get(name);
@@ -1170,18 +1251,41 @@ public final class MultiplayerPage {
             }
             Label label = new Label(name);
             label.getStyleClass().add("mp-player-name");
-            Label tag = new Label(playerTag(name, me, i, state));
-            tag.getStyleClass().add("mp-player-tag");
-            HBox row = new HBox(8, avatar, label);
+            String tagText = playerTag(name, member.kind(), me, i, state);
+            Label tag = new Label(tagText);
+            tag.getStyleClass().addAll("mp-player-tag", playerTagStyle(tagText));
+            HBox row = new HBox(10, avatar, label);
             row.getStyleClass().add("mp-player-row");
+            row.setAlignment(Pos.CENTER_LEFT);
+            row.setMaxWidth(Double.MAX_VALUE);
             HBox.setHgrow(label, Priority.ALWAYS);
             row.getChildren().add(tag);
             playerListRows.getChildren().add(row);
         }
     }
 
+    /** 行序权重：房主 0 → 自己 1 → 其他成员 2。 */
+    private static int playerRank(RoomState.Member m, String me) {
+        if (m.isHost()) {
+            return 0;
+        }
+        if (m.isLocal() || (!me.isEmpty() && m.name().equalsIgnoreCase(me))) {
+            return 1;
+        }
+        return 2;
+    }
+
+    /** 标签配色后缀：房主 / 自己 / 其他成员（CSS 里三套浅+深成对定义）。 */
+    private static String playerTagStyle(String tagText) {
+        return switch (tagText) {
+            case "房主" -> "mp-player-tag-host";
+            case "自己" -> "mp-player-tag-self";
+            default -> "mp-player-tag-guest";
+        };
+    }
+
     /**
-     * 1.4.8 / 1.5：房间 18px 头像。1.5 起改用 {@link HmclAvatar} 画「带顶面 + 侧面明暗」的立体头像
+     * 1.4.8 / 1.5：房间头像。1.5 起改用 {@link HmclAvatar} 画「带顶面 + 侧面明暗」的立体头像
      * （HMCL 那种手绘立体感，纯 2D 像素、无 SubScene，真机不空白）。model 从取到的皮肤自动判定
      * slim/default；取不到字节时用 {@code headOf(name)} 兜底，绝不留空白。
      * 「按名取皮肤」链（RoomSkinCache / fetchByCslName）一条不动，只换「取到字节后怎么画」。
@@ -1195,21 +1299,31 @@ public final class MultiplayerPage {
             img = HmclAvatar.headOf(name);   // 极端兜底：head 保证非空，这里再保险一层
         }
         ImageView iv = new ImageView(img);
-        iv.setFitWidth(18);
-        iv.setFitHeight(18);
+        iv.setFitWidth(PLAYER_HEAD_PX);
+        iv.setFitHeight(PLAYER_HEAD_PX);
         iv.setPreserveRatio(true);
         iv.setSmooth(false);
         iv.setMouseTransparent(true);
         host.getChildren().setAll(iv);
     }
 
-    private static String playerTag(String name, String me, int index, RoomState.State state) {
+    private static String playerTag(String name, String kind, String me, int index, RoomState.State state) {
+        if ("HOST".equalsIgnoreCase(kind)) {
+            return "房主";
+        }
+        if ("LOCAL".equalsIgnoreCase(kind)) {
+            return "自己";
+        }
+        if ("GUEST".equalsIgnoreCase(kind)) {
+            return "成员";
+        }
+        // 旧快照（无 profiles）：沿用 1.2.4 口径兜底
+        if (!me.isEmpty() && name.equalsIgnoreCase(me)) {
+            return "自己";
+        }
         if (index == 0 && (state == RoomState.State.HOST_OK || state == RoomState.State.HOST_STARTING
                 || state == RoomState.State.HOST_SCANNING)) {
             return "房主";
-        }
-        if (!me.isEmpty() && name.equalsIgnoreCase(me)) {
-            return "自己";
         }
         return "已连接";
     }
@@ -1237,6 +1351,11 @@ public final class MultiplayerPage {
         setShownIfChanged(exitBtn, s == RoomState.State.GUEST_OK);
         setShownIfChanged(retryBtn, s == RoomState.State.EXCEPTION);
         setShownIfChanged(resetBtn, s == RoomState.State.EXCEPTION);
+        // 1.6.6：关闭/退出按钮的置忙只跟 stoppingRoom 走，任何状态刷新都复位。
+        // 修掉「退一次房后按钮永远 disabled：再开房/再进房就退不了」的问题。
+        boolean stopping = stoppingRoom.get();
+        closeBtn.setDisable(stopping);
+        exitBtn.setDisable(stopping);
         boolean any = copyBtn.isVisible() || closeBtn.isVisible() || exitBtn.isVisible()
                 || retryBtn.isVisible() || resetBtn.isVisible();
         setShownIfChanged(actionRow, any);
@@ -1364,13 +1483,16 @@ public final class MultiplayerPage {
     /**
      * 1.2.4 关房/退房：按钮立即置忙态禁用；shutdownAsync 走可逆 /state/ide 并发布 WAITING，
      * 成功后才 toast「房间已关闭 / 已退出房间」；失败如实报原因、绝不假成功。
+     * 1.6.6：置忙只由 stoppingRoom 管，回调（成功或失败）一回来就复位并重刷按钮可用态。
      */
     private void stopRoom(boolean host) {
+        stoppingRoom.set(true);
         runFx(() -> {
             closeBtn.setDisable(true);
             exitBtn.setDisable(true);
         });
         RoomService.get().shutdownAsync((ok, error) -> runFx(() -> {
+            stoppingRoom.set(false);
             boolean good = Boolean.TRUE.equals(ok) && error == null;
             if (!good) {
                 applyButtons(stateOf(RoomService.currentState()));
