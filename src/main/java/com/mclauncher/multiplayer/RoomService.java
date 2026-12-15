@@ -565,7 +565,10 @@ public final class RoomService {
             long old = lastIndex.get();
             boolean stateChanged = !Objects.equals(lastState.state(), snap.state());
             boolean indexGrew = idx > old;
-            if (stateChanged || indexGrew) {
+            // 1.6.6：profiles（全部玩家）变化必须刷新界面，不依赖引擎 index 是否递增兜底。
+            boolean rosterChanged = !Objects.equals(lastState.players(), snap.players())
+                    || !Objects.equals(lastState.members(), snap.members());
+            if (stateChanged || indexGrew || rosterChanged) {
                 lastState = snap;
                 lastIndex.set(Math.max(old, idx));
                 notifyListeners(snap);
@@ -607,7 +610,9 @@ public final class RoomService {
     /** 供指令响应复用：按同样的去重规则更新并推送。 */
     private void publish(StateSnapshot snap) {
         long old = lastIndex.get();
-        if (snap.index() > old || !Objects.equals(lastState.state(), snap.state())) {
+        boolean rosterChanged = !Objects.equals(lastState.players(), snap.players())
+                || !Objects.equals(lastState.members(), snap.members());
+        if (snap.index() > old || !Objects.equals(lastState.state(), snap.state()) || rosterChanged) {
             lastState = snap;
             lastIndex.set(Math.max(old, snap.index()));
             notifyListeners(snap);
