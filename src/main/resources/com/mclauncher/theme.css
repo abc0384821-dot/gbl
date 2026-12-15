@@ -4681,3 +4681,36 @@
     -fx-spacing: 10;
     -fx-padding: 10 0 0 0;
 }
+
+/* 1.6.7 拖拽导入：拖入窗口提示叠加层（浅色默认 + .dark 成对覆盖） */
+.drop-hint-layer {
+    -fx-padding: 0;
+}
+.drop-hint {
+    -fx-background-color: rgba(255, 255, 255, 0.96);
+    -fx-background-radius: 22;
+    -fx-border-color: #dfe3ea;
+    -fx-border-radius: 22;
+    -fx-border-width: 1;
+    -fx-padding: 11 24 11 15;
+    -fx-effect: dropshadow(gaussian, rgba(16, 24, 40, 0.18), 20, 0, 0, 6);
+}
+.dark .drop-hint {
+    -fx-background-color: rgba(30, 36, 46, 0.96);
+    -fx-border-color: #384252;
+}
+.drop-hint-title {
+    -fx-font-size: 17px;
+    -fx-font-weight: 700;
+    -fx-text-fill: #101828;
+}
+.dark .drop-hint-title {
+    -fx-text-fill: #f4f6fa;
+}
+.drop-hint-sub {
+    -fx-font-size: 12.5px;
+    -fx-text-fill: #667085;
+}
+.dark .drop-hint-sub {
+    -fx-text-fill: #a7b2c3;
+}
