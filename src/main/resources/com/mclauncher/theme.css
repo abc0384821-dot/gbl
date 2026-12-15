@@ -3929,27 +3929,41 @@
 .dark .gbl-compact .mp-busy-overlay-elapsed { -fx-text-fill: #98a2b3; }
 .gbl-compact .mp-busy-overlay-cancel { -fx-min-width: 64; -fx-min-height: 32; }
 .dark .gbl-compact .mp-busy-overlay-cancel { -fx-text-fill: #e6edf5; }
-/* 1.2.4 HMCL 风格玩家列表：标题（人数）/ 圆点 / 名称 / 状态标签 / 空态。 */
-.gbl-compact .mp-player-list { -fx-padding: 8 16 8 16; -fx-spacing: 6;
-    -fx-background-color: #f7f9fc; -fx-background-radius: 12;
-    -fx-border-color: #e5e9f0; -fx-border-width: 1; -fx-border-radius: 12; }
+/* 1.2.4 HMCL 风格玩家列表：标题（人数）/ 圆点 / 名称 / 状态标签 / 空态。
+   1.6.6：每行独立圆角卡（头像 24px + 名字 + 角色标签），房主/自己/成员三色标签，深浅成对。 */
+.gbl-compact .mp-player-list { -fx-padding: 12 16 12 16; -fx-spacing: 8;
+    -fx-background-color: #f7f9fc; -fx-background-radius: 14;
+    -fx-border-color: #e5e9f0; -fx-border-width: 1; -fx-border-radius: 14; }
 .dark .gbl-compact .mp-player-list { -fx-background-color: #1c2430; -fx-border-color: #2f3743; }
 .gbl-compact .mp-player-list-title { -fx-font-size: 13px; -fx-font-weight: 600; -fx-text-fill: #101828; }
 .dark .gbl-compact .mp-player-list-title { -fx-text-fill: #eef2f8; }
-.gbl-compact .mp-player-list-rows { -fx-spacing: 4; }
-.dark .gbl-compact .mp-player-list-rows { -fx-spacing: 4; }
-.gbl-compact .mp-player-row { -fx-spacing: 8; -fx-alignment: center-left; -fx-padding: 3 0 3 0; }
-.dark .gbl-compact .mp-player-row { -fx-spacing: 8; -fx-alignment: center-left; }
+.gbl-compact .mp-player-list-rows { -fx-spacing: 6; }
+.dark .gbl-compact .mp-player-list-rows { -fx-spacing: 6; }
+.gbl-compact .mp-player-row { -fx-spacing: 10; -fx-alignment: center-left; -fx-padding: 7 10 7 10;
+    -fx-background-color: #ffffff; -fx-background-radius: 10;
+    -fx-border-color: #e8edf4; -fx-border-width: 1; -fx-border-radius: 10; }
+.dark .gbl-compact .mp-player-row { -fx-spacing: 10; -fx-alignment: center-left; -fx-padding: 7 10 7 10;
+    -fx-background-color: #232c38; -fx-background-radius: 10;
+    -fx-border-color: #2f3a49; -fx-border-width: 1; -fx-border-radius: 10; }
+.gbl-compact .mp-player-avatar { -fx-min-width: 24; -fx-min-height: 24; -fx-max-width: 24;
+    -fx-max-height: 24; -fx-background-color: #e9eef5; -fx-background-radius: 12; }
+.dark .gbl-compact .mp-player-avatar { -fx-background-color: #2a3442; -fx-background-radius: 12; }
 .gbl-compact .mp-player-dot { -fx-min-width: 10; -fx-min-height: 10; -fx-max-width: 10;
     -fx-max-height: 10; -fx-background-color: #37a85a; -fx-background-radius: 5; }
 .dark .gbl-compact .mp-player-dot { -fx-background-color: #6fd18f; }
-.gbl-compact .mp-player-name { -fx-font-size: 12.5px; -fx-text-fill: #344054; }
-.dark .gbl-compact .mp-player-name { -fx-text-fill: #c7cfda; }
-.gbl-compact .mp-player-tag { -fx-font-size: 11px; -fx-text-fill: #237a44;
-    -fx-background-color: #e7f6ec; -fx-background-radius: 8; -fx-padding: 2 7 2 7; }
+.gbl-compact .mp-player-name { -fx-font-size: 13px; -fx-font-weight: 600; -fx-text-fill: #1d2939; }
+.dark .gbl-compact .mp-player-name { -fx-text-fill: #eef2f8; }
+.gbl-compact .mp-player-tag { -fx-font-size: 11px; -fx-font-weight: 600; -fx-text-fill: #237a44;
+    -fx-background-color: #e7f6ec; -fx-background-radius: 9; -fx-padding: 3 9 3 9; }
 .dark .gbl-compact .mp-player-tag { -fx-text-fill: #6fd18f; -fx-background-color: #1e3a2b; }
-.gbl-compact .mp-player-list-empty { -fx-font-size: 12px; -fx-text-fill: #667085; }
-.dark .gbl-compact .mp-player-list-empty { -fx-text-fill: #98a2b3; }
+.gbl-compact .mp-player-tag-host { -fx-text-fill: #b54708; -fx-background-color: #fef0e1; }
+.dark .gbl-compact .mp-player-tag-host { -fx-text-fill: #f7c27c; -fx-background-color: #3b2a17; }
+.gbl-compact .mp-player-tag-self { -fx-text-fill: #237a44; -fx-background-color: #e7f6ec; }
+.dark .gbl-compact .mp-player-tag-self { -fx-text-fill: #6fd18f; -fx-background-color: #1e3a2b; }
+.gbl-compact .mp-player-tag-guest { -fx-text-fill: #475467; -fx-background-color: #eef2f7; }
+.dark .gbl-compact .mp-player-tag-guest { -fx-text-fill: #c7cfda; -fx-background-color: #2b3543; }
+.gbl-compact .mp-player-list-empty { -fx-font-size: 12px; -fx-text-fill: #667085; -fx-padding: 4 2 4 2; }
+.dark .gbl-compact .mp-player-list-empty { -fx-text-fill: #98a2b3; -fx-padding: 4 2 4 2; }
 /* 深浅主题文字兜底：GBL 原生深浅 token 之外再钉一次，避免标题在深底上变隐形。 */
 .dark .gbl-compact .page-title,
 .dark .gbl-compact .mp-big-title,
@@ -4099,8 +4113,8 @@
 
 /* 头像覆盖在 .mp-player-dot 绿点占位之上；取到皮肤才显示，取不到仍是绿点。 */
 .mp-player-head {
-    -fx-fit-width: 18;
-    -fx-fit-height: 18;
+    -fx-fit-width: 24;
+    -fx-fit-height: 24;
     -fx-smooth: false;
 }
 
