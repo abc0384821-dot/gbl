@@ -22,7 +22,6 @@ import com.mclauncher.FileFetch;
 import com.mclauncher.CurseForgeClient;
 import com.mclauncher.ContentStore;
 import com.mclauncher.DropImporter;
-import com.mclauncher.DropImporter;
 import com.mclauncher.AdaptedMc;
 import com.mclauncher.UpdateController;
 import com.mclauncher.UpdateInfo;
@@ -105,9 +104,6 @@ import javafx.scene.input.Clipboard;
 import javafx.scene.input.ClipboardContent;
 import javafx.scene.input.MouseButton;
 import javafx.scene.input.MouseEvent;
-import javafx.scene.input.DragEvent;
-import javafx.scene.input.Dragboard;
-import javafx.scene.input.TransferMode;
 import javafx.scene.input.DragEvent;
 import javafx.scene.input.Dragboard;
 import javafx.scene.input.TransferMode;
@@ -1284,9 +1280,7 @@ public final class ShellView implements UpdateController.UpdateUi {
         rippleLayer.setVisible(false);
         shell.getChildren().add(rippleLayer);
         shell.getChildren().add(buildToastLayer());
-        // 1.6.7：拖入文件提示叠加层（压在 toast 之上、鼠标穿透；初始隐藏）
-        shell.getChildren().add(buildDropHint());
-        // 1.6.7：拖入文件提示叠加层（压在 toast 之上、鼠标穿透；初始隐藏）
+        // 1.6.7 起：拖入文件提示叠加层（压在 toast 之上、鼠标穿透；初始隐藏）
         shell.getChildren().add(buildDropHint());
         refreshFrameStyle(stage.isMaximized());
         stage.maximizedProperty().addListener((obs, ov, nv) -> refreshFrameStyle(nv));
@@ -1336,9 +1330,7 @@ public final class ShellView implements UpdateController.UpdateUi {
             playButtonRipple(e);
         });
         installResizer(stage, scene);
-        // 1.6.7：场景级拖放监听（拖入提示 / 松手安装 / 拖出收起）
-        installDropHandlers(scene);
-        // 1.6.7：场景级拖放监听（拖入提示 / 松手安装 / 拖出收起）
+        // 1.6.7 起：场景级拖放监听（拖入提示 / 松手安装 / 拖出收起；1.6.8 只在五个对应管理页生效）
         installDropHandlers(scene);
         // 自测开关（-Dgbl.snapshot=...）：本机 GDI 抓不到 JavaFX 画布，只能让应用自己出图。
         // 传 root 而不是 shell：shell 挂着投影，Node.snapshot 会把 effect 的 extent 一起拍进来
@@ -2560,14 +2552,19 @@ public final class ShellView implements UpdateController.UpdateUi {
     private HBox dropHintCard;
     private Label dropHintTitle;
     private Label dropHintSub;
-    private PauseTransition dropHintLife;
     /** 正在后台落盘时挡住第二次拖放（避免并发写同一目录）。 */
     private volatile boolean dropBusy;
+    /** 1.6.8：本次拖放是否已播过入场动画（一次拖放只播一次，避免鼠标划过子节点反复闪）。 */
+    private boolean dropHintCyclePlayed;
+    /** 1.6.8：入场动画句柄，收起 / 复用时先停掉，避免残留动画拉透明度。 */
+    private ParallelTransition dropHintAnim;
+    /** 1.6.8：拖出收敛缓冲（120ms）：鼠标在窗口内划过子控件会成对收到 exit/enter，只有真的没再回来才收起。 */
+    private PauseTransition dropHintExitGrace;
     /** 1.6.7 QA：最近一次拖入提示的文案（真实 Label 同步更新，不另存副本）。 */
     private String lastDropHintTitleForTests = "";
     private String lastDropHintSubForTests = "";
 
-    private record DragHintSpec(String title, String sub, boolean targetPage) {
+    private record DragHintSpec(String title, String sub) {
     }
 
     private Node buildDropHint() {
@@ -2595,47 +2592,80 @@ public final class ShellView implements UpdateController.UpdateUi {
         layer.setMouseTransparent(true);
         layer.setVisible(false);
         dropHintOverlay = layer;
-        dropHintLife = new PauseTransition(Duration.millis(1500));
-        dropHintLife.setOnFinished(e -> hideDragHint());
+        dropHintExitGrace = new PauseTransition(Duration.millis(120));
+        dropHintExitGrace.setOnFinished(e -> endDragCycle());
         return layer;
     }
 
-    /** 当前页对应的拖入提示文案（每页只说自己那类内容，非管理页指路）。 */
+    /** 1.6.8：拖放只在游戏管理这五个对应页面生效，其它界面一律无效。 */
+    private static boolean isDropPage(Page page) {
+        return page == Page.MODS || page == Page.MODPACKS || page == Page.RESOURCEPACKS
+                || page == Page.SHADERS || page == Page.WORLDS;
+    }
+
+    /** 当前页对应的拖入提示文案（只给五个管理页；其它页返回 null = 不显示提示、不接收拖放）。 */
     private static DragHintSpec dragHintSpecFor(Page page, boolean folderOnly) {
-        Page on = page == null ? Page.HOME : page;
-        return switch (on) {
+        if (page == null) {
+            return null;
+        }
+        return switch (page) {
             case MODS -> new DragHintSpec(folderOnly ? "松开即可添加文件夹里的模组" : "松开即可添加模组",
-                    "装进这个游戏的 mods 目录 · 压缩包或文件夹都行", true);
+                    "装进这个游戏的 mods 目录 · 压缩包或文件夹都行");
             case MODPACKS -> new DragHintSpec("松开即可导入整合包",
-                    "支持 .mrpack 整合包 · 自动下载并装好", true);
+                    "支持 .mrpack 整合包 · 自动下载并装好");
             case RESOURCEPACKS -> new DragHintSpec(folderOnly ? "松开即可添加资源包文件夹" : "松开即可添加资源包",
-                    "装进 resourcepacks · 压缩包或文件夹都行", true);
+                    "装进 resourcepacks · 压缩包或文件夹都行");
             case SHADERS -> new DragHintSpec(folderOnly ? "松开即可添加光影文件夹" : "松开即可添加光影",
-                    "装进 shaderpacks · 压缩包或文件夹都行", true);
+                    "装进 shaderpacks · 压缩包或文件夹都行");
             case WORLDS -> new DragHintSpec(folderOnly ? "松开即可导入世界文件夹" : "松开即可导入世界",
-                    "装进 saves · 存档压缩包或文件夹都行", true);
-            case GAMEMGMT -> new DragHintSpec(folderOnly ? "松开即可添加文件夹" : "松开即可添加内容",
-                    "自动识别：整合包 / 资源包 / 光影 / 世界 / 模组", true);
-            default -> new DragHintSpec("请拖到游戏管理里对应的页面",
-                    "模组 / 整合包 / 资源包 / 光影 / 世界各有各的管理页", false);
+                    "装进 saves · 存档压缩包或文件夹都行");
+            default -> null;
         };
     }
 
-    /** 显示拖入提示：文案按当前页更新；首次出现带 150ms 淡入 + 0.94→1 缩放（减少动效时直接落终态）。 */
+    private void resetDropHintVisual() {
+        if (dropHintAnim != null) {
+            dropHintAnim.stop();
+            dropHintAnim = null;
+        }
+        if (dropHintOverlay != null) {
+            dropHintOverlay.setOpacity(1.0);
+        }
+        if (dropHintCard != null) {
+            dropHintCard.setScaleX(1.0);
+            dropHintCard.setScaleY(1.0);
+        }
+    }
+
+    /** 显示拖入提示：文案按当前页更新；同一次拖放只在第一次出现时播 150ms 淡入 + 0.94→1 缩放。 */
     private void showDragHint(Page page, boolean folderOnly) {
         if (dropHintOverlay == null || dropHintTitle == null || dropHintSub == null) {
             return;
         }
         DragHintSpec spec = dragHintSpecFor(page, folderOnly);
+        if (spec == null) {
+            hideDragHint();
+            return;
+        }
         dropHintTitle.setText(spec.title());
         dropHintSub.setText(spec.sub());
         lastDropHintTitleForTests = spec.title();
         lastDropHintSubForTests = spec.sub();
+        if (dropHintExitGrace != null) {
+            dropHintExitGrace.stop();
+        }
         boolean wasVisible = dropHintOverlay.isVisible();
         dropHintOverlay.setVisible(true);
-        if (!wasVisible) {
+        if (!wasVisible && dropHintCyclePlayed) {
+            // 同一次拖放里拖出又拖回：直接落终态，不重播动画
+            resetDropHintVisual();
+            return;
+        }
+        if (!wasVisible && !dropHintCyclePlayed) {
+            dropHintCyclePlayed = true;
             Scene sc = dropHintOverlay.getScene();
             if (sc != null && GblMotion.allowed(sc)) {
+                resetDropHintVisual();
                 dropHintOverlay.setOpacity(0.0);
                 dropHintCard.setScaleX(0.94);
                 dropHintCard.setScaleY(0.94);
@@ -2649,36 +2679,48 @@ public final class ShellView implements UpdateController.UpdateUi {
                 pop.setToX(1.0);
                 pop.setToY(1.0);
                 pop.setInterpolator(GblMotion.EASE_BOTH);
-                new ParallelTransition(fade, pop).play();
+                dropHintAnim = new ParallelTransition(fade, pop);
+                dropHintAnim.setOnFinished(e -> dropHintAnim = null);
+                dropHintAnim.play();
             } else {
-                dropHintOverlay.setOpacity(1.0);
-                dropHintCard.setScaleX(1.0);
-                dropHintCard.setScaleY(1.0);
+                resetDropHintVisual();
             }
-        }
-        if (dropHintLife != null) {
-            dropHintLife.playFromStart();
         }
     }
 
-    /** 收起拖入提示（松手 / 拖出窗口 / 兜底超时）；立即消失并复位透明度缩放，下次重播入场。 */
+    /** 收起拖入提示（拖出窗口 / 拖放结束 / 松手）；立即消失并复位透明度缩放。 */
     private void hideDragHint() {
-        if (dropHintLife != null) {
-            dropHintLife.stop();
+        if (dropHintExitGrace != null) {
+            dropHintExitGrace.stop();
         }
         if (dropHintOverlay == null) {
             return;
         }
+        resetDropHintVisual();
         dropHintOverlay.setVisible(false);
-        dropHintOverlay.setOpacity(1.0);
-        if (dropHintCard != null) {
-            dropHintCard.setScaleX(1.0);
-            dropHintCard.setScaleY(1.0);
+    }
+
+    /** 1.6.8：延迟一小段再按「真离开窗口」收起；期间只要还有 enter/over 就取消收起。 */
+    private void scheduleDragHintExit() {
+        if (dropHintExitGrace != null) {
+            dropHintExitGrace.playFromStart();
+        } else {
+            endDragCycle();
         }
     }
 
-    /** 某次拖放信号（进入 / 悬停）：只要带着文件就展示提示；每次信号重置 1.5 秒兜底定时器。 */
+    /** 1.6.8：一次拖放真正结束（松手 / 取消）后复位动画标记，下一次拖放才重新播入场。 */
+    private void endDragCycle() {
+        hideDragHint();
+        dropHintCyclePlayed = false;
+    }
+
+    /** 某次拖放信号（进入 / 悬停）：只有在五个对应管理页且带着文件时才展示提示。 */
     private void onDragSignal(DragEvent e) {
+        if (!isDropPage(currentPage)) {
+            hideDragHint();
+            return;
+        }
         Dragboard db = e.getDragboard();
         if (db == null || !db.hasFiles()) {
             hideDragHint();
@@ -2699,29 +2741,35 @@ public final class ShellView implements UpdateController.UpdateUi {
         showDragHint(currentPage, allDirs);
     }
 
-    /** 场景级拖放监听：文件拖入即出提示，松手交给当前页处理，拖出 / 结束即收起。 */
+    /** 场景级拖放监听：仅在五个对应管理页生效；进入 / 悬停出提示，松手交给当前页处理，拖出 / 结束即收起。 */
     private void installDropHandlers(Scene scene) {
         scene.addEventFilter(DragEvent.ANY, e -> {
             var type = e.getEventType();
+            if (!isDropPage(currentPage)) {
+                // 1.6.8：其它界面（首页 / 游戏管理首页 / 下载 / 设置…）拖放一律无效
+                hideDragHint();
+                return;
+            }
+            Dragboard db = e.getDragboard();
+            boolean hasFiles = db != null && db.hasFiles();
             if (type == DragEvent.DRAG_OVER) {
-                Dragboard db = e.getDragboard();
-                if (db != null && db.hasFiles()) {
+                if (hasFiles) {
                     e.acceptTransferModes(TransferMode.COPY);
                     onDragSignal(e);
                     e.consume();
                 }
             } else if (type == DragEvent.DRAG_ENTERED || type == DragEvent.DRAG_ENTERED_TARGET) {
-                Dragboard db = e.getDragboard();
-                if (db != null && db.hasFiles()) {
+                if (hasFiles) {
                     onDragSignal(e);
                 }
-            } else if (type == DragEvent.DRAG_EXITED || type == DragEvent.DRAG_EXITED_TARGET
-                    || type == DragEvent.DRAG_DONE) {
-                hideDragHint();
+            } else if (type == DragEvent.DRAG_EXITED || type == DragEvent.DRAG_EXITED_TARGET) {
+                // 1.6.8：鼠标在窗口内划过子控件也会成对出现 exit/enter —— 先挂 120ms 收敛，回来就取消，不闪
+                scheduleDragHintExit();
+            } else if (type == DragEvent.DRAG_DONE) {
+                endDragCycle();
             } else if (type == DragEvent.DRAG_DROPPED) {
-                hideDragHint();
-                Dragboard db = e.getDragboard();
-                if (db != null && db.hasFiles()) {
+                endDragCycle();
+                if (hasFiles) {
                     List<java.io.File> files = db.getFiles();
                     e.setDropCompleted(files != null && !files.isEmpty()
                             && handleDroppedFiles(files, currentPage));
@@ -2768,10 +2816,7 @@ public final class ShellView implements UpdateController.UpdateUi {
             startDropInstall(java.util.Map.of(target, paths));
             return true;
         }
-        if (on == Page.GAMEMGMT) {
-            return startGameMgmtDrop(paths);
-        }
-        toast("请拖到「游戏管理」里对应的页面：模组 / 整合包 / 资源包 / 光影 / 世界");
+        // 1.6.8：只有五个对应管理页接收，其它页面无效（不装、不弹提示）
         return false;
     }
 
@@ -2790,60 +2835,6 @@ public final class ShellView implements UpdateController.UpdateUi {
         }
         toast("开始导入整合包「" + manifest.name() + "」…");
         runModpackImport(pack, manifest);
-        return true;
-    }
-
-    /** 游戏管理首页松手：按内容自动识别分组（整合包另起导入，其余走落盘线程）。 */
-    private boolean startGameMgmtDrop(List<Path> paths) {
-        if (dropBusy) {
-            toast("上一批还在装，等它装完再拖进来");
-            return true;
-        }
-        dropBusy = true;
-        Thread work = new Thread(() -> {
-            Map<DropImporter.Target, List<Path>> groups = new java.util.EnumMap<>(DropImporter.Target.class);
-            List<String> errors = new ArrayList<>();
-            Path modpack = null;
-            for (Path p : paths) {
-                DropImporter.Target target = DropImporter.detect(p);
-                if (target == null) {
-                    errors.add("「" + DropImporter.displayName(p) + "」认不出是哪类内容，请拖到对应的管理页");
-                } else if (target == DropImporter.Target.MODPACK) {
-                    if (modpack == null) {
-                        modpack = p;
-                    } else {
-                        errors.add("「" + DropImporter.displayName(p) + "」一次只能导一个整合包");
-                    }
-                } else {
-                    groups.computeIfAbsent(target, k -> new ArrayList<>()).add(p);
-                }
-            }
-            int total = 0;
-            Map<DropImporter.Target, Integer> per = new java.util.LinkedHashMap<>();
-            for (Map.Entry<DropImporter.Target, List<Path>> en : groups.entrySet()) {
-                DropImporter.Outcome out = DropImporter.install(en.getKey(), en.getValue());
-                total += out.installed();
-                per.merge(en.getKey(), out.installed(), Integer::sum);
-                errors.addAll(out.errors());
-            }
-            final int done = total;
-            final Map<DropImporter.Target, Integer> perFinal = new java.util.LinkedHashMap<>(per);
-            final List<String> errs = new ArrayList<>(errors);
-            final Path pack = modpack;
-            Platform.runLater(() -> {
-                dropBusy = false;
-                refreshGameManage();
-                refreshModCenter();
-                if (pack != null) {
-                    startModpackDrop(List.of(pack));
-                }
-                if (done > 0 || !errs.isEmpty()) {
-                    toast(dropResultText(perFinal, done, errs));
-                }
-            });
-        }, "gbl-drop-auto");
-        work.setDaemon(true);
-        work.start();
         return true;
     }
 
@@ -2928,14 +2919,24 @@ public final class ShellView implements UpdateController.UpdateUi {
         showDragHint(currentPage, folderOnly);
     }
 
-    /** QA：收起拖入提示（对应松手 / 拖出窗口）。 */
+    /** QA：收起拖入提示并结束本次拖放（对应松手 / 拖出窗口；下一次拖放重新播入场动画）。 */
     public void dragHintHideForTests() {
-        hideDragHint();
+        endDragCycle();
     }
 
     /** QA：提示层真实可见性。 */
     public boolean dragHintVisibleForTests() {
         return dropHintOverlay != null && dropHintOverlay.isVisible();
+    }
+
+    /** QA：本次拖放是否已经播过入场动画（1.6.8：一次拖放只播一次）。 */
+    public boolean dragHintCyclePlayedForTests() {
+        return dropHintCyclePlayed;
+    }
+
+    /** QA：提示层当前真实透明度（用来证明重复悬停不会把动画重播回 0）。 */
+    public double dragHintOpacityForTests() {
+        return dropHintOverlay == null ? -1.0 : dropHintOverlay.getOpacity();
     }
 
     /** QA：提示层标题真实文字。 */
