@@ -21,6 +21,8 @@ import com.mclauncher.DownloadCenter;
 import com.mclauncher.FileFetch;
 import com.mclauncher.CurseForgeClient;
 import com.mclauncher.ContentStore;
+import com.mclauncher.DropImporter;
+import com.mclauncher.DropImporter;
 import com.mclauncher.AdaptedMc;
 import com.mclauncher.UpdateController;
 import com.mclauncher.UpdateInfo;
@@ -103,6 +105,12 @@ import javafx.scene.input.Clipboard;
 import javafx.scene.input.ClipboardContent;
 import javafx.scene.input.MouseButton;
 import javafx.scene.input.MouseEvent;
+import javafx.scene.input.DragEvent;
+import javafx.scene.input.Dragboard;
+import javafx.scene.input.TransferMode;
+import javafx.scene.input.DragEvent;
+import javafx.scene.input.Dragboard;
+import javafx.scene.input.TransferMode;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Pane;
@@ -1276,6 +1284,10 @@ public final class ShellView implements UpdateController.UpdateUi {
         rippleLayer.setVisible(false);
         shell.getChildren().add(rippleLayer);
         shell.getChildren().add(buildToastLayer());
+        // 1.6.7：拖入文件提示叠加层（压在 toast 之上、鼠标穿透；初始隐藏）
+        shell.getChildren().add(buildDropHint());
+        // 1.6.7：拖入文件提示叠加层（压在 toast 之上、鼠标穿透；初始隐藏）
+        shell.getChildren().add(buildDropHint());
         refreshFrameStyle(stage.isMaximized());
         stage.maximizedProperty().addListener((obs, ov, nv) -> refreshFrameStyle(nv));
 
@@ -1324,6 +1336,10 @@ public final class ShellView implements UpdateController.UpdateUi {
             playButtonRipple(e);
         });
         installResizer(stage, scene);
+        // 1.6.7：场景级拖放监听（拖入提示 / 松手安装 / 拖出收起）
+        installDropHandlers(scene);
+        // 1.6.7：场景级拖放监听（拖入提示 / 松手安装 / 拖出收起）
+        installDropHandlers(scene);
         // 自测开关（-Dgbl.snapshot=...）：本机 GDI 抓不到 JavaFX 画布，只能让应用自己出图。
         // 传 root 而不是 shell：shell 挂着投影，Node.snapshot 会把 effect 的 extent 一起拍进来
         // （尺寸被撑大 52px），四角就变成了「投影里」而不是「圆角外」，验收结论会跟着歪
@@ -2535,6 +2551,409 @@ public final class ShellView implements UpdateController.UpdateUi {
         refreshQueueList();        // 这一行从页面上拿掉
         System.out.println("[download] 「" + id + "」装好了，自动移出下载队列（队列还有 "
                 + GameDownloader.DEFAULT.items().size() + " 项）");
+    }
+
+    // -------------------------------------------------------------- 1.6.7 拖拽导入 + 拖入提示叠加层
+
+    /** 1.6.7 拖入提示叠加层：拖文件进窗口出现，松手 / 拖出 / 兜底超时即收起。 */
+    private StackPane dropHintOverlay;
+    private HBox dropHintCard;
+    private Label dropHintTitle;
+    private Label dropHintSub;
+    private PauseTransition dropHintLife;
+    /** 正在后台落盘时挡住第二次拖放（避免并发写同一目录）。 */
+    private volatile boolean dropBusy;
+    /** 1.6.7 QA：最近一次拖入提示的文案（真实 Label 同步更新，不另存副本）。 */
+    private String lastDropHintTitleForTests = "";
+    private String lastDropHintSubForTests = "";
+
+    private record DragHintSpec(String title, String sub, boolean targetPage) {
+    }
+
+    private Node buildDropHint() {
+        ImageView logo = new ImageView(new Image(
+                ShellView.class.getResourceAsStream("/com/mclauncher/logo_64.png")));
+        logo.setFitWidth(46);
+        logo.setFitHeight(46);
+        logo.setPreserveRatio(true);
+        logo.setSmooth(true);
+        dropHintTitle = new Label("松开即可添加文件");
+        dropHintTitle.getStyleClass().add("drop-hint-title");
+        dropHintSub = new Label("拖到「游戏管理」里对应的页面");
+        dropHintSub.getStyleClass().add("drop-hint-sub");
+        VBox texts = new VBox(2, dropHintTitle, dropHintSub);
+        texts.setAlignment(Pos.CENTER_LEFT);
+        dropHintCard = new HBox(12, logo, texts);
+        dropHintCard.setAlignment(Pos.CENTER_LEFT);
+        dropHintCard.getStyleClass().add("drop-hint");
+        dropHintCard.setMaxWidth(Region.USE_PREF_SIZE);
+        dropHintCard.setMaxHeight(Region.USE_PREF_SIZE);
+        dropHintCard.setMouseTransparent(true);
+        StackPane layer = new StackPane(dropHintCard);
+        layer.getStyleClass().add("drop-hint-layer");
+        layer.setPickOnBounds(false);
+        layer.setMouseTransparent(true);
+        layer.setVisible(false);
+        dropHintOverlay = layer;
+        dropHintLife = new PauseTransition(Duration.millis(1500));
+        dropHintLife.setOnFinished(e -> hideDragHint());
+        return layer;
+    }
+
+    /** 当前页对应的拖入提示文案（每页只说自己那类内容，非管理页指路）。 */
+    private static DragHintSpec dragHintSpecFor(Page page, boolean folderOnly) {
+        Page on = page == null ? Page.HOME : page;
+        return switch (on) {
+            case MODS -> new DragHintSpec(folderOnly ? "松开即可添加文件夹里的模组" : "松开即可添加模组",
+                    "装进这个游戏的 mods 目录 · 压缩包或文件夹都行", true);
+            case MODPACKS -> new DragHintSpec("松开即可导入整合包",
+                    "支持 .mrpack 整合包 · 自动下载并装好", true);
+            case RESOURCEPACKS -> new DragHintSpec(folderOnly ? "松开即可添加资源包文件夹" : "松开即可添加资源包",
+                    "装进 resourcepacks · 压缩包或文件夹都行", true);
+            case SHADERS -> new DragHintSpec(folderOnly ? "松开即可添加光影文件夹" : "松开即可添加光影",
+                    "装进 shaderpacks · 压缩包或文件夹都行", true);
+            case WORLDS -> new DragHintSpec(folderOnly ? "松开即可导入世界文件夹" : "松开即可导入世界",
+                    "装进 saves · 存档压缩包或文件夹都行", true);
+            case GAMEMGMT -> new DragHintSpec(folderOnly ? "松开即可添加文件夹" : "松开即可添加内容",
+                    "自动识别：整合包 / 资源包 / 光影 / 世界 / 模组", true);
+            default -> new DragHintSpec("请拖到游戏管理里对应的页面",
+                    "模组 / 整合包 / 资源包 / 光影 / 世界各有各的管理页", false);
+        };
+    }
+
+    /** 显示拖入提示：文案按当前页更新；首次出现带 150ms 淡入 + 0.94→1 缩放（减少动效时直接落终态）。 */
+    private void showDragHint(Page page, boolean folderOnly) {
+        if (dropHintOverlay == null || dropHintTitle == null || dropHintSub == null) {
+            return;
+        }
+        DragHintSpec spec = dragHintSpecFor(page, folderOnly);
+        dropHintTitle.setText(spec.title());
+        dropHintSub.setText(spec.sub());
+        lastDropHintTitleForTests = spec.title();
+        lastDropHintSubForTests = spec.sub();
+        boolean wasVisible = dropHintOverlay.isVisible();
+        dropHintOverlay.setVisible(true);
+        if (!wasVisible) {
+            Scene sc = dropHintOverlay.getScene();
+            if (sc != null && GblMotion.allowed(sc)) {
+                dropHintOverlay.setOpacity(0.0);
+                dropHintCard.setScaleX(0.94);
+                dropHintCard.setScaleY(0.94);
+                FadeTransition fade = new FadeTransition(GblMotion.REVEAL, dropHintOverlay);
+                fade.setFromValue(0.0);
+                fade.setToValue(1.0);
+                fade.setInterpolator(GblMotion.EASE_BOTH);
+                ScaleTransition pop = new ScaleTransition(GblMotion.REVEAL, dropHintCard);
+                pop.setFromX(0.94);
+                pop.setFromY(0.94);
+                pop.setToX(1.0);
+                pop.setToY(1.0);
+                pop.setInterpolator(GblMotion.EASE_BOTH);
+                new ParallelTransition(fade, pop).play();
+            } else {
+                dropHintOverlay.setOpacity(1.0);
+                dropHintCard.setScaleX(1.0);
+                dropHintCard.setScaleY(1.0);
+            }
+        }
+        if (dropHintLife != null) {
+            dropHintLife.playFromStart();
+        }
+    }
+
+    /** 收起拖入提示（松手 / 拖出窗口 / 兜底超时）；立即消失并复位透明度缩放，下次重播入场。 */
+    private void hideDragHint() {
+        if (dropHintLife != null) {
+            dropHintLife.stop();
+        }
+        if (dropHintOverlay == null) {
+            return;
+        }
+        dropHintOverlay.setVisible(false);
+        dropHintOverlay.setOpacity(1.0);
+        if (dropHintCard != null) {
+            dropHintCard.setScaleX(1.0);
+            dropHintCard.setScaleY(1.0);
+        }
+    }
+
+    /** 某次拖放信号（进入 / 悬停）：只要带着文件就展示提示；每次信号重置 1.5 秒兜底定时器。 */
+    private void onDragSignal(DragEvent e) {
+        Dragboard db = e.getDragboard();
+        if (db == null || !db.hasFiles()) {
+            hideDragHint();
+            return;
+        }
+        List<java.io.File> files = db.getFiles();
+        if (files == null || files.isEmpty()) {
+            hideDragHint();
+            return;
+        }
+        boolean allDirs = true;
+        for (java.io.File f : files) {
+            if (f == null || !f.isDirectory()) {
+                allDirs = false;
+                break;
+            }
+        }
+        showDragHint(currentPage, allDirs);
+    }
+
+    /** 场景级拖放监听：文件拖入即出提示，松手交给当前页处理，拖出 / 结束即收起。 */
+    private void installDropHandlers(Scene scene) {
+        scene.addEventFilter(DragEvent.ANY, e -> {
+            var type = e.getEventType();
+            if (type == DragEvent.DRAG_OVER) {
+                Dragboard db = e.getDragboard();
+                if (db != null && db.hasFiles()) {
+                    e.acceptTransferModes(TransferMode.COPY);
+                    onDragSignal(e);
+                    e.consume();
+                }
+            } else if (type == DragEvent.DRAG_ENTERED || type == DragEvent.DRAG_ENTERED_TARGET) {
+                Dragboard db = e.getDragboard();
+                if (db != null && db.hasFiles()) {
+                    onDragSignal(e);
+                }
+            } else if (type == DragEvent.DRAG_EXITED || type == DragEvent.DRAG_EXITED_TARGET
+                    || type == DragEvent.DRAG_DONE) {
+                hideDragHint();
+            } else if (type == DragEvent.DRAG_DROPPED) {
+                hideDragHint();
+                Dragboard db = e.getDragboard();
+                if (db != null && db.hasFiles()) {
+                    List<java.io.File> files = db.getFiles();
+                    e.setDropCompleted(files != null && !files.isEmpty()
+                            && handleDroppedFiles(files, currentPage));
+                    e.consume();
+                }
+            }
+        });
+    }
+
+    /** 页面 → 拖放目标；非管理页 / 整合包特殊处理返回 null。 */
+    private static DropImporter.Target targetForPage(Page page) {
+        if (page == null) {
+            return null;
+        }
+        return switch (page) {
+            case MODS -> DropImporter.Target.MOD;
+            case RESOURCEPACKS -> DropImporter.Target.RESOURCEPACK;
+            case SHADERS -> DropImporter.Target.SHADER;
+            case WORLDS -> DropImporter.Target.WORLD;
+            default -> null;
+        };
+    }
+
+    /** 松手后的总入口：返回 true 表示这批文件已被接收（哪怕后面校验失败也会 toast 说原因）。 */
+    private boolean handleDroppedFiles(List<java.io.File> files, Page page) {
+        if (files == null || files.isEmpty()) {
+            return false;
+        }
+        List<Path> paths = new ArrayList<>();
+        for (java.io.File f : files) {
+            if (f != null) {
+                paths.add(f.toPath());
+            }
+        }
+        if (paths.isEmpty()) {
+            return false;
+        }
+        Page on = page == null ? Page.HOME : page;
+        if (on == Page.MODPACKS) {
+            return startModpackDrop(paths);
+        }
+        DropImporter.Target target = targetForPage(on);
+        if (target != null) {
+            startDropInstall(java.util.Map.of(target, paths));
+            return true;
+        }
+        if (on == Page.GAMEMGMT) {
+            return startGameMgmtDrop(paths);
+        }
+        toast("请拖到「游戏管理」里对应的页面：模组 / 整合包 / 资源包 / 光影 / 世界");
+        return false;
+    }
+
+    /** 整合包页松手：读取清单（失败给原因），成功直接走现有导入链路。 */
+    private boolean startModpackDrop(List<Path> paths) {
+        Path pack = paths.get(0);
+        if (paths.size() > 1) {
+            toast("整合包一次导入一个，已取第一个「" + DropImporter.displayName(pack) + "」");
+        }
+        ModpackImporter.Manifest manifest;
+        try {
+            manifest = DropImporter.readModpack(pack);
+        } catch (IOException ex) {
+            toast("这个整合包读不了：" + ex.getMessage());
+            return true;
+        }
+        toast("开始导入整合包「" + manifest.name() + "」…");
+        runModpackImport(pack, manifest);
+        return true;
+    }
+
+    /** 游戏管理首页松手：按内容自动识别分组（整合包另起导入，其余走落盘线程）。 */
+    private boolean startGameMgmtDrop(List<Path> paths) {
+        if (dropBusy) {
+            toast("上一批还在装，等它装完再拖进来");
+            return true;
+        }
+        dropBusy = true;
+        Thread work = new Thread(() -> {
+            Map<DropImporter.Target, List<Path>> groups = new java.util.EnumMap<>(DropImporter.Target.class);
+            List<String> errors = new ArrayList<>();
+            Path modpack = null;
+            for (Path p : paths) {
+                DropImporter.Target target = DropImporter.detect(p);
+                if (target == null) {
+                    errors.add("「" + DropImporter.displayName(p) + "」认不出是哪类内容，请拖到对应的管理页");
+                } else if (target == DropImporter.Target.MODPACK) {
+                    if (modpack == null) {
+                        modpack = p;
+                    } else {
+                        errors.add("「" + DropImporter.displayName(p) + "」一次只能导一个整合包");
+                    }
+                } else {
+                    groups.computeIfAbsent(target, k -> new ArrayList<>()).add(p);
+                }
+            }
+            int total = 0;
+            Map<DropImporter.Target, Integer> per = new java.util.LinkedHashMap<>();
+            for (Map.Entry<DropImporter.Target, List<Path>> en : groups.entrySet()) {
+                DropImporter.Outcome out = DropImporter.install(en.getKey(), en.getValue());
+                total += out.installed();
+                per.merge(en.getKey(), out.installed(), Integer::sum);
+                errors.addAll(out.errors());
+            }
+            final int done = total;
+            final Map<DropImporter.Target, Integer> perFinal = new java.util.LinkedHashMap<>(per);
+            final List<String> errs = new ArrayList<>(errors);
+            final Path pack = modpack;
+            Platform.runLater(() -> {
+                dropBusy = false;
+                refreshGameManage();
+                refreshModCenter();
+                if (pack != null) {
+                    startModpackDrop(List.of(pack));
+                }
+                if (done > 0 || !errs.isEmpty()) {
+                    toast(dropResultText(perFinal, done, errs));
+                }
+            });
+        }, "gbl-drop-auto");
+        work.setDaemon(true);
+        work.start();
+        return true;
+    }
+
+    /** 单页 / 分组落盘：后台线程装完回 FX 线程刷新管理页并 toast 汇总。 */
+    private void startDropInstall(Map<DropImporter.Target, List<Path>> groups) {
+        if (dropBusy) {
+            toast("上一批还在装，等它装完再拖进来");
+            return;
+        }
+        dropBusy = true;
+        Thread work = new Thread(() -> {
+            int total = 0;
+            Map<DropImporter.Target, Integer> per = new java.util.LinkedHashMap<>();
+            List<String> errors = new ArrayList<>();
+            for (Map.Entry<DropImporter.Target, List<Path>> en : groups.entrySet()) {
+                DropImporter.Outcome out = DropImporter.install(en.getKey(), en.getValue());
+                total += out.installed();
+                per.merge(en.getKey(), out.installed(), Integer::sum);
+                errors.addAll(out.errors());
+            }
+            final int done = total;
+            final Map<DropImporter.Target, Integer> perFinal = new java.util.LinkedHashMap<>(per);
+            final List<String> errs = new ArrayList<>(errors);
+            Platform.runLater(() -> {
+                dropBusy = false;
+                refreshGameManage();
+                refreshModCenter();
+                toast(dropResultText(perFinal, done, errs));
+            });
+        }, "gbl-drop-install");
+        work.setDaemon(true);
+        work.start();
+    }
+
+    /** 拖放结果 toast：全成功报数量；全失败报第一条原因；部分成功两头都说。 */
+    private static String dropResultText(Map<DropImporter.Target, Integer> per, int done,
+                                         List<String> errors) {
+        String okText = dropDoneText(per, done);
+        if (errors.isEmpty()) {
+            return okText;
+        }
+        String first = errors.get(0);
+        String errText = errors.size() == 1
+                ? first : first + "（等 " + errors.size() + " 个问题）";
+        if (done <= 0) {
+            return errText;
+        }
+        return okText + "；另有没装上的：" + errText;
+    }
+
+    private static String dropDoneText(Map<DropImporter.Target, Integer> per, int done) {
+        if (per.size() == 1) {
+            Map.Entry<DropImporter.Target, Integer> only = per.entrySet().iterator().next();
+            return "已添加 " + only.getValue() + " 个" + dropUnit(only.getKey());
+        }
+        List<String> parts = new ArrayList<>();
+        for (Map.Entry<DropImporter.Target, Integer> en : per.entrySet()) {
+            if (en.getValue() != null && en.getValue() > 0) {
+                parts.add(dropUnit(en.getKey()) + " " + en.getValue() + " 个");
+            }
+        }
+        return "已添加：" + String.join("、", parts);
+    }
+
+    private static String dropUnit(DropImporter.Target target) {
+        return switch (target) {
+            case MOD -> "模组";
+            case MODPACK -> "整合包";
+            case RESOURCEPACK -> "资源包";
+            case SHADER -> "光影";
+            case WORLD -> "世界";
+        };
+    }
+
+    // ---- 1.6.7 QA 钩子（不模拟真实 OLE 拖放，只验证提示层与松手处理链路的真实行为）
+
+    /** QA：按真实页名切页并触发一次拖入提示（folderOnly 对应拖入的是文件夹）。 */
+    public void dragHintShowForTests(String pageName, boolean folderOnly) {
+        if (pageName != null && !pageName.isBlank()) {
+            showPage(Page.valueOf(pageName));
+        }
+        showDragHint(currentPage, folderOnly);
+    }
+
+    /** QA：收起拖入提示（对应松手 / 拖出窗口）。 */
+    public void dragHintHideForTests() {
+        hideDragHint();
+    }
+
+    /** QA：提示层真实可见性。 */
+    public boolean dragHintVisibleForTests() {
+        return dropHintOverlay != null && dropHintOverlay.isVisible();
+    }
+
+    /** QA：提示层标题真实文字。 */
+    public String dragHintTitleForTests() {
+        return dropHintTitle == null ? null : dropHintTitle.getText();
+    }
+
+    /** QA：提示层副标题真实文字。 */
+    public String dragHintSubForTests() {
+        return dropHintSub == null ? null : dropHintSub.getText();
+    }
+
+    /** QA：把一批文件按指定页走真实松手处理入口。 */
+    public boolean dropFilesForTests(String pageName, List<java.io.File> files) {
+        if (pageName != null && !pageName.isBlank()) {
+            showPage(Page.valueOf(pageName));
+        }
+        return handleDroppedFiles(files, currentPage);
     }
 
     // -------------------------------------------------------------- 左下角临时提示（v0.4.1）
