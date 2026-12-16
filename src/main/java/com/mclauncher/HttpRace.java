@@ -55,7 +55,7 @@ final class HttpRace {
      * 整体等待预算（毫秒）。单请求超时 4s / 连接 3s，两源都慢时会在 ~4s 处双双异常并立即结束，
      * 不会真等到 8s；任一源秒回则立刻返回。8s 只是兜底上限。
      */
-    static final long BUDGET_MS = 8_000;
+    static final long BUDGET_MS = 14_000;
 
     /** 短 TTL 元数据缓存时长（毫秒）：同一官方 URL 60s 内重复请求直接命中，零网络往返。 */
     private static final long CACHE_TTL_MS = 60_000L;
