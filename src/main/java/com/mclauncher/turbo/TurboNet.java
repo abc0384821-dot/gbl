@@ -29,7 +29,7 @@ import java.util.concurrent.Executor;
 public final class TurboNet {
 
     /** 连接超时：与 {@code RaceFetch.newClient(6000)} / {@code TurboConfig.CONNECT_TIMEOUT_MS} 一致。 */
-    private static final int CONNECT_TIMEOUT_MS = 6_000;
+    private static final int CONNECT_TIMEOUT_MS = 10_000;
 
     /** 懒初始化：首屏不碰下载链路时不必为它建连接池。 */
     private static final class Holder {
