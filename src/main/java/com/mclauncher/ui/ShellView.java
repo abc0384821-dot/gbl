@@ -28,6 +28,10 @@ import com.mclauncher.UpdateInfo;
 import com.mclauncher.UpdateChecker;
 import com.mclauncher.UpdateInstaller;
 import com.mclauncher.ProxyRoute;
+import com.mclauncher.NetDiagnostics;
+import com.mclauncher.ResidualCleaner;
+import com.mclauncher.ContentUpdater;
+import com.mclauncher.Socks5Bridge;
 import com.mclauncher.BootAutostart;
 import com.mclauncher.SettingsStore;
 import com.mclauncher.ThemeStore;
@@ -2046,10 +2050,14 @@ public final class ShellView implements UpdateController.UpdateUi {
                 new NavItem("启动", Icons.NAV_LAUNCH, Page.HOME),
                 // 1.0.8：只用 NAV_* 专用图标，PLAY / DOWNLOAD / CUBE 等老常量仍被封面兜底等处复用，绝不改字
                 new NavItem("下载", Icons.NAV_DOWNLOAD, Page.DOWNLOAD),
+                // 1.7：原「下载队列」tab 升级为独立页「下载中心」（队列 / 限速 / 代理 / 诊断）
+                new NavItem("下载中心", Icons.NAV_CENTER, Page.DLCENTER),
                 // 游戏列表紧跟着下载：下载完了的游戏正好落进这个列表，动线上是连着的
                 new NavItem("游戏列表", Icons.NAV_GAMES, Page.GAMELIST),
                 // 游戏管理：当前游戏的状态 + 安装新游戏入口（HMCL 式安装弹窗的入口也在这儿）
                 new NavItem("游戏管理", Icons.NAV_MANAGE, Page.GAMEMGMT),
+                // 1.7：内容更新（检查已装内容更新 / 回滚 / 冲突与前置检测）
+                new NavItem("内容更新", Icons.NAV_UPDATE, Page.UPDATES),
                 new NavItem("控制台", Icons.NAV_CONSOLE, Page.CONSOLE),
                 new NavItem("多人联机", Icons.NAV_MULTIPLAYER, Page.MULTIPLAYER),
                 new NavItem("设置", Icons.NAV_SETTINGS, Page.SETTINGS));
@@ -2078,6 +2086,10 @@ public final class ShellView implements UpdateController.UpdateUi {
                 item.getStyleClass().add("nav-multiplayer");
             } else if (spec.page() == Page.HOME) {
                 item.getStyleClass().add("nav-home");
+            } else if (spec.page() == Page.DLCENTER) {
+                item.getStyleClass().add("nav-dlcenter");
+            } else if (spec.page() == Page.UPDATES) {
+                item.getStyleClass().add("nav-updates");
             }
             navItems.add(item);
             navItemByPage.put(spec.page(), item);   // 1.2.6：QA 真实点击路径按页索引
@@ -2364,7 +2376,9 @@ public final class ShellView implements UpdateController.UpdateUi {
     // 1.4：五个内容页追加在末尾，旧 8 项 ordinal 完全不变（overlayRegistry / QA 按数字断言）。
     private enum Page {
         HOME, DOWNLOAD, GAMELIST, GAMEMGMT, CONSOLE, MULTIPLAYER, SETTINGS, ACCOUNT,
-        MODS, MODPACKS, RESOURCEPACKS, SHADERS, WORLDS
+        MODS, MODPACKS, RESOURCEPACKS, SHADERS, WORLDS,
+        // 1.7：下载中心（原「下载队列」升级为侧边栏独立页）+ 内容更新（更新 / 回滚 / 冲突检测）
+        DLCENTER, UPDATES
     }   // 顺序必须和 buildPages 的添加顺序一致
 
     /** 侧边栏一项：文案 + 图标 + 要跳的页（page 为 null 表示暂未接功能）。 */
@@ -2398,10 +2412,14 @@ public final class ShellView implements UpdateController.UpdateUi {
         multiplayerPage = multiplayerView.getView();
         settingsPage = buildSettingsPage();
         accountPage = buildAccountPage();
+        // 1.7：下载中心（原下载队列升级）+ 内容更新（更新 / 回滚 / 冲突检测）追加在末尾
+        dlCenterPage = buildDownloadCenterPage();
+        updatesPage = buildUpdatesPage();
         pages.getChildren().addAll(
                 homePage, downloadPage, gameListPage, gameManagePage, consolePage, multiplayerPage, settingsPage,
                 accountPage,
-                modsPage, modpacksPage, resourcePacksPage, shadersPage, worldsPage);
+                modsPage, modpacksPage, resourcePacksPage, shadersPage, worldsPage,
+                dlCenterPage, updatesPage);
         // 进度出口必须在这些页面都建好之后再挂：回调会去刷新游戏列表和版本列表，
         // 挂早了第一次回调就可能打在还没建起来的容器上
         GameDownloader.DEFAULT.setSink(item -> javafx.application.Platform.runLater(
@@ -2411,6 +2429,8 @@ public final class ShellView implements UpdateController.UpdateUi {
         // 队列页时 sink 为 null，emit() 直接 return，DONE 行永远留在队列里不自动移出。
         // 和上面那条并列放在 buildPages 末尾 → 应用启动即注册，与是否打开过队列页无关。
         DownloadCenter.DEFAULT.setSink(it -> Platform.runLater(() -> onContentUpdate(it)));
+        // 1.7：首启把已加载的设置实例同步给服务层（限速 / 代理 / 并发数读到的是当前值，不是过期快照）
+        SettingsStore.publish(settings);
         showPage(Page.HOME);
     }
 
@@ -2447,6 +2467,9 @@ public final class ShellView implements UpdateController.UpdateUi {
         }
         // 下完的东西不用一直挂在队列里占地方（v0.4.2）：先让这行「装好了 · 36 MB」
         // 亮一眼，再自己走人。重排同一个 id 时这里重复挂一次是无害的（里面按 id 去重）
+        if (state == GameDownloader.State.DONE) {
+            gameDownloads.remove(item.id());
+        }
         if (state == GameDownloader.State.DONE && !"已经装好了".equals(item.note())) {
             scheduleQueueDrop(item.id());
         }
@@ -3029,7 +3052,8 @@ public final class ShellView implements UpdateController.UpdateUi {
         // 顺序与 Page 枚举一一对应，下标直接取 ordinal
         Node[] all = {homePage, downloadPage, gameListPage, gameManagePage, consolePage, multiplayerPage, settingsPage,
                 accountPage,
-                modsPage, modpacksPage, resourcePacksPage, shadersPage, worldsPage};
+                modsPage, modpacksPage, resourcePacksPage, shadersPage, worldsPage,
+                dlCenterPage, updatesPage};
         for (int i = 0; i < all.length; i++) {
             boolean on = page.ordinal() == i;
             all[i].setVisible(on);
@@ -3046,6 +3070,13 @@ public final class ShellView implements UpdateController.UpdateUi {
         if (heavyPage) {
             refreshGameManage();
             hideLoading();
+        }
+        // 1.7：下载中心进页同步侧栏（线路 / 限速 / 代理 / 残段扫描）；内容更新进页回填游戏并刷新冲突与备份
+        if (page == Page.DLCENTER) {
+            refreshQueueList();
+            refreshDlcSidePanels();
+        } else if (page == Page.UPDATES) {
+            refreshUpdatesPage();
         }
         // 首次切到多人页时后台拉起联机引擎（非阻塞），构造期绝不下发 / 下载
         if (page == Page.MULTIPLAYER && multiplayerView != null) {
@@ -3071,6 +3102,8 @@ public final class ShellView implements UpdateController.UpdateUi {
             case RESOURCEPACKS -> "资源包";
             case SHADERS -> "光影";
             case WORLDS -> "世界";
+            case DLCENTER -> "下载中心";
+            case UPDATES -> "内容更新";
             default -> "页面";
         };
     }
@@ -3149,6 +3182,363 @@ public final class ShellView implements UpdateController.UpdateUi {
             item.getOnMouseClicked().handle(null);
         }
     }
+
+    // ------------------------------------------------------------ 1.7 真机 QA 钩子（全部带 ForTests170 后缀）
+
+    public static String[] downloadTabsForTests170() {
+        return DOWNLOAD_TABS.toArray(new String[0]);
+    }
+
+    public String[] dlcStatsForTests170() {
+        return new String[]{
+                dlcStatTotal == null ? "" : dlcStatTotal.getText(),
+                dlcStatActive == null ? "" : dlcStatActive.getText(),
+                dlcStatQueued == null ? "" : dlcStatQueued.getText(),
+                dlcStatPaused == null ? "" : dlcStatPaused.getText(),
+                dlcStatDone == null ? "" : dlcStatDone.getText(),
+                dlcStatFailed == null ? "" : dlcStatFailed.getText()
+        };
+    }
+
+    public String dlcQueueCountForTests170() {
+        return queueCount == null ? "" : queueCount.getText();
+    }
+
+    /** 下载中心队列行快照（按显示顺序）：ROW|名称|徽标|状态|副信息|进度|按钮(pause,resume,retry,out)|行类；空态为 EMPTY|标题|提示。 */
+    public java.util.List<String> dlcRowsForTests170() {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        if (queueRowBox == null) {
+            return out;
+        }
+        for (Node n : queueRowBox.getChildren()) {
+            if (n.getStyleClass().contains("queue-empty")) {
+                Label t = (Label) n.lookup(".game-empty-title");
+                Label h = (Label) n.lookup(".dlc-empty-hint");
+                out.add("EMPTY|" + (t == null ? "" : t.getText()) + "|" + (h == null ? "" : h.getText()));
+                continue;
+            }
+            QueueRowCtl hit = null;
+            for (QueueRowCtl c : queueRowCache.values()) {
+                if (c.row == n) {
+                    hit = c;
+                    break;
+                }
+            }
+            if (hit == null) {
+                continue;
+            }
+            String btns = (hit.pauseBtn.isVisible() ? "1" : "0")
+                    + (hit.resumeBtn.isVisible() ? "1" : "0")
+                    + (hit.retryBtn.isVisible() ? "1" : "0")
+                    + (hit.outBtn.isVisible() ? "1" : "0");
+            out.add("ROW|" + hit.name.getText() + "|" + hit.badge.getText() + "|" + hit.status.getText()
+                    + "|" + hit.sub.getText() + "|" + (hit.pct == null ? "" : hit.pct.getText())
+                    + "|" + btns + "|" + String.join(" ", hit.row.getStyleClass()));
+        }
+        return out;
+    }
+
+    public String dlcSpeedUiForTests170() {
+        StringBuilder sb = new StringBuilder();
+        sb.append("field=").append(dlcSpeedField == null ? "" : dlcSpeedField.getText());
+        sb.append(";hint=").append(dlcSpeedHint == null ? "" : dlcSpeedHint.getText());
+        sb.append(";selected=");
+        for (int i = 0; i < dlcSpeedPresetBtns.size(); i++) {
+            if (dlcSpeedPresetBtns.get(i).getStyleClass().contains("selected")) {
+                sb.append(dlcSpeedPresetValues.get(i)).append(',');
+            }
+        }
+        return sb.toString();
+    }
+
+    public String dlcProxyUiForTests170() {
+        StringBuilder sb = new StringBuilder();
+        sb.append("mode=");
+        if (dlcProxyModeBox != null) {
+            sb.append(dlcProxyModeBox.getSelectionModel().getSelectedIndex()).append(':')
+                    .append(dlcProxyModeBox.getValue());
+        }
+        sb.append(";field=").append(dlcProxyField == null ? "" : dlcProxyField.getText());
+        sb.append(";disabled=").append(dlcProxyField != null && dlcProxyField.isDisable());
+        sb.append(";error=").append(dlcProxyStateLabel != null
+                && dlcProxyStateLabel.getStyleClass().contains("dlc-hint-error"));
+        sb.append(";state=").append(dlcProxyStateLabel == null ? "" : dlcProxyStateLabel.getText());
+        return sb.toString();
+    }
+
+    public String dlcLineUiForTests170() {
+        return dlcLineLabel == null ? "" : dlcLineLabel.getText();
+    }
+
+    public String dlcResidualUiForTests170() {
+        return (dlcResidualLabel == null ? "" : dlcResidualLabel.getText())
+                + ";cleanDisabled=" + (dlcResidualCleanBtn == null || dlcResidualCleanBtn.isDisable())
+                + ";diagRows=" + (dlcDiagBox == null ? 0 : dlcDiagBox.getChildren().size())
+                + ";mirrorRows=" + (dlcMirrorBox == null ? 0 : dlcMirrorBox.getChildren().size())
+                + ";mirrorVisible=" + (dlcMirrorBox != null && dlcMirrorBox.isVisible())
+                + ";diagBtnDisabled=" + (dlcDiagBtn == null || dlcDiagBtn.isDisable())
+                + ";benchBtnDisabled=" + (dlcBenchBtn == null || dlcBenchBtn.isDisable());
+    }
+
+    /** 网络诊断 / 镜像测速结果行（按显示顺序）：HEAD|文字；ROW|圆点|线路名|摘要|按钮文字:禁用。 */
+    public java.util.List<String> dlcDiagRowsForTests170(boolean mirror) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        VBox box = mirror ? dlcMirrorBox : dlcDiagBox;
+        if (box == null) {
+            return out;
+        }
+        for (Node n : box.getChildren()) {
+            if (n instanceof Label l) {
+                out.add("HEAD|" + l.getText());
+            } else if (n.getStyleClass().contains("dlc-diag-row")) {
+                Label name = (Label) n.lookup(".dlc-diag-name");
+                Label sum = (Label) n.lookup(".dlc-diag-summary");
+                Button only = null;
+                for (Node b : n.lookupAll(".button")) {
+                    if (b instanceof Button btn) {
+                        only = btn;
+                    }
+                }
+                Node dot = n.lookup(".dlc-diag-dot");
+                String dotCls = dot != null && dot.getStyleClass().contains("ok") ? "ok" : "bad";
+                out.add("ROW|" + dotCls + "|" + (name == null ? "" : name.getText()) + "|"
+                        + (sum == null ? "" : sum.getText()) + "|" + (only == null ? ""
+                        : buttonLabelText(only) + ":" + (only.isDisable() ? "disabled" : "enabled")));
+            }
+        }
+        return out;
+    }
+
+    private static String buttonLabelText(Button b) {
+        if (b == null) {
+            return "";
+        }
+        if (b.getGraphic() instanceof HBox g) {
+            for (Node n : g.getChildren()) {
+                if (n instanceof Label l) {
+                    return l.getText() == null ? "" : l.getText();
+                }
+            }
+        }
+        return b.getText() == null ? "" : b.getText();
+    }
+
+    /** 下载中心页内按可见按钮文字触发真实点击（第 index 个可见且可点的）。 */
+    public boolean dlcClickForTests170(String text, int index) {
+        if (dlCenterPage == null) {
+            return false;
+        }
+        int seen = 0;
+        for (Node n : dlCenterPage.lookupAll(".button")) {
+            if (n instanceof Button b && b.isVisible() && !b.isDisable()
+                    && text.equals(buttonLabelText(b))) {
+                if (seen++ == index) {
+                    b.fire();
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    public void dlcSetSpeedFieldForTests170(String text) {
+        if (dlcSpeedField != null) {
+            dlcSpeedField.setText(text == null ? "" : text);
+        }
+    }
+
+    public void dlcSelectProxyModeForTests170(int index) {
+        if (dlcProxyModeBox == null) {
+            return;
+        }
+        dlcUiSync = true;
+        try {
+            dlcProxyModeBox.getSelectionModel().select(index);
+        } finally {
+            dlcUiSync = false;
+        }
+        updateProxyControlState();
+    }
+
+    public void dlcSetProxyFieldForTests170(String text) {
+        if (dlcProxyField != null) {
+            dlcProxyField.setText(text == null ? "" : text);
+        }
+    }
+
+    public void dlcApplyProxyForTests170() {
+        applyProxySettings();
+    }
+
+    public void dlcSubmitGameForTests170(String id, String url) {
+        submitGameDownload(id, VersionManifest.Kind.RELEASE, Instant.now(), url);
+        refreshQueueList();
+    }
+
+    public void dlcApplySourceForTests170(int ordinal) {
+        SettingsStore.DownloadSource[] vals = SettingsStore.DownloadSource.values();
+        applyDownloadSource(vals[Math.max(0, Math.min(ordinal, vals.length - 1))]);
+    }
+
+    public String dlcSourceUiForTests170() {
+        int a = -1;
+        if (modSourceBox != null) {
+            a = modSourceBox.getSelectionModel().getSelectedIndex();
+        }
+        int b = -1;
+        if (downloadSourceSelect != null) {
+            b = downloadSourceSelect.getSelectionModel().getSelectedIndex();
+        }
+        return "settings=" + settings.downloadSource().name() + ";modBox=" + a
+                + ";select=" + b + ";toast=" + lastToastTextForTests;
+    }
+
+    // ---- 内容更新页
+
+    public String updHeaderForTests170() {
+        StringBuilder sb = new StringBuilder();
+        sb.append("game=").append(updGameId == null ? "" : updGameId);
+        sb.append(";options=").append(updGameBox == null ? "" : String.join(",", updGameBox.getItems()));
+        sb.append(";combo=").append(updGameBox == null || updGameBox.getValue() == null
+                ? "" : updGameBox.getValue());
+        sb.append(";summary=").append(updSummaryLabel == null ? "" : updSummaryLabel.getText());
+        sb.append(";checkDisabled=").append(updCheckBtn == null || updCheckBtn.isDisable());
+        sb.append(";updateAllDisabled=").append(updUpdateAllBtn == null || updUpdateAllBtn.isDisable());
+        sb.append(";updateAllText=").append(updUpdateAllBtn == null ? "" : buttonLabelText(updUpdateAllBtn));
+        return sb.toString();
+    }
+
+    /** 内容更新列表（按显示顺序）：ROW|标题|徽标|副信息|note|按钮可见:文字:禁用|进度可见:比值；HINT|文字|类。 */
+    public java.util.List<String> updListForTests170() {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        if (updListBox == null) {
+            return out;
+        }
+        for (Node n : updListBox.getChildren()) {
+            if (n.getStyleClass().contains("upd-row")) {
+                UpdRowCtl hit = null;
+                for (UpdRowCtl c : updRowByKey.values()) {
+                    if (c.row == n) {
+                        hit = c;
+                        break;
+                    }
+                }
+                if (hit == null) {
+                    continue;
+                }
+                Label badge = (Label) n.lookup(".upd-badge");
+                out.add("ROW|" + hit.info.title() + "|" + (badge == null ? "" : badge.getText()) + "|"
+                        + hit.sub.getText() + "|" + (hit.note.isVisible() ? hit.note.getText() : "")
+                        + "|" + hit.btn.isVisible() + ":" + buttonLabelText(hit.btn) + ":"
+                        + hit.btn.isDisable()
+                        + "|" + hit.track.isVisible() + ":" + hit.ratio.get());
+            } else if (n.getStyleClass().contains("upd-hint-row")) {
+                Label hl = (Label) n.lookup(".upd-hint-text");
+                out.add("HINT|" + (hl == null ? "" : hl.getText()) + "|"
+                        + String.join(" ", n.getStyleClass()));
+            }
+        }
+        return out;
+    }
+
+    public java.util.List<String> updConflictForTests170() {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        if (updConflictBox == null) {
+            return out;
+        }
+        for (Node n : updConflictBox.getChildren()) {
+            if (n instanceof Label l) {
+                out.add("HEAD|" + l.getText());
+            } else if (n.getStyleClass().contains("upd-hint-row")) {
+                Label hl = (Label) n.lookup(".upd-hint-text");
+                out.add("HINT|" + (hl == null ? "" : hl.getText()) + "|"
+                        + String.join(" ", n.getStyleClass()));
+            }
+        }
+        return out;
+    }
+
+    public java.util.List<String> updBackupsForTests170() {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        if (updBackupBox == null) {
+            return out;
+        }
+        for (Node n : updBackupBox.getChildren()) {
+            if (n instanceof Label l) {
+                out.add("HEAD|" + l.getText());
+            } else if (n.getStyleClass().contains("upd-backup-row")) {
+                Label title = (Label) n.lookup(".queue-name");
+                Label detail = (Label) n.lookup(".queue-sub");
+                Button btn = null;
+                for (Node b : n.lookupAll(".button")) {
+                    if (b instanceof Button bb) {
+                        btn = bb;
+                    }
+                }
+                out.add("BK|" + (title == null ? "" : title.getText()) + "|"
+                        + (detail == null ? "" : detail.getText()) + "|"
+                        + (btn == null ? "" : buttonLabelText(btn) + ":" + (btn.isDisable() ? "disabled" : "enabled")));
+            } else if (n.getStyleClass().contains("upd-hint-row")) {
+                Label hl = (Label) n.lookup(".upd-hint-text");
+                out.add("HINT|" + (hl == null ? "" : hl.getText()));
+            }
+        }
+        return out;
+    }
+
+    public java.util.List<String> updPreviewForTests170() {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        if (updPreviewBox == null) {
+            return out;
+        }
+        for (Node n : updPreviewBox.getChildren()) {
+            if (n instanceof Label l) {
+                out.add("HEAD|" + l.getText());
+            } else if (n.getStyleClass().contains("upd-preview-row")) {
+                Label name = (Label) n.lookup(".queue-name");
+                Label action = (Label) n.lookup(".upd-action-badge");
+                Label detail = (Label) n.lookup(".queue-sub");
+                out.add("PV|" + (name == null ? "" : name.getText()) + "|"
+                        + (action == null ? "" : action.getText() + ":"
+                        + String.join(" ", action.getStyleClass())) + "|"
+                        + (detail == null ? "" : detail.getText()));
+            } else if (n.getStyleClass().contains("upd-hint-row")) {
+                Label hl = (Label) n.lookup(".upd-hint-text");
+                out.add("HINT|" + (hl == null ? "" : hl.getText()));
+            }
+        }
+        return out;
+    }
+
+    public void setUpdItemsForTests170(List<ContentUpdater.UpdateInfo> items, String summary, boolean checked) {
+        updItems = items == null ? List.of() : new ArrayList<>(items);
+        updSummaryText = summary;
+        updCheckedOnce = checked;
+        refreshUpdatesUi();
+    }
+
+    public void previewLocalForTests170(List<Path> files) {
+        showPreviewItems(ContentUpdater.previewLocal(files));
+    }
+
+    /** 内容更新页内按可见按钮文字触发真实点击（第 index 个可见且可点的）。 */
+    public boolean updClickForTests170(String text, int index) {
+        if (updatesPage == null) {
+            return false;
+        }
+        int seen = 0;
+        for (Node n : updatesPage.lookupAll(".button")) {
+            if (n instanceof Button b && b.isVisible() && !b.isDisable()
+                    && text.equals(buttonLabelText(b))) {
+                if (seen++ == index) {
+                    b.fire();
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
 
     /** QA 钩子：全局登记表当前层数量。 */
     public int overlayRegistrySizeForTests() {
@@ -3315,14 +3705,15 @@ public final class ShellView implements UpdateController.UpdateUi {
     /**
      * 下载页顶部那一排 tab，顺序就是用户看到的从左到右。
      *
-     * <p>「游戏」（下标 0）是官方真实版本清单，「下载队列」（下标 7）是用户自己排的队——
-     * 两个名字必须能一眼分清：前者是「有什么可下的」，后者是「我打算下哪些」。
-     * 资源包 / 光影 / 世界（下标 4/5/6）自 0.8.7 起是真实内容页，走 {@link #buildContentTab(int)}。
+     * <p>「游戏」（下标 0）是官方真实版本清单；资源包 / 光影 / 世界（下标 4/5/6）自 0.8.7 起
+     * 是真实内容页，走 {@link #buildContentTab(int)}。
      *
-     * <p>这八项是整页的形状，不是八个页面——侧边导航只有四条，下载页内部自己切。
+     * <p>1.7 起「下载队列」从这一排移出，升级为侧边栏独立的「下载中心」页
+     * （{@link #buildDownloadCenterPage()}）：下载页只留「有什么可下的」七项，
+     * 队列 / 限速 / 代理 / 诊断统一归下载中心。
      */
     private static final List<String> DOWNLOAD_TABS = List.of(
-            "游戏", "加载器", "模组", "整合包", "资源包", "光影", "世界", "下载队列");
+            "游戏", "加载器", "模组", "整合包", "资源包", "光影", "世界");
 
     /** 类型筛选胶囊：节点 + 它代表的类型（换状态靠类名，不能靠下标认人）。 */
     private record FilterChip(Pane node, VersionManifest.Kind kind) {
@@ -3401,26 +3792,20 @@ public final class ShellView implements UpdateController.UpdateUi {
     /**
      * 某个 tab 要装什么。
      *
-     * <p>路由必须收在这里、并且最后一个 tab 要指到 {@link #buildQueueTab()}——
-     * 曾经这里只判 {@code index == 0}，最后那个 tab 点下去弹出的是「功能还没做」的空页，
-     * 队列明明排了东西却一页都看不到（v0.3.5 首跑自测抓的就是这个）。
-     *
-     * <p>下标 1..6 = 加载器 / 模组 / 整合包 / 资源包 / 光影 / 世界，自 0.9.6 r3 起
+     * <p>下标 0 = 游戏；1..6 = 加载器 / 模组 / 整合包 / 资源包 / 光影 / 世界，自 0.9.6 r3 起
      * 全部共用同一条 {@link #modToolbar()} 工具条（当前游戏 / 下载源 / 状态文字 / 导入行）；
      * 三个内容页不再自建简化头部。进这六块前先 {@link #refreshModCenter()} 懒刷新
      * （磁盘扫 + 回填单例下拉 + 状态文字），工具条随 body 一起挂上去。
      * {@link #showDownloadTab(int)} 用 {@code setAll} 保证同一时刻只有一个 body 在场景树里，
      * 因此复用单例节点不会撞 parent。
+     *
+     * <p>1.7：「下载队列」已移出下载页（独立成下载中心页），原最后一项分支随之下线。
      */
     private Node bodyOfDownloadTab(int index) {
         // r13：内容 tab 的 body 是懒建的，首帧之后才进场景；补一次浮动滚动条安装（幂等）。
         javafx.application.Platform.runLater(this::installFloatScrollBars);
-        int last = DOWNLOAD_TABS.size() - 1;
         if (index == 0) {
             return buildGameTab();
-        }
-        if (index == last) {
-            return buildQueueTab();
         }
         // 0.9.6 r3：1 / 2 / 3 = 加载器 / 模组 / 整合包（原 Mod 中心三块，v0.7.0 并入），
         // 4 / 5 / 6 = 资源包 / 光影 / 世界（0.8.7 阶段A 起的真实内容页）。
@@ -5152,84 +5537,979 @@ public final class ShellView implements UpdateController.UpdateUi {
         resetModDetailDescState();
     }
 
-    // ------------------------------------------------------------ 下载队列（v0.3.5）
+    // ------------------------------------------------------------ 1.7 下载中心 2.0
 
     /**
-     * 「下载队列」页：一行一项，按顺序，v0.4 起每一项真在/net在下的就是它。
+     * 1.7 下载中心：原「下载队列」从下载页 tab 移出，升级为侧边栏独立的「下载中心」页。
      *
-     * <p>这页原来叫「下载列表」，改名改到这里——名字成了「队列」，东西就得真像个队列：
-     * 有先后、有状态、能移出。v0.4 终于下得动了，所以每一行有真的百分比和速率，
-     * 不再是 v0.3.5 那句「待下载 · 开发中」。
+     * <ul>
+     *   <li>全局任务队列：原版游戏（{@link GameDownloader}）与安装类内容（{@link DownloadCenter}）
+     *       同列一张表，统计磁贴 + 总数一览；</li>
+     *   <li>暂停 / 继续 / 重试 / 移出 / 全部暂停 / 全部继续 / 重试失败 / 清理已结束 / 清空队列；</li>
+     *   <li>下载限速（KB/s，0 = 不限，立刻生效）、HTTP / SOCKS5 / 直连代理配置（立刻生效）；</li>
+     *   <li>网络诊断（七条线路延迟与速度）、镜像源测速与一键切换（记住选择）、残段清理（可回收空间）。</li>
+     * </ul>
      *
-     * <p>数据是 {@link GameDownloader} 的任务表，界面不另存一份「排了哪些」：
-     * 队列归服务层，界面只负责把它画出来（两份对不上比没有更糟）。
+     * <p>原版任务没有原生的「暂停」：暂停 = 从 GameDownloader 移出并记下 (kind, released, url)，
+     * 盘上段文件与断点账本原样保留；继续时按同一 id 重排，SegmentStore 自己从断点续下。
+     * 安装类内容任务走 {@link DownloadCenter#pause}/{@link DownloadCenter#resume}/{@link DownloadCenter#retry}。
      */
+
+    /** 原版任务提交时的续传信息：暂停后继续、失败后重试用。 */
+    private record PendingGame(VersionManifest.Kind kind, Instant released, String url) {
+    }
+
+    /** 下载中心里「已暂停」的原版任务（已从 GameDownloader 移出，盘上断点还在）。 */
+    private final Map<String, PendingGame> pausedGames = new LinkedHashMap<>();
+    /** 程序同步下载源下拉时压住监听器（避免 applyDownloadSource 再绕回 switchDownloadSource 弹第二遍 toast）。 */
+    private boolean sourceUiSync;
+    /** 最近一次提交过的原版任务信息（重试 / 暂停后继续时用）。 */
+    private final Map<String, PendingGame> gameDownloads = new LinkedHashMap<>();
+
+    /** 1.7 下载中心：把原版任务排进 GameDownloader，同时记下续传信息并清掉同 id 的暂停影子。 */
+    private void submitGameDownload(String id, VersionManifest.Kind kind, Instant released, String url) {
+        pausedGames.remove(id);
+        gameDownloads.put(id, new PendingGame(kind, released, url));
+        GameDownloader.DEFAULT.submit(id, kind, released, url);
+    }
+
+    /** 1.7：下载中心页 / 内容更新页字段。 */
+    private ScrollPane dlCenterPage;
+    private ScrollPane updatesPage;
+    private boolean dlcUiSync;
+    private Label dlcStatTotal;
+    private Label dlcStatActive;
+    private Label dlcStatQueued;
+    private Label dlcStatPaused;
+    private Label dlcStatDone;
+    private Label dlcStatFailed;
+    private TextField dlcSpeedField;
+    private Label dlcSpeedHint;
+    private final List<Button> dlcSpeedPresetBtns = new ArrayList<>();
+    private final List<Integer> dlcSpeedPresetValues = new ArrayList<>();
+    private ComboBox<String> dlcProxyModeBox;
+    private TextField dlcProxyField;
+    private Label dlcProxyStateLabel;
+    private Label dlcLineLabel;
+    private Label dlcResidualLabel;
+    private Button dlcDiagBtn;
+    private Button dlcBenchBtn;
+    private Button dlcResidualCleanBtn;
+    private VBox dlcDiagBox;
+    private VBox dlcMirrorBox;
+    private boolean dlcDiagBusy;
+    private boolean dlcBenchBusy;
+    private boolean dlcResidualBusy;
+
+    private ComboBox<String> updGameBox;
+    private Label updSummaryLabel;
+    private VBox updListBox;
+    private VBox updBackupBox;
+    private VBox updConflictBox;
+    private VBox updPreviewBox;
+    private Button updCheckBtn;
+    private Button updUpdateAllBtn;
+    private Button updPreviewBtn;
+    private Button updConflictRefreshBtn;
+    private String updGameId;
+    private String updSummaryText;
+    private boolean updBoxSyncing;
+    private boolean updCheckedOnce;
+    private boolean updChecking;
+    private boolean updSingleBusy;
+    private boolean updUpdatingAll;
+    private List<ContentUpdater.UpdateInfo> updItems = List.of();
+    private final Map<String, UpdRowCtl> updRowByKey = new LinkedHashMap<>();
+
     /** 0.9.9 r13：给所有长列表滚动条换浮动 skin（幂等；详情弹窗与懒建页面可重复调用）。 */
     private void installFloatScrollBars() {
         FloatScrollBarSkin.installAll(shell);
     }
 
-    private Node buildQueueTab() {
+    /** 换页滚动外壳（与下载页 / 设置页同构：内容居中、最大 1180、隐藏横向滚动条）。 */
+    private static ScrollPane wrapContentPage(VBox page) {
+        StackPage wrap = new StackPage(page);
+        ScrollPane scroll = new ScrollPane(wrap);
+        scroll.getStyleClass().add("content-scroll");
+        scroll.setFitToWidth(true);
+        scroll.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
+        scroll.setVbarPolicy(ScrollPane.ScrollBarPolicy.AS_NEEDED);
+        return scroll;
+    }
+
+    /** 1.7 通用带图标按钮（下载中心 / 内容更新页共用；图标 + 文字走 graphic，样式类 dlc-btn*）。 */
+    private static Button dlcAction(String iconData, String text,
+                                    java.util.function.Consumer<javafx.event.ActionEvent> action,
+                                    String... extraClasses) {
+        HBox graphic = new HBox(6);
+        graphic.setAlignment(Pos.CENTER_LEFT);
+        SVGPath ic = Icons.create(iconData, 14);
+        ic.getStyleClass().add("dlc-btn-icon");
+        Label lab = new Label(text);
+        lab.getStyleClass().add("dlc-btn-text");
+        graphic.getChildren().addAll(ic, lab);
+        Button b = new Button();
+        b.setGraphic(graphic);
+        b.getStyleClass().add("dlc-btn");
+        if (extraClasses != null && extraClasses.length > 0) {
+            b.getStyleClass().addAll(extraClasses);
+        }
+        b.setMinHeight(34);
+        b.setMinWidth(Region.USE_PREF_SIZE);
+        b.setFocusTraversable(false);
+        if (action != null) {
+            b.setOnAction(action::accept);
+        }
+        return b;
+    }
+
+    /** 改写 dlcAction 生成的按钮文字（保留图标）。 */
+    private static void dlcSetBtnText(Button b, String text) {
+        if (b == null || !(b.getGraphic() instanceof HBox g) || g.getChildren().size() < 2) {
+            return;
+        }
+        if (g.getChildren().get(1) instanceof Label l) {
+            l.setText(text);
+        }
+    }
+
+    /** 统计磁贴：圆角小方块图标 + 大数字 + 小标题；返回数字控件供刷新时改字。 */
+    private static Label statTile(HBox host, String iconData, String tone, String caption) {
+        StackPane iconWrap = new StackPane(Icons.create(iconData, 18));
+        iconWrap.getStyleClass().addAll("dlc-stat-icon", tone);
+        iconWrap.setMinSize(34, 34);
+        iconWrap.setPrefSize(34, 34);
+        iconWrap.setMaxSize(34, 34);
+        Label value = new Label("0");
+        value.getStyleClass().add("dlc-stat-value");
+        Label cap = new Label(caption);
+        cap.getStyleClass().add("dlc-stat-label");
+        VBox text = new VBox(1, value, cap);
+        text.setMinWidth(0);
+        HBox tile = new HBox(10, iconWrap, text);
+        tile.getStyleClass().add("dlc-stat");
+        tile.setAlignment(Pos.CENTER_LEFT);
+        tile.setMaxWidth(Double.MAX_VALUE);
+        tile.setMinWidth(0);
+        HBox.setHgrow(tile, Priority.ALWAYS);
+        host.getChildren().add(tile);
+        return value;
+    }
+
+    private ScrollPane buildDownloadCenterPage() {
         VBox page = new VBox(16);
-        page.getStyleClass().add("queue-page");
+        page.getStyleClass().add("dlc-page");
         page.setPadding(new Insets(20));
         page.setMaxWidth(1180);
 
-        queueCount = new Label();
+        Label title = new Label("下载中心");
+        title.getStyleClass().add("page-title");
+        Label desc = new Label("原版游戏与安装类任务都在这里排队：可暂停、继续、重试、移出；"
+                + "需要时还能限速、配代理、做网络诊断。");
+        desc.getStyleClass().add("page-desc");
+        desc.setWrapText(true);
+        VBox headText = new VBox(4, title, desc);
+        queueCount = new Label("还没有排队的任务");
         queueCount.getStyleClass().add("queue-count");
-
-        Button clear = new Button("清空队列");
-        // 多挂一个类名：队列里同时有「清空队列」和「移出」两个 ghost 按钮，
-        // 自测点的时候必须能单独认出「移出」那一个（v0.3.5 首跑认错，一下把整队清了）
-        clear.getStyleClass().addAll("btn-ghost", "queue-clear");
-        clear.setMinHeight(34);
-        clear.setOnMouseClicked(e -> {
-            GameDownloader.DEFAULT.clear();   // 正在下的也会掐断，队列这才叫清空
-            DownloadCenter.DEFAULT.clear();   // 0.9.0 R-03：内容任务队列一并清空
-            refreshVersionList();
-            refreshQueueList();
-            System.out.println("[download] 队列已清空");
-        });
-
-        Region gap = filler();
-        HBox.setHgrow(gap, Priority.ALWAYS);
-        HBox head = new HBox(10);
+        Region hGap = filler();
+        HBox.setHgrow(hGap, Priority.ALWAYS);
+        HBox head = new HBox(16, headText, hGap, queueCount);
         head.setAlignment(Pos.CENTER_LEFT);
-        head.getChildren().addAll(queueCount, gap, clear);
 
-        // 0.9.0 R-03：内容安装任务也进同一条队列。
-        // 0.9.1：Sink 注册已上移到 buildPages()（与 GameDownloader 并列，启动即生效），
-        // 这里不再重复注册——懒加载的队列页不该决定「装完是否自动移出」。
+        HBox stats = new HBox(12);
+        stats.getStyleClass().add("dlc-stats");
+        dlcStatTotal = statTile(stats, Icons.NAV_CENTER, "tone-neutral", "全部任务");
+        dlcStatActive = statTile(stats, Icons.NAV_DOWNLOAD, "tone-green", "下载中");
+        dlcStatQueued = statTile(stats, Icons.LIMIT, "tone-blue", "排队中");
+        dlcStatPaused = statTile(stats, Icons.PAUSE, "tone-amber", "已暂停");
+        dlcStatDone = statTile(stats, Icons.CHECK, "tone-green", "已完成");
+        dlcStatFailed = statTile(stats, Icons.WARN, "tone-red", "失败 / 取消");
+
+        FlowPane toolbar = new FlowPane(8, 8);
+        toolbar.getStyleClass().add("dlc-toolbar");
+        toolbar.getChildren().addAll(
+                dlcAction(Icons.PAUSE, "全部暂停", e -> pauseAllTasks()),
+                dlcAction(Icons.RESUME, "全部继续", e -> resumeAllTasks()),
+                dlcAction(Icons.RETRY, "重试失败", e -> retryFailedTasks()),
+                dlcAction(Icons.BROOM, "清理已结束", e -> clearFinishedTasks()),
+                dlcAction(Icons.CANCEL, "清空队列", e -> clearAllTasks(), "dlc-btn-danger"));
+
         queueRowBox = new VBox(0);
         refreshQueueList();
-
         VBox list = new VBox(0);
-        list.getStyleClass().addAll("card", "queue-list");
+        list.getStyleClass().addAll("card", "queue-list", "dlc-list");
         list.getChildren().add(queueRowBox);
-        page.getChildren().addAll(head, list);
-        return page;
+
+        VBox accel = buildCard("下载加速与网络", "限速、代理、线路改完立刻生效，不用重启。",
+                row("下载限速", "填写 KB/s，对所有下载生效；0 或留空 = 不限速。", speedLimitControl()),
+                row("代理设置", "自动 = 沿用系统代理并自动竞速；也可手动指定 HTTP / SOCKS5 或强制直连。",
+                        proxyControl()),
+                row("出海线路", "当前下载线路；换网络或改代理后点「重新测速」重新挑最快的一条。",
+                        dlcLineRow()));
+
+        VBox diag = new VBox(12);
+        diag.getStyleClass().addAll("card", "dlc-panel");
+        diag.setPadding(new Insets(14, 20, 16, 20));
+        diag.getChildren().addAll(cardHead("网络诊断与维护",
+                        "一条条测常用下载线路，看哪条被拦或超时；顺手测镜像、清残段释放空间。"),
+                diagButtonRow(), buildDiagBox());
+
+        page.getChildren().addAll(head, stats, toolbar, list, accel, diag);
+        return wrapContentPage(page);
     }
 
-    /** 队列行缓存：按 id 复用整行节点，避免每帧整表重建导致进度条左右晃动（0.9.0 修复）。 */
-    private final Map<String, QueueRowCtl> queueRowCache = new java.util.LinkedHashMap<>();
+    // ------------------------------------------------------------------ 下载中心：限速 / 代理 / 线路
 
-    /** 一条队列行的可控句柄：复用节点 + 只更新进度/状态，根治抖动。 */
+    private Node speedLimitControl() {
+        dlcSpeedHint = new Label();
+        dlcSpeedHint.getStyleClass().add("dlc-hint");
+
+        dlcSpeedField = new TextField();
+        dlcSpeedField.getStyleClass().add("search-input");
+        dlcSpeedField.setPrefWidth(104);
+        dlcSpeedField.setPrefHeight(34);
+        dlcSpeedField.setPromptText("0 = 不限速");
+        dlcSpeedField.setText(Integer.toString(settings.speedLimitKbps()));
+        dlcSpeedField.textProperty().addListener((obs, old, nv) -> {
+            if (dlcUiSync) {
+                return;
+            }
+            String t = nv == null ? "" : nv.trim();
+            int kbps;
+            if (t.isEmpty()) {
+                kbps = 0;
+            } else {
+                try {
+                    kbps = Integer.parseInt(t);
+                } catch (NumberFormatException ex) {
+                    return;   // 非法输入不落盘，等用户改对
+                }
+                if (kbps < 0) {
+                    return;
+                }
+            }
+            applySpeedLimit(kbps);
+        });
+
+        dlcSpeedPresetBtns.clear();
+        dlcSpeedPresetValues.clear();
+        HBox presets = new HBox(6);
+        presets.setAlignment(Pos.CENTER_LEFT);
+        int[] opts = {0, 512, 1024, 2048};
+        for (int k : opts) {
+            Button b = new Button(k == 0 ? "不限" : (k >= 1024 ? (k / 1024) + " MB/s" : k + " KB/s"));
+            b.getStyleClass().add("dlc-chip");
+            b.setMinHeight(30);
+            b.setMinWidth(Region.USE_PREF_SIZE);
+            b.setFocusTraversable(false);
+            b.setOnAction(e -> {
+                dlcUiSync = true;
+                try {
+                    dlcSpeedField.setText(Integer.toString(k));
+                } finally {
+                    dlcUiSync = false;
+                }
+                applySpeedLimit(k);
+            });
+            dlcSpeedPresetBtns.add(b);
+            dlcSpeedPresetValues.add(k);
+            presets.getChildren().add(b);
+        }
+        refreshSpeedLimitUi();
+        HBox inputLine = new HBox(8, dlcSpeedField, presets);
+        inputLine.setAlignment(Pos.CENTER_LEFT);
+        VBox box = new VBox(6, inputLine, dlcSpeedHint);
+        box.setAlignment(Pos.CENTER_LEFT);
+        return box;
+    }
+
+    private void refreshSpeedLimitUi() {
+        int kbps = settings.speedLimitKbps();
+        if (dlcSpeedHint != null) {
+            dlcSpeedHint.setText(kbps <= 0
+                    ? "当前：不限速"
+                    : "当前限速：" + kbps + " KB/s（约 " + humanSize(kbps * 1024L) + "/s）");
+        }
+        for (int i = 0; i < dlcSpeedPresetBtns.size(); i++) {
+            Button b = dlcSpeedPresetBtns.get(i);
+            boolean on = dlcSpeedPresetValues.get(i) == kbps;
+            if (on && !b.getStyleClass().contains("selected")) {
+                b.getStyleClass().add("selected");
+            } else if (!on) {
+                b.getStyleClass().remove("selected");
+            }
+        }
+    }
+
+    /** 限速立刻生效：publish 同步给服务层（BandwidthLimit 每次读 get()），再防抖落盘。 */
+    private void applySpeedLimit(int kbps) {
+        settings = settings.withSpeedLimitKbps(kbps);
+        SettingsStore.publish(settings);
+        refreshSpeedLimitUi();
+        commitSettings();
+    }
+
+    private Node proxyControl() {
+        dlcProxyModeBox = new ComboBox<>();
+        wireDarkPopup(dlcProxyModeBox);
+        dlcProxyModeBox.getStyleClass().add("setting-select");
+        dlcProxyModeBox.setPrefWidth(140);
+        dlcProxyModeBox.getItems().setAll(java.util.Arrays.stream(SettingsStore.ProxyMode.values())
+                .map(SettingsStore.ProxyMode::label).toList());
+        dlcProxyModeBox.getSelectionModel().select(settings.proxyMode().ordinal());
+        dlcProxyModeBox.setOnAction(e -> {
+            if (!dlcUiSync) {
+                updateProxyControlState();
+                if (selectedProxyMode() == SettingsStore.ProxyMode.AUTO
+                        || selectedProxyMode() == SettingsStore.ProxyMode.DIRECT) {
+                    applyProxySettings();
+                }
+            }
+        });
+        dlcProxyField = new TextField(settings.proxyHostPort() == null ? "" : settings.proxyHostPort());
+        dlcProxyField.getStyleClass().add("search-input");
+        dlcProxyField.setPrefWidth(196);
+        dlcProxyField.setPrefHeight(34);
+        dlcProxyField.setPromptText("host:port，如 127.0.0.1:7890");
+        dlcProxyField.setOnAction(e -> applyProxySettings());
+        Button apply = dlcAction(Icons.CHECK, "应用", e -> applyProxySettings(), "dlc-btn-soft");
+        dlcProxyStateLabel = new Label();
+        dlcProxyStateLabel.getStyleClass().add("dlc-hint");
+        dlcProxyStateLabel.setWrapText(true);
+        HBox line = new HBox(8, dlcProxyModeBox, dlcProxyField, apply);
+        line.setAlignment(Pos.CENTER_LEFT);
+        VBox box = new VBox(6, line, dlcProxyStateLabel);
+        box.setAlignment(Pos.CENTER_LEFT);
+        syncProxyControls();
+        return box;
+    }
+
+    private SettingsStore.ProxyMode selectedProxyMode() {
+        int at = dlcProxyModeBox == null ? 0 : dlcProxyModeBox.getSelectionModel().getSelectedIndex();
+        SettingsStore.ProxyMode[] vals = SettingsStore.ProxyMode.values();
+        return vals[Math.max(0, Math.min(at, vals.length - 1))];
+    }
+
+    private String proxySummary() {
+        SettingsStore.ProxyMode m = settings.proxyMode();
+        boolean manual = m == SettingsStore.ProxyMode.HTTP || m == SettingsStore.ProxyMode.SOCKS5;
+        return m.label() + (manual && settings.proxyHostPort() != null && !settings.proxyHostPort().isBlank()
+                ? " " + settings.proxyHostPort() : "");
+    }
+
+    private void updateProxyControlState() {
+        SettingsStore.ProxyMode m = selectedProxyMode();
+        boolean manual = m == SettingsStore.ProxyMode.HTTP || m == SettingsStore.ProxyMode.SOCKS5;
+        if (dlcProxyField != null) {
+            dlcProxyField.setDisable(!manual);
+        }
+    }
+
+    private void syncProxyControls() {
+        if (dlcProxyModeBox != null) {
+            dlcUiSync = true;
+            try {
+                dlcProxyModeBox.getSelectionModel().select(settings.proxyMode().ordinal());
+                String hp = settings.proxyHostPort() == null ? "" : settings.proxyHostPort();
+                if (dlcProxyField != null && !hp.equals(dlcProxyField.getText())) {
+                    dlcProxyField.setText(hp);
+                }
+            } finally {
+                dlcUiSync = false;
+            }
+            updateProxyControlState();
+        }
+        if (dlcProxyStateLabel != null) {
+            dlcProxyStateLabel.getStyleClass().removeAll("dlc-hint-error");
+            if (!dlcProxyStateLabel.getStyleClass().contains("dlc-hint")) {
+                dlcProxyStateLabel.getStyleClass().add("dlc-hint");
+            }
+            dlcProxyStateLabel.setText("当前：" + proxySummary());
+        }
+    }
+
+    private void applyProxySettings() {
+        if (dlcProxyModeBox == null || dlcProxyField == null) {
+            return;
+        }
+        SettingsStore.ProxyMode mode = selectedProxyMode();
+        String hp = dlcProxyField.getText() == null ? "" : dlcProxyField.getText().trim();
+        boolean manual = mode == SettingsStore.ProxyMode.HTTP || mode == SettingsStore.ProxyMode.SOCKS5;
+        if (manual && !isValidHostPort(hp)) {
+            dlcProxyStateLabel.getStyleClass().removeAll("dlc-hint");
+            if (!dlcProxyStateLabel.getStyleClass().contains("dlc-hint-error")) {
+                dlcProxyStateLabel.getStyleClass().add("dlc-hint-error");
+            }
+            dlcProxyStateLabel.setText("地址要填成 host:port（端口 1~65535），例如 127.0.0.1:7890");
+            return;
+        }
+        settings = settings.withProxyMode(mode).withProxyHostPort(manual ? hp : settings.proxyHostPort());
+        SettingsStore.publish(settings);
+        updateProxyControlState();
+        commitSettings();
+        Socks5Bridge.reset();   // 换代理：拆掉旧的本机 SOCKS5 桥，下条请求重新建
+        ProxyRoute.invalidate();
+        dlcProxyStateLabel.getStyleClass().removeAll("dlc-hint-error");
+        if (!dlcProxyStateLabel.getStyleClass().contains("dlc-hint")) {
+            dlcProxyStateLabel.getStyleClass().add("dlc-hint");
+        }
+        dlcProxyStateLabel.setText("已切到 " + proxySummary() + "，正在测速…");
+        ProxyRoute.prefetch();
+        pollProxyState();
+        toast("代理已切换：" + proxySummary());
+    }
+
+    private void pollProxyState() {
+        Thread t = new Thread(() -> {
+            for (int i = 0; i < 12; i++) {
+                try {
+                    Thread.sleep(700);
+                } catch (InterruptedException ignored) {
+                    return;
+                }
+                final String shown = ProxyRoute.describe();
+                Platform.runLater(() -> {
+                    if (dlcProxyStateLabel != null) {
+                        dlcProxyStateLabel.setText("当前：" + proxySummary() + " · 线路：" + shown);
+                    }
+                });
+                if (!"未探测".equals(shown)) {
+                    break;
+                }
+            }
+        }, "gbl-dlc-proxy");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** host:port 合法性（支持 [IPv6]:port；端口 1~65535）。 */
+    private static boolean isValidHostPort(String raw) {
+        if (raw == null) {
+            return false;
+        }
+        String s = raw.trim();
+        if (s.isEmpty()) {
+            return false;
+        }
+        int colon;
+        if (s.startsWith("[")) {
+            int end = s.indexOf(']');
+            if (end < 0 || end + 2 > s.length() || s.charAt(end + 1) != ':') {
+                return false;
+            }
+            colon = end + 1;
+        } else {
+            colon = s.lastIndexOf(':');
+            if (colon <= 0 || s.indexOf(':') != colon) {
+                return false;
+            }
+        }
+        String host = s.substring(0, colon).trim();
+        String portText = s.substring(colon + 1).trim();
+        if (host.isEmpty()) {
+            return false;
+        }
+        try {
+            int port = Integer.parseInt(portText);
+            return port > 0 && port <= 65535;
+        } catch (NumberFormatException ex) {
+            return false;
+        }
+    }
+
+    private Node dlcLineRow() {
+        dlcLineLabel = new Label(ProxyRoute.describe());
+        dlcLineLabel.getStyleClass().add("setting-desc");
+        dlcLineLabel.setWrapText(true);
+        dlcLineRowRetest = dlcAction(Icons.RETRY, "重新测速", null, "dlc-btn-soft");
+        dlcLineRowRetest.setOnAction(e -> retestRoute(dlcLineLabel, dlcLineRowRetest));
+        HBox box = new HBox(10, dlcLineLabel, dlcLineRowRetest);
+        box.setAlignment(Pos.CENTER_RIGHT);
+        return box;
+    }
+
+    private Button dlcLineRowRetest;
+
+    /** 重新测速：清缓存 → prefetch，后台轮询最多 14 次（与设置页那条同口径）。 */
+    private void retestRoute(Label label, Button btn) {
+        if (btn != null) {
+            btn.setDisable(true);
+        }
+        label.setText("正在测速…");
+        ProxyRoute.invalidate();
+        ProxyRoute.prefetch();
+        Thread t = new Thread(() -> {
+            String last = "未探测";
+            for (int i = 0; i < 14; i++) {
+                try {
+                    Thread.sleep(900);
+                } catch (InterruptedException ignored) {
+                    return;
+                }
+                String d = ProxyRoute.describe();
+                last = d;
+                final String shown = d;
+                Platform.runLater(() -> label.setText(shown));
+                if (!"未探测".equals(d)) {
+                    break;
+                }
+            }
+            final String end = last;
+            Platform.runLater(() -> {
+                if (btn != null) {
+                    btn.setDisable(false);
+                }
+                if ("未探测".equals(end)) {
+                    label.setText("还没测出来（可能暂时没网），稍后再试");
+                }
+            });
+        }, "gbl-dlc-line");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    // ------------------------------------------------------------------ 下载中心：网络诊断 / 镜像测速 / 残段清理
+
+    private Node diagButtonRow() {
+        dlcDiagBtn = dlcAction(Icons.SHIELD, "网络诊断", e -> runDiagnostics(), "dlc-btn-soft");
+        dlcBenchBtn = dlcAction(Icons.SPEED, "镜像测速", e -> runMirrorBench(), "dlc-btn-soft");
+        dlcResidualCleanBtn = dlcAction(Icons.BROOM, "清理残段", e -> cleanResiduals(), "dlc-btn-soft");
+        dlcResidualCleanBtn.setDisable(true);
+        dlcResidualLabel = new Label("尚未扫描残段");
+        dlcResidualLabel.getStyleClass().add("setting-desc");
+        FlowPane row = new FlowPane(8, 8);
+        row.setAlignment(Pos.CENTER_LEFT);
+        row.getChildren().addAll(dlcDiagBtn, dlcBenchBtn, dlcResidualCleanBtn, dlcResidualLabel);
+        return row;
+    }
+
+    private Node buildDiagBox() {
+        dlcDiagBox = new VBox(6);
+        dlcDiagBox.getStyleClass().add("dlc-diag-box");
+        dlcMirrorBox = new VBox(6);
+        dlcMirrorBox.getStyleClass().add("dlc-diag-box");
+        dlcMirrorBox.setVisible(false);
+        dlcMirrorBox.setManaged(false);
+        VBox wrap = new VBox(8, dlcDiagBox, dlcMirrorBox);
+        return wrap;
+    }
+
+    private static void playRowIn(Node node, int delayMs) {
+        if (node == null) {
+            return;
+        }
+        node.setOpacity(0);
+        FadeTransition ft = new FadeTransition(Duration.millis(220), node);
+        ft.setFromValue(0);
+        ft.setToValue(1);
+        if (delayMs > 0) {
+            PauseTransition wait = new PauseTransition(Duration.millis(delayMs));
+            wait.setOnFinished(e -> ft.play());
+            wait.play();
+        } else {
+            ft.play();
+        }
+    }
+
+    private static Label diagLine(String text, String styleClass) {
+        Label l = new Label(text);
+        l.getStyleClass().add(styleClass);
+        l.setWrapText(true);
+        return l;
+    }
+
+    private void runDiagnostics() {
+        if (dlcDiagBusy || dlcDiagBox == null) {
+            return;
+        }
+        dlcDiagBusy = true;
+        if (dlcDiagBtn != null) {
+            dlcDiagBtn.setDisable(true);
+            dlcSetBtnText(dlcDiagBtn, "诊断中…");
+        }
+        dlcDiagBox.getChildren().setAll(diagLine("正在并发探测 7 条常用线路（每条约 6~8 秒超时）…", "setting-desc"));
+        Thread t = new Thread(() -> {
+            List<NetDiagnostics.Row> rows = NetDiagnostics.runAll();
+            Platform.runLater(() -> {
+                dlcDiagBusy = false;
+                if (dlcDiagBtn != null) {
+                    dlcDiagBtn.setDisable(false);
+                    dlcSetBtnText(dlcDiagBtn, "网络诊断");
+                }
+                showDiagnostics(rows);
+            });
+        }, "gbl-dlc-diag");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private void showDiagnostics(List<NetDiagnostics.Row> rows) {
+        if (dlcDiagBox == null) {
+            return;
+        }
+        int ok = 0;
+        for (NetDiagnostics.Row r : rows) {
+            if (r.ok()) {
+                ok++;
+            }
+        }
+        Label head = new Label("诊断结果：" + ok + " / " + rows.size() + " 条线路可用 · "
+                + NetDiagnostics.routeSummary());
+        head.getStyleClass().add("dlc-diag-head");
+        head.setWrapText(true);
+        dlcDiagBox.getChildren().setAll(head);
+        playRowIn(head, 0);
+        int i = 0;
+        for (NetDiagnostics.Row r : rows) {
+            Region dot = new Region();
+            dot.getStyleClass().addAll("dlc-diag-dot", r.ok() ? "ok" : "bad");
+            dot.setMinSize(8, 8);
+            dot.setPrefSize(8, 8);
+            dot.setMaxSize(8, 8);
+            Label name = new Label(r.name());
+            name.getStyleClass().add("dlc-diag-name");
+            name.setMinWidth(148);
+            name.setPrefWidth(148);
+            name.setMaxWidth(148);
+            Label sum = new Label(r.summary());
+            sum.getStyleClass().add("dlc-diag-summary");
+            sum.setWrapText(true);
+            HBox.setHgrow(sum, Priority.ALWAYS);
+            sum.setMaxWidth(Double.MAX_VALUE);
+            HBox line = new HBox(10, dot, name, sum);
+            line.setAlignment(Pos.CENTER_LEFT);
+            line.getStyleClass().add("dlc-diag-row");
+            dlcDiagBox.getChildren().add(line);
+            if (i < 10) {
+                playRowIn(line, i * 35);
+            }
+            i++;
+        }
+    }
+
+    private void runMirrorBench() {
+        if (dlcBenchBusy || dlcMirrorBox == null) {
+            return;
+        }
+        dlcBenchBusy = true;
+        if (dlcBenchBtn != null) {
+            dlcBenchBtn.setDisable(true);
+            dlcSetBtnText(dlcBenchBtn, "测速中…");
+        }
+        dlcMirrorBox.setVisible(true);
+        dlcMirrorBox.setManaged(true);
+        dlcMirrorBox.getChildren().setAll(diagLine("正在测速官方源与 BMCLAPI 镜像（各读前 512 KB）…",
+                "setting-desc"));
+        Thread t = new Thread(() -> {
+            List<NetDiagnostics.Row> rows = NetDiagnostics.benchMirrors();
+            Platform.runLater(() -> {
+                dlcBenchBusy = false;
+                if (dlcBenchBtn != null) {
+                    dlcBenchBtn.setDisable(false);
+                    dlcSetBtnText(dlcBenchBtn, "镜像测速");
+                }
+                showMirrorBench(rows);
+            });
+        }, "gbl-dlc-mirror");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private static boolean isBmclRow(NetDiagnostics.Row r) {
+        return r.url() != null && r.url().toLowerCase(Locale.ROOT).contains("bmclapi");
+    }
+
+    private void showMirrorBench(List<NetDiagnostics.Row> rows) {
+        if (dlcMirrorBox == null) {
+            return;
+        }
+        dlcMirrorBox.getChildren().clear();
+        int bestIdx = -1;
+        long bestSpeed = -1;
+        for (int i = 0; i < rows.size(); i++) {
+            NetDiagnostics.Row r = rows.get(i);
+            if (r.ok() && r.speedBps() > bestSpeed) {
+                bestSpeed = r.speedBps();
+                bestIdx = i;
+            }
+        }
+        String bestText = bestIdx < 0 ? "两路都没测通，可能是当前网络受限"
+                : "最快：" + rows.get(bestIdx).name() + "（" + NetDiagnostics.speedText(bestSpeed) + "）";
+        Label head = new Label("镜像测速（读前 512 KB）· " + bestText);
+        head.getStyleClass().add("dlc-diag-head");
+        head.setWrapText(true);
+        dlcMirrorBox.getChildren().add(head);
+        playRowIn(head, 0);
+        int i = 0;
+        for (NetDiagnostics.Row r : rows) {
+            SettingsStore.DownloadSource src = isBmclRow(r)
+                    ? SettingsStore.DownloadSource.BMCLAPI : SettingsStore.DownloadSource.OFFICIAL;
+            Region dot = new Region();
+            dot.getStyleClass().addAll("dlc-diag-dot", r.ok() ? "ok" : "bad");
+            dot.setMinSize(8, 8);
+            dot.setPrefSize(8, 8);
+            dot.setMaxSize(8, 8);
+            Label name = new Label(r.name());
+            name.getStyleClass().add("dlc-diag-name");
+            name.setMinWidth(148);
+            name.setPrefWidth(148);
+            name.setMaxWidth(148);
+            Label sum = new Label(r.summary());
+            sum.getStyleClass().add("dlc-diag-summary");
+            sum.setWrapText(true);
+            HBox.setHgrow(sum, Priority.ALWAYS);
+            sum.setMaxWidth(Double.MAX_VALUE);
+            boolean current = settings.downloadSource() == src;
+            Button use = dlcAction(Icons.CHECK, current ? "当前使用" : "用这个源",
+                    e -> applyDownloadSource(src), "dlc-btn-soft");
+            use.setDisable(current || !r.ok());
+            HBox line = new HBox(10, dot, name, sum, use);
+            line.setAlignment(Pos.CENTER_LEFT);
+            line.getStyleClass().add("dlc-diag-row");
+            dlcMirrorBox.getChildren().add(line);
+            if (i < 6) {
+                playRowIn(line, 40 + i * 60);
+            }
+            i++;
+        }
+    }
+
+    /** 切换并记住下载源（设置页下拉 / 下载页工具条 / 下载中心镜像测速共用同一入口）。 */
+    private void applyDownloadSource(SettingsStore.DownloadSource source) {
+        settings = settings.withDownloadSource(source);
+        SettingsStore.publish(settings);
+        sourceUiSync = true;
+        try {
+            if (modSourceBox != null) {
+                modSourceBox.getSelectionModel().select(source.ordinal());
+            }
+            if (downloadSourceSelect != null) {
+                downloadSourceSelect.getSelectionModel().select(source.ordinal());
+            }
+        } finally {
+            sourceUiSync = false;
+        }
+        commitSettings();
+        modLoaderVersions.clear();
+        modVersionsLoading.clear();
+        toast("下载源已切到「" + source.label() + "」，已记住");
+        if (dlcMirrorBox != null && dlcMirrorBox.isVisible()) {
+            dlcMirrorBox.getChildren().add(0, diagLine("已切到「" + source.label() + "」，下次下载即走这个源。",
+                    "dlc-hint"));
+        }
+    }
+
+    private void scanResiduals() {
+        if (dlcResidualLabel == null || dlcResidualBusy) {
+            return;
+        }
+        dlcResidualBusy = true;
+        dlcResidualLabel.setText("正在扫描残段…");
+        if (dlcResidualCleanBtn != null) {
+            dlcResidualCleanBtn.setDisable(true);
+        }
+        Thread t = new Thread(() -> {
+            ResidualCleaner.Scan scan = ResidualCleaner.scan();
+            Platform.runLater(() -> {
+                dlcResidualBusy = false;
+                if (dlcResidualLabel != null) {
+                    dlcResidualLabel.setText(scan.files() <= 0
+                            ? "没有残留分段文件，磁盘很干净"
+                            : "可回收 " + humanSize(scan.bytes()) + "（" + scan.files() + " 个残段文件）");
+                }
+                if (dlcResidualCleanBtn != null) {
+                    dlcResidualCleanBtn.setDisable(scan.files() <= 0);
+                }
+            });
+        }, "gbl-dlc-scan");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private void cleanResiduals() {
+        if (dlcResidualCleanBtn == null || dlcResidualCleanBtn.isDisable() || dlcResidualBusy) {
+            return;
+        }
+        dlcResidualBusy = true;
+        dlcResidualCleanBtn.setDisable(true);
+        dlcResidualLabel.setText("正在清理残段…");
+        Thread t = new Thread(() -> {
+            ResidualCleaner.Cleaned c = ResidualCleaner.clean();
+            Platform.runLater(() -> {
+                dlcResidualBusy = false;
+                toast(c.files() <= 0
+                        ? "没有可清理的残段"
+                        : "已清理 " + humanSize(c.bytes()) + "（" + c.files() + " 个残段文件）");
+                scanResiduals();
+            });
+        }, "gbl-dlc-clean");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** 进入下载中心时同步侧栏面板：线路、限速、代理控件与设置页保持一致，并后台扫一次残段。 */
+    private void refreshDlcSidePanels() {
+        if (dlcLineLabel != null) {
+            dlcLineLabel.setText(ProxyRoute.describe());
+        }
+        if (dlcSpeedField != null) {
+            dlcUiSync = true;
+            try {
+                String want = Integer.toString(settings.speedLimitKbps());
+                if (!want.equals(dlcSpeedField.getText())) {
+                    dlcSpeedField.setText(want);
+                }
+            } finally {
+                dlcUiSync = false;
+            }
+            refreshSpeedLimitUi();
+        }
+        syncProxyControls();
+        scanResiduals();
+    }
+
+    // ------------------------------------------------------------------ 下载中心：任务操作
+
+    private void pauseAllTasks() {
+        int n = DownloadCenter.DEFAULT.pauseAll();
+        for (GameDownloader.Item it : new ArrayList<>(GameDownloader.DEFAULT.items())) {
+            if (it.state() == GameDownloader.State.QUEUED || it.state() == GameDownloader.State.DOWNLOADING) {
+                if (pauseGameTask(it.id())) {
+                    n++;
+                }
+            }
+        }
+        refreshQueueList();
+        toast(n > 0 ? "已暂停 " + n + " 个任务" : "没有可暂停的任务");
+    }
+
+    private void resumeAllTasks() {
+        int n = DownloadCenter.DEFAULT.resumeAll();
+        for (String id : new ArrayList<>(pausedGames.keySet())) {
+            if (resumeGameTask(id)) {
+                n++;
+            }
+        }
+        refreshQueueList();
+        toast(n > 0 ? "已继续 " + n + " 个任务" : "没有暂停中的任务");
+    }
+
+    private boolean pauseGameTask(String id) {
+        GameDownloader.Item cur = GameDownloader.DEFAULT.item(id);
+        if (cur == null || (cur.state() != GameDownloader.State.QUEUED
+                && cur.state() != GameDownloader.State.DOWNLOADING)) {
+            return false;
+        }
+        PendingGame info = gameDownloads.get(id);
+        if (info == null) {
+            return false;   // 没记下续传信息（极端情况）：不硬暂停，免得继续不回来
+        }
+        pausedGames.put(id, info);
+        GameDownloader.DEFAULT.remove(id);
+        refreshVersionList();
+        return true;
+    }
+
+    private boolean resumeGameTask(String id) {
+        PendingGame info = pausedGames.remove(id);
+        if (info == null) {
+            return false;
+        }
+        gameDownloads.put(id, info);
+        GameDownloader.DEFAULT.submit(id, info.kind(), info.released(), info.url());
+        return true;
+    }
+
+    private void retryGameTask(String id) {
+        if (GameDownloader.DEFAULT.retry(id)) {
+            refreshVersionList();
+            return;
+        }
+        PendingGame info = gameDownloads.get(id);
+        if (info != null) {
+            pausedGames.remove(id);
+            GameDownloader.DEFAULT.remove(id);
+            GameDownloader.DEFAULT.submit(id, info.kind(), info.released(), info.url());
+            refreshVersionList();
+        }
+    }
+
+    private void retryFailedTasks() {
+        int n = 0;
+        for (DownloadCenter.Item it : new ArrayList<>(DownloadCenter.DEFAULT.items())) {
+            if (it.state() == DownloadCenter.State.FAILED && DownloadCenter.DEFAULT.retry(it.id())) {
+                n++;
+            }
+        }
+        for (GameDownloader.Item it : new ArrayList<>(GameDownloader.DEFAULT.items())) {
+            if (it.state() == GameDownloader.State.FAILED && GameDownloader.DEFAULT.retry(it.id())) {
+                n++;
+            }
+        }
+        refreshQueueList();
+        refreshVersionList();
+        toast(n > 0 ? "已重新排队 " + n + " 个失败任务" : "没有失败的任务");
+    }
+
+    private void clearFinishedTasks() {
+        int n = DownloadCenter.DEFAULT.clearFinished() + GameDownloader.DEFAULT.clearFinished();
+        refreshQueueList();
+        refreshVersionList();
+        toast(n > 0 ? "已清理 " + n + " 个已结束任务" : "没有可清理的已结束任务");
+    }
+
+    private void clearAllTasks() {
+        pausedGames.clear();
+        GameDownloader.DEFAULT.clear();
+        DownloadCenter.DEFAULT.clear();
+        refreshVersionList();
+        refreshQueueList();
+        toast("队列已清空");
+        System.out.println("[download] 下载中心队列已清空");
+    }
+
+    // ------------------------------------------------------------------ 下载中心：行缓存 / 渲染
+
+    /** 队列行缓存：按 id 复用整行节点，避免每帧整表重建导致进度条左右晃动（0.9.0 修复，1.7 下载中心沿用）。 */
+    private final Map<String, QueueRowCtl> queueRowCache = new LinkedHashMap<>();
+
+    /** 一条队列行的可控句柄：复用节点 + 只更新进度/状态/按钮显隐，根治抖动。 */
     private static final class QueueRowCtl {
-        final String id;
+        final String key;
         final HBox row;
         final Label no;
+        final Label name;
+        final Label badge;
         final Region fill;
-        final Label pct;      // r13：百分比文字叠在轨道右端
-        final Label sub;      // r13：来源 · 已下/总量 · 速率
-        final Label status;   // r13：只显状态/速率，不再固定 120px
+        final Label pct;
+        final Label sub;
+        final Label status;
         final SimpleDoubleProperty ratio;
         final boolean content;
+        final Button pauseBtn;
+        final Button resumeBtn;
+        final Button retryBtn;
+        final Button outBtn;
         javafx.animation.Timeline indet;   // r13：不确定态脉动动画（每行一条）
-        QueueRowCtl(String id, HBox row, Label no, Region fill, Label pct, Label sub, Label status,
-                    SimpleDoubleProperty ratio, boolean content) {
-            this.id = id; this.row = row; this.no = no; this.fill = fill;
-            this.pct = pct; this.sub = sub; this.status = status;
-            this.ratio = ratio; this.content = content;
+
+        QueueRowCtl(String key, HBox row, Label no, Label name, Label badge, Region fill, Label pct,
+                    Label sub, Label status, SimpleDoubleProperty ratio, boolean content,
+                    Button pauseBtn, Button resumeBtn, Button retryBtn, Button outBtn) {
+            this.key = key;
+            this.row = row;
+            this.no = no;
+            this.name = name;
+            this.badge = badge;
+            this.fill = fill;
+            this.pct = pct;
+            this.sub = sub;
+            this.status = status;
+            this.ratio = ratio;
+            this.content = content;
+            this.pauseBtn = pauseBtn;
+            this.resumeBtn = resumeBtn;
+            this.retryBtn = retryBtn;
+            this.outBtn = outBtn;
         }
     }
 
@@ -5256,6 +6536,24 @@ public final class ShellView implements UpdateController.UpdateUi {
         }
     }
 
+    /** 1.7：暂停 / 失败 / 完成等静止态——不再脉动，保留真实百分比（未知显示「—」）。 */
+    private static void applyStaticProgress(QueueRowCtl ctl, int percent) {
+        stopQueueIndeterminate(ctl);
+        ctl.fill.getStyleClass().remove("queue-bar-indet");
+        if (percent >= 0) {
+            int p = Math.max(0, Math.min(100, percent));
+            ctl.ratio.set(p / 100.0);
+            if (ctl.pct != null) {
+                ctl.pct.setText(p + "%");
+            }
+        } else {
+            ctl.ratio.set(0.0);
+            if (ctl.pct != null) {
+                ctl.pct.setText("—");
+            }
+        }
+    }
+
     /** r13：不确定态脉动（JavaFX CSS 无 @keyframes，Timeline 驱动 opacity 呼吸）。 */
     private static void startQueueIndeterminate(QueueRowCtl ctl) {
         if (ctl.indet == null) {
@@ -5276,64 +6574,346 @@ public final class ShellView implements UpdateController.UpdateUi {
         ctl.fill.setOpacity(1.0);
     }
 
-    /** 队列行数。进出队列、进度变了都要重刷：版本列表和队列页两块内容互相依赖。 */
+    private static void showQueueBtn(Button b, boolean show) {
+        if (b == null) {
+            return;
+        }
+        b.setVisible(show);
+        b.setManaged(show);
+    }
+
+    /** 行内小操作按钮（图标 + 文字；dlc-act 样式，移除按钮加 dlc-act-ghost）。 */
+    private static Button miniAct(String iconData, String text, String... extraClasses) {
+        HBox g = new HBox(5);
+        g.setAlignment(Pos.CENTER_LEFT);
+        SVGPath ic = Icons.create(iconData, 12);
+        ic.getStyleClass().add("dlc-act-icon");
+        Label lab = new Label(text);
+        lab.getStyleClass().add("dlc-act-text");
+        g.getChildren().addAll(ic, lab);
+        Button b = new Button();
+        b.setGraphic(g);
+        b.getStyleClass().add("dlc-act");
+        if (extraClasses != null && extraClasses.length > 0) {
+            b.getStyleClass().addAll(extraClasses);
+        }
+        b.setMinHeight(30);
+        b.setMinWidth(Region.USE_PREF_SIZE);
+        b.setFocusTraversable(false);
+        return b;
+    }
+
+    private static String gameKindIcon(VersionManifest.Kind kind) {
+        if (kind == null) {
+            return "grass.png";
+        }
+        return switch (kind) {
+            case RELEASE -> "grass.png";
+            case SNAPSHOT -> "craft_table.png";
+            case APRIL -> "command.png";
+            case LEGACY -> "chest.png";
+        };
+    }
+
+    /** 通用行骨架：序号 + 图标 + 标题/徽标/副信息/进度条 + 右侧状态与操作按钮。 */
+    private QueueRowCtl createQueueRow(String key, String rawId, String title, Node icon, boolean content) {
+        HBox row = new HBox(12);
+        row.getStyleClass().addAll("queue-row", content ? "content-row" : "game-row", "dlc-row");
+        row.setAlignment(Pos.CENTER_LEFT);
+
+        Label no = new Label("1.");
+        no.getStyleClass().add("queue-order");
+        no.setMinWidth(28);
+
+        VBox main = new VBox(4);
+        HBox.setHgrow(main, Priority.ALWAYS);
+        main.setMinWidth(0);
+        Label name = new Label(title == null ? "" : title);
+        name.getStyleClass().add("queue-name");
+        name.setMaxWidth(Double.MAX_VALUE);
+        Label badge = new Label("");
+        badge.getStyleClass().add("type-badge");
+        badge.setMinWidth(Region.USE_PREF_SIZE);
+        HBox titleLine = new HBox(8, name, badge);
+        titleLine.setAlignment(Pos.CENTER_LEFT);
+        Label sub = new Label("");
+        sub.getStyleClass().add("queue-sub");
+        sub.setMaxWidth(Double.MAX_VALUE);
+
+        // r4 历史指纹：这串字符串必须在 class 常量池里（构建门禁按字节扫），勿删。
+        System.out.println("[r4] " + "r4 进度条宽度解耦" + "：1.7 下载中心行沿用吃满剩余宽的进度条，历史指纹保留");
+        StackPane track = new StackPane();
+        track.setAlignment(Pos.CENTER_LEFT);
+        track.getStyleClass().addAll("queue-progress", "queue-bar");
+        track.setPrefHeight(8);
+        track.setMinHeight(8);
+        track.setMaxHeight(8);
+        track.setMaxWidth(Double.MAX_VALUE);
+        HBox.setHgrow(track, Priority.ALWAYS);
+
+        Region fill = new Region();
+        fill.setMinWidth(0);
+        fill.setMaxWidth(Region.USE_PREF_SIZE);
+        fill.getStyleClass().add("queue-progress-fill");
+        fill.prefHeightProperty().bind(track.heightProperty());
+        SimpleDoubleProperty ratio = new SimpleDoubleProperty(0.0);
+        fill.prefWidthProperty().bind(track.widthProperty().multiply(ratio));
+        StackPane.setAlignment(fill, Pos.CENTER_LEFT);
+        track.getChildren().add(fill);
+
+        Label pct = new Label("");
+        pct.getStyleClass().add("queue-pct");
+        StackPane.setAlignment(pct, Pos.CENTER_RIGHT);
+        track.getChildren().add(pct);
+        main.getChildren().addAll(titleLine, sub, track);
+
+        VBox side = new VBox(6);
+        side.setAlignment(Pos.CENTER_RIGHT);
+        Label status = new Label("");
+        status.getStyleClass().add("queue-status");
+        status.setMaxWidth(240);
+
+        Button pauseBtn = miniAct(Icons.PAUSE, "暂停");
+        Button resumeBtn = miniAct(Icons.RESUME, "继续");
+        Button retryBtn = miniAct(Icons.RETRY, "重试");
+        Button outBtn = miniAct(Icons.CANCEL, "移出", "dlc-act-ghost");
+        if (content) {
+            pauseBtn.setOnAction(e -> {
+                DownloadCenter.DEFAULT.pause(rawId);
+                refreshQueueList();
+            });
+            resumeBtn.setOnAction(e -> {
+                DownloadCenter.DEFAULT.resume(rawId);
+                refreshQueueList();
+            });
+            retryBtn.setOnAction(e -> {
+                DownloadCenter.DEFAULT.retry(rawId);
+                refreshQueueList();
+            });
+            outBtn.setOnAction(e -> {
+                DownloadCenter.DEFAULT.remove(rawId);
+                refreshQueueList();
+            });
+        } else {
+            pauseBtn.setOnAction(e -> {
+                pauseGameTask(rawId);
+                refreshQueueList();
+            });
+            resumeBtn.setOnAction(e -> {
+                resumeGameTask(rawId);
+                refreshVersionList();
+                refreshQueueList();
+            });
+            retryBtn.setOnAction(e -> {
+                retryGameTask(rawId);
+                refreshQueueList();
+            });
+            outBtn.setOnAction(e -> {
+                pausedGames.remove(rawId);
+                GameDownloader.DEFAULT.remove(rawId);
+                refreshVersionList();
+                refreshQueueList();
+            });
+        }
+        HBox actions = new HBox(6, pauseBtn, resumeBtn, retryBtn, outBtn);
+        actions.setAlignment(Pos.CENTER_RIGHT);
+        side.getChildren().addAll(status, actions);
+
+        row.getChildren().addAll(no, icon, main, side);
+        return new QueueRowCtl(key, row, no, name, badge, fill, pct, sub, status, ratio, content,
+                pauseBtn, resumeBtn, retryBtn, outBtn);
+    }
+
+    private QueueRowCtl ensureGameRow(GameDownloader.Item item, int order) {
+        String key = "game:" + item.id();
+        QueueRowCtl ctl = queueRowCache.get(key);
+        if (ctl == null) {
+            ctl = createQueueRow(key, item.id(), item.id(),
+                    contentIcon(gameKindIcon(item.kind()), 22), false);
+            queueRowCache.put(key, ctl);
+            playRowIn(ctl.row, 0);
+        }
+        return ctl;
+    }
+
+    private void updateGameRow(QueueRowCtl ctl, GameDownloader.Item item) {
+        GameDownloader.State st = item.state();
+        String stName = st.name().toLowerCase(Locale.ROOT);
+        ctl.row.getStyleClass().setAll("queue-row", "game-row", "dlc-row", "queue-" + stName);
+        ctl.badge.setText(item.kind() == null ? "原版游戏" : item.kind().label());
+        ctl.badge.getStyleClass().setAll("type-badge",
+                "type-" + (item.kind() == null ? "release" : cssKind(item.kind())));
+        ctl.sub.setText(gameQueueSubText(item));
+        ctl.status.setText(queueStatusText(item));
+        ctl.status.getStyleClass().setAll("queue-status", "queue-status-" + stName);
+        switch (st) {
+            case QUEUED, DOWNLOADING -> {
+                applyProgress(ctl, item.percent());
+                showQueueBtn(ctl.pauseBtn, gameDownloads.containsKey(item.id()));
+                showQueueBtn(ctl.resumeBtn, false);
+                showQueueBtn(ctl.retryBtn, false);
+                showQueueBtn(ctl.outBtn, true);
+            }
+            case DONE -> {
+                applyStaticProgress(ctl, 100);
+                showQueueBtn(ctl.pauseBtn, false);
+                showQueueBtn(ctl.resumeBtn, false);
+                showQueueBtn(ctl.retryBtn, false);
+                showQueueBtn(ctl.outBtn, false);
+            }
+            default -> {
+                // FAILED / CANCELLED：静止态，可重试或移出
+                applyStaticProgress(ctl, item.percent());
+                showQueueBtn(ctl.pauseBtn, false);
+                showQueueBtn(ctl.resumeBtn, false);
+                showQueueBtn(ctl.retryBtn, true);
+                showQueueBtn(ctl.outBtn, true);
+            }
+        }
+    }
+
+    private QueueRowCtl ensureContentRow(DownloadCenter.Item item) {
+        String key = "content:" + item.id();
+        QueueRowCtl ctl = queueRowCache.get(key);
+        if (ctl == null) {
+            Node icon;
+            String ic = item.icon();
+            if (ic != null && (ic.startsWith("http://") || ic.startsWith("https://"))) {
+                ImageView cover = new ImageView();
+                cover.getStyleClass().addAll("comp-icon", "loader-icon");
+                cover.setFitWidth(22);
+                cover.setFitHeight(22);
+                loadCover(cover, ic, 44);
+                icon = cover;
+            } else {
+                icon = contentIcon(ic != null ? ic : item.category().icon(), 22);
+            }
+            ctl = createQueueRow(key, item.id(), item.title(), icon, true);
+            queueRowCache.put(key, ctl);
+            playRowIn(ctl.row, 0);
+        }
+        return ctl;
+    }
+
+    private void updateContentRow(QueueRowCtl ctl, DownloadCenter.Item item) {
+        DownloadCenter.State st = item.state();
+        String stName = st.name().toLowerCase(Locale.ROOT);
+        ctl.row.getStyleClass().setAll("queue-row", "content-row", "dlc-row", "queue-" + stName);
+        ctl.badge.setText(item.category() == null ? "内容" : item.category().label());
+        ctl.badge.getStyleClass().setAll("type-badge", "type-content");
+        ctl.sub.setText(contentQueueSubText(item));
+        ctl.status.setText(contentQueueStatusText(item));
+        ctl.status.getStyleClass().setAll("queue-status", "queue-status-" + stName);
+        switch (st) {
+            case QUEUED, DOWNLOADING -> {
+                applyProgress(ctl, item.percent());
+                showQueueBtn(ctl.pauseBtn, true);
+                showQueueBtn(ctl.resumeBtn, false);
+                showQueueBtn(ctl.retryBtn, false);
+                showQueueBtn(ctl.outBtn, true);
+            }
+            case PAUSED -> {
+                applyStaticProgress(ctl, item.percent());
+                showQueueBtn(ctl.pauseBtn, false);
+                showQueueBtn(ctl.resumeBtn, true);
+                showQueueBtn(ctl.retryBtn, false);
+                showQueueBtn(ctl.outBtn, true);
+            }
+            case DONE -> {
+                applyStaticProgress(ctl, 100);
+                showQueueBtn(ctl.pauseBtn, false);
+                showQueueBtn(ctl.resumeBtn, false);
+                showQueueBtn(ctl.retryBtn, false);
+                showQueueBtn(ctl.outBtn, false);
+            }
+            default -> {
+                // FAILED / CANCELLED
+                applyStaticProgress(ctl, item.percent());
+                showQueueBtn(ctl.pauseBtn, false);
+                showQueueBtn(ctl.resumeBtn, false);
+                showQueueBtn(ctl.retryBtn, true);
+                showQueueBtn(ctl.outBtn, true);
+            }
+        }
+    }
+
     /**
-     * 队列行数。进出队列、进度变了都要重刷：版本列表和队列页两块内容互相依赖。
-     *
-     * <p>0.9.0 抖动修复：不再每帧整表 {@code setAll} 重建——按 id 复用 {@link QueueRowCtl}
-     * 的整行节点，只就地更新进度条比例 / 状态文案 / 序号，再把节点实例原样交回
-     * {@code queueRowBox}（JavaFX 复用同一节点不销毁重建，进度条绑定因此稳定不晃）。
+     * 下载中心主刷新：原版任务 + 暂停中的原版任务 + 安装类内容任务统一重建「要哪些行」，
+     * 节点按 id 复用，只就地更新进度 / 状态 / 按钮；同时刷新统计磁贴与头部计数。
      */
     private void refreshQueueList() {
         if (queueRowBox == null) {
-            return;   // 队列页还没建过（用户在「游戏」页就加完了），没得刷
+            return;   // 下载中心页还没建（极端早调），没得刷
         }
         List<QueueRowCtl> desired = new ArrayList<>();
         int at = 1;
-        // 原版游戏下载任务（GameDownloader）
+        int nActive = 0, nQueued = 0, nPaused = 0, nDone = 0, nFailed = 0;
+
+        // 1) 原版游戏下载任务（GameDownloader）
         for (GameDownloader.Item item : GameDownloader.DEFAULT.items()) {
-            String key = "game:" + item.id();   // r13：与内容任务分前缀，避免裸 id 撞车互相覆盖行
-            QueueRowCtl ctl = queueRowCache.get(key);
-            if (ctl == null) {
-                ctl = buildGameQueueRow(at, item);
-                queueRowCache.put(key, ctl);
-            } else {
-                ctl.no.setText(at + ".");
-                ctl.row.getStyleClass().setAll("queue-row", "game-row",
-                        "queue-" + item.state().name().toLowerCase(Locale.ROOT));
-                applyProgress(ctl, item.percent());
-                ctl.sub.setText(gameQueueSubText(item));
-                ctl.status.setText(queueStatusText(item));
-                ctl.status.getStyleClass().setAll("queue-status",
-                        "queue-status-" + item.state().name().toLowerCase(Locale.ROOT));
-            }
+            QueueRowCtl ctl = ensureGameRow(item, at);
+            updateGameRow(ctl, item);
+            ctl.no.setText(at + ".");
             desired.add(ctl);
             at++;
+            switch (item.state()) {
+                case DOWNLOADING -> nActive++;
+                case QUEUED -> nQueued++;
+                case DONE -> nDone++;
+                default -> nFailed++;
+            }
         }
-        // 0.9.0 R-03：内容安装任务（DownloadCenter：模组 / 整合包 / 资源包 / 光影 / 世界）
+        // 2) 已暂停的原版任务（断点保留；已从 GameDownloader 移出但仍列在中心里）
+        for (Map.Entry<String, PendingGame> en : pausedGames.entrySet()) {
+            if (GameDownloader.DEFAULT.item(en.getKey()) != null) {
+                continue;   // 同一 id 已在原生队列（继续 / 重排），别画两行
+            }
+            String key = "game:" + en.getKey();
+            QueueRowCtl ctl = queueRowCache.get(key);
+            if (ctl == null) {
+                PendingGame pg = en.getValue();
+                ctl = createQueueRow(key, en.getKey(), en.getKey(),
+                        contentIcon(gameKindIcon(pg.kind()), 22), false);
+                queueRowCache.put(key, ctl);
+                playRowIn(ctl.row, 0);
+            }
+            ctl.no.setText(at + ".");
+            ctl.row.getStyleClass().setAll("queue-row", "game-row", "dlc-row", "queue-paused");
+            ctl.badge.setText(en.getValue().kind() == null ? "原版游戏" : en.getValue().kind().label());
+            ctl.badge.getStyleClass().setAll("type-badge", "type-"
+                    + (en.getValue().kind() == null ? "release" : cssKind(en.getValue().kind())));
+            ctl.sub.setText((en.getValue().kind() == null ? "原版游戏" : en.getValue().kind().label())
+                    + " · 已暂停 · 断点已保留，继续后接着下");
+            ctl.status.setText("已暂停");
+            ctl.status.getStyleClass().setAll("queue-status", "queue-status-paused");
+            applyStaticProgress(ctl, -1);
+            showQueueBtn(ctl.pauseBtn, false);
+            showQueueBtn(ctl.resumeBtn, true);
+            showQueueBtn(ctl.retryBtn, false);
+            showQueueBtn(ctl.outBtn, true);
+            desired.add(ctl);
+            at++;
+            nPaused++;
+        }
+        // 3) 安装类内容任务（DownloadCenter：模组 / 整合包 / 资源包 / 光影 / 世界 / 加载器）
         for (DownloadCenter.Item item : DownloadCenter.DEFAULT.items()) {
-            String key = "content:" + item.id();   // r13：与游戏任务分前缀
-            QueueRowCtl ctl = queueRowCache.get(key);
-            if (ctl == null) {
-                ctl = buildContentQueueRow(at, item);
-                queueRowCache.put(key, ctl);
-            } else {
-                ctl.no.setText(at + ".");
-                ctl.row.getStyleClass().setAll("queue-row", "content-row",
-                        "queue-" + item.state().name().toLowerCase(Locale.ROOT));
-                applyProgress(ctl, item.percent());
-                ctl.sub.setText(contentQueueSubText(item));
-                ctl.status.setText(contentQueueStatusText(item));
-                ctl.status.getStyleClass().setAll("queue-status",
-                        "queue-status-" + item.state().name().toLowerCase(Locale.ROOT));
-            }
+            QueueRowCtl ctl = ensureContentRow(item);
+            updateContentRow(ctl, item);
+            ctl.no.setText(at + ".");
             desired.add(ctl);
             at++;
+            switch (item.state()) {
+                case DOWNLOADING -> nActive++;
+                case QUEUED -> nQueued++;
+                case PAUSED -> nPaused++;
+                case DONE -> nDone++;
+                default -> nFailed++;
+            }
         }
-        // 清掉已不在队列里的行（完成被自动移出 / 手动移出后，缓存也跟着清）
-        java.util.Set<String> live = new java.util.HashSet<>();
+        // 清掉已不在列表里的行（完成被自动移出 / 手动移出 / 重试生成新 id 后，缓存跟着清）
+        Set<String> live = new HashSet<>();
         for (QueueRowCtl c : desired) {
-            live.add(c.id);
+            live.add(c.key);
         }
         queueRowCache.entrySet().removeIf(e -> {
             if (live.contains(e.getKey())) {
@@ -5353,188 +6933,37 @@ public final class ShellView implements UpdateController.UpdateUi {
         for (QueueRowCtl c : desired) {
             rows.add(c.row);
         }
-        queueRowBox.getChildren().setAll(rows);
-        int gCount = GameDownloader.DEFAULT.items().size();
-        int cCount = DownloadCenter.DEFAULT.items().size();
-        int running = GameDownloader.DEFAULT.active() + DownloadCenter.DEFAULT.active();
-        if (queueCount != null) {
-            queueCount.setText((gCount + cCount) == 0 ? "还没有排队的版本"
-                    : "队列里 " + (gCount + cCount) + " 项"
-                            + (running > 0 ? "，正在下 " + running + " 个" : ""));
-        }
+        int total = nActive + nQueued + nPaused + nDone + nFailed;
         if (rows.isEmpty()) {
-            queueRowBox.getChildren().add(queueEmpty());
+            rows.add(queueEmpty());
         }
-    }
+        queueRowBox.getChildren().setAll(rows);
 
-    /**
-     * 构建（首次）一条原版游戏队列行并返回可复用句柄。进度条比例走持久
-     * {@link SimpleDoubleProperty} 绑定，后续只改比例、不重建节点，根除进度条晃动。
-     */
-    private QueueRowCtl buildGameQueueRow(int order, GameDownloader.Item item) {
-        HBox row = new HBox(12);
-        row.getStyleClass().setAll("queue-row", "game-row",
-                "queue-" + item.state().name().toLowerCase(Locale.ROOT));
-
-        Label no = new Label(order + ".");
-        no.getStyleClass().add("queue-order");
-        no.setMinWidth(28);
-
-        // r13：来源 / 类型标识前置（游戏行也补上），标题不再用 ver-num 版本号字体
-        Label kind;
-        if (item.kind() != null) {
-            kind = new Label(item.kind().label());
-            kind.getStyleClass().addAll("type-badge", "type-" + cssKind(item.kind()));
-        } else {
-            kind = new Label("游戏");
-            kind.getStyleClass().addAll("type-badge");
+        if (queueCount != null) {
+            if (total == 0) {
+                queueCount.setText("还没有排队的任务");
+            } else {
+                StringBuilder sb = new StringBuilder("队列里 " + total + " 项");
+                if (nActive > 0) {
+                    sb.append(" · 下载中 ").append(nActive);
+                }
+                if (nQueued > 0) {
+                    sb.append(" · 排队 ").append(nQueued);
+                }
+                if (nPaused > 0) {
+                    sb.append(" · 已暂停 ").append(nPaused);
+                }
+                queueCount.setText(sb.toString());
+            }
         }
-
-        // r13 两段式：左 VBox 吃满剩余宽（标题 + 副信息 + 进度条），右固定列（状态 + 移出）
-        VBox main = new VBox(4);
-        HBox.setHgrow(main, Priority.ALWAYS);
-        Label name = new Label(item.id());
-        name.getStyleClass().add("queue-name");
-        Label sub = new Label(gameQueueSubText(item));
-        sub.getStyleClass().add("queue-sub");
-
-        // r4 历史指纹：这串字符串必须在 class 常量池里（构建门禁按字节扫），勿删。
-        System.out.println("[r4] " + "r4 进度条宽度解耦" + "：r13 进度条改吃满剩余宽，历史指纹保留");
-        StackPane track = new StackPane();
-        track.setAlignment(Pos.CENTER_LEFT);
-        track.getStyleClass().addAll("queue-progress", "queue-bar");
-        track.setPrefHeight(8);
-        track.setMinHeight(8);
-        track.setMaxHeight(8);
-        track.setMaxWidth(Double.MAX_VALUE);
-        HBox.setHgrow(track, Priority.ALWAYS);   // r13：吃满左侧剩余宽，不再 ×0.35 写死宽度
-
-        Region fill = new Region();
-        fill.setMinWidth(0);
-        fill.setMaxWidth(Region.USE_PREF_SIZE);
-        fill.getStyleClass().add("queue-progress-fill");
-        fill.prefHeightProperty().bind(track.heightProperty());
-        SimpleDoubleProperty ratio = new SimpleDoubleProperty(
-                Math.max(0, Math.min(100, item.percent())) / 100.0);
-        fill.prefWidthProperty().bind(track.widthProperty().multiply(ratio));
-        track.getChildren().add(fill);
-        StackPane.setAlignment(fill, Pos.CENTER_LEFT);
-
-        Label pct = new Label("");
-        pct.getStyleClass().add("queue-pct");
-        StackPane.setAlignment(pct, Pos.CENTER_RIGHT);
-        track.getChildren().add(pct);
-
-        main.getChildren().addAll(name, sub, track);
-
-        VBox side = new VBox(4);
-        side.setAlignment(Pos.CENTER_RIGHT);
-        Label status = new Label(queueStatusText(item));
-        status.getStyleClass().addAll("queue-status",
-                "queue-status-" + item.state().name().toLowerCase(Locale.ROOT));
-        Button out = new Button("移出");
-        out.getStyleClass().addAll("btn-ghost", "queue-out");
-        out.setMinHeight(30);
-        out.setMinWidth(64);
-        out.setOnMouseClicked(e -> {
-            GameDownloader.DEFAULT.remove(item.id());
-            refreshVersionList();
-            refreshQueueList();
-            System.out.println("[download] 「" + item.id() + "」已移出队列");
-        });
-        side.getChildren().addAll(status, out);
-
-        row.getChildren().addAll(no, kind, main, side);
-        QueueRowCtl ctl = new QueueRowCtl("game:" + item.id(), row, no, fill, pct, sub, status, ratio, false);
-        applyProgress(ctl, item.percent());
-        return ctl;
-    }
-
-    /**
-     * 0.9.0 R-03 + 修复：内容安装队列的一行（来自 DownloadCenter）。
-     * 封面优先用真实项目封面 URL（Modrinth / CurseForge 的 icon_url，经 {@link #loadCover}
-     * 异步解码 WebP）；无 URL 才回退类别资源图标 / CUBE。节点复用、只更新进度，根除抖动。
-     */
-    private QueueRowCtl buildContentQueueRow(int order, DownloadCenter.Item item) {
-        HBox row = new HBox(12);
-        row.getStyleClass().setAll("queue-row", "content-row",
-                "queue-" + item.state().name().toLowerCase(Locale.ROOT));
-
-        Label no = new Label(order + ".");
-        no.getStyleClass().add("queue-order");
-        no.setMinWidth(28);
-
-        // 封面：真实项目封面 URL 走 loadCover 异步加载（支持 WebP）；否则回退类别图标。
-        // 行节点缓存复用，这里只在「首次建行」调一次，不会每帧重复拉图。
-        Node icon;
-        String ic = item.icon();
-        if (ic != null && (ic.startsWith("http://") || ic.startsWith("https://"))) {
-            ImageView cover = new ImageView();
-            cover.getStyleClass().addAll("comp-icon", "loader-icon");
-            cover.setFitWidth(20);
-            cover.setFitHeight(20);
-            loadCover(cover, ic, 40);
-            icon = cover;
-        } else {
-            icon = contentIcon(ic != null ? ic : item.category().icon(), 20);
+        if (dlcStatTotal != null) {
+            dlcStatTotal.setText(Integer.toString(total));
+            dlcStatActive.setText(Integer.toString(nActive));
+            dlcStatQueued.setText(Integer.toString(nQueued));
+            dlcStatPaused.setText(Integer.toString(nPaused));
+            dlcStatDone.setText(Integer.toString(nDone));
+            dlcStatFailed.setText(Integer.toString(nFailed));
         }
-
-        // r13 两段式：左 VBox 吃满剩余宽（标题 + 副信息 + 进度条），右固定列（状态 + 移出）
-        VBox main = new VBox(4);
-        HBox.setHgrow(main, Priority.ALWAYS);
-        Label name = new Label(item.title());
-        name.getStyleClass().add("queue-name");
-        Label sub = new Label(contentQueueSubText(item));
-        sub.getStyleClass().add("queue-sub");
-
-        // r4 历史指纹：这串字符串必须在 class 常量池里（构建门禁按字节扫），勿删。
-        System.out.println("[r4] " + "r4 进度条宽度解耦" + "：r13 进度条改吃满剩余宽，历史指纹保留");
-        StackPane track = new StackPane();
-        track.setAlignment(Pos.CENTER_LEFT);
-        track.getStyleClass().addAll("queue-progress", "queue-bar");
-        track.setPrefHeight(8);
-        track.setMinHeight(8);
-        track.setMaxHeight(8);
-        track.setMaxWidth(Double.MAX_VALUE);
-        HBox.setHgrow(track, Priority.ALWAYS);   // r13：吃满左侧剩余宽，不再 ×0.35 写死宽度
-
-        Region fill = new Region();
-        fill.setMinWidth(0);
-        fill.setMaxWidth(Region.USE_PREF_SIZE);
-        fill.getStyleClass().add("queue-progress-fill");
-        fill.prefHeightProperty().bind(track.heightProperty());
-        SimpleDoubleProperty ratio = new SimpleDoubleProperty(
-                Math.max(0, Math.min(100, item.percent())) / 100.0);
-        fill.prefWidthProperty().bind(track.widthProperty().multiply(ratio));
-        track.getChildren().add(fill);
-        StackPane.setAlignment(fill, Pos.CENTER_LEFT);
-
-        Label pct = new Label("");
-        pct.getStyleClass().add("queue-pct");
-        StackPane.setAlignment(pct, Pos.CENTER_RIGHT);
-        track.getChildren().add(pct);
-
-        main.getChildren().addAll(name, sub, track);
-
-        VBox side = new VBox(4);
-        side.setAlignment(Pos.CENTER_RIGHT);
-        Label status = new Label(contentQueueStatusText(item));
-        status.getStyleClass().addAll("queue-status",
-                "queue-status-" + item.state().name().toLowerCase(Locale.ROOT));
-        Button out = new Button("移出");
-        out.getStyleClass().addAll("btn-ghost", "queue-out");
-        out.setMinHeight(30);
-        out.setMinWidth(64);
-        out.setOnMouseClicked(e -> {
-            DownloadCenter.DEFAULT.remove(item.id());
-            refreshQueueList();
-        });
-        side.getChildren().addAll(status, out);
-
-        row.getChildren().addAll(no, icon, main, side);
-        QueueRowCtl ctl = new QueueRowCtl("content:" + item.id(), row, no, fill, pct, sub, status, ratio, true);
-        applyProgress(ctl, item.percent());
-        return ctl;
     }
 
     /** r13：副信息「来源 · 已下/总量 · 速率」，放在标题下面那一行。 */
@@ -5597,9 +7026,10 @@ public final class ShellView implements UpdateController.UpdateUi {
         return switch (item.state()) {
             case QUEUED -> "排队中";
             case DOWNLOADING -> "下载中";
+            case PAUSED -> item.note().isBlank() ? "已暂停" : item.note();
             case DONE -> item.note();
             case FAILED -> item.note();
-            case CANCELLED -> "已取消";
+            case CANCELLED -> item.note().isBlank() ? "已取消" : item.note();
         };
     }
 
@@ -5615,26 +7045,863 @@ public final class ShellView implements UpdateController.UpdateUi {
         };
     }
 
-    /**
-     * 队列空态：就一句「队列还是空的」。
-     *
-     * <p>v0.4 这框里只留这一行——以前那句「到『游戏』页挑几个版本，点右边的『加入队列』就排这儿了」
-     * 和「去『游戏』页挑版本」那枚按钮都删了：队列页本来就挂在「游戏」tab 那排的末尾，
-     * 就在旁边，不需要再用文字指一遍路；留着反而像没做完。
-     * <b>框不删</b>——空队列还得有个地方说「空的」，那句话就该落在这一块上。
-     */
+    /** 下载中心空态：一眼知道去哪儿排任务。 */
     private Node queueEmpty() {
-        VBox box = new VBox(12);
+        VBox box = new VBox(10);
         box.getStyleClass().addAll("queue-empty");
-        // v0.4.1 把这块撑高一点：一行字孤零零贴在薄薄一条卡片里看着像没做完
-        box.setPadding(new Insets(56, 0, 56, 0));
+        box.setPadding(new Insets(46, 24, 46, 24));
         box.setAlignment(Pos.CENTER);
-
-        Label title = new Label("队列还是空的");
+        StackPane ic = new StackPane(Icons.create(Icons.NAV_CENTER, 26));
+        ic.getStyleClass().add("dlc-empty-icon");
+        ic.setMinSize(52, 52);
+        ic.setPrefSize(52, 52);
+        ic.setMaxSize(52, 52);
+        Label title = new Label("下载中心还是空的");
         title.getStyleClass().add("game-empty-title");
-
-        box.getChildren().addAll(title);
+        Label hint = new Label("去「下载」页挑版本，或在「模组 / 整合包 / 资源包 / 光影 / 世界」里点安装，任务会排到这里。");
+        hint.getStyleClass().add("dlc-empty-hint");
+        hint.setWrapText(true);
+        hint.setMaxWidth(560);
+        box.getChildren().addAll(ic, title, hint);
         return box;
+    }
+
+    // ------------------------------------------------------------ 1.7 内容更新与冲突检测
+
+    /** 内容更新行的可控句柄（进度条 / 更新按钮 / 文案）。 */
+    private static final class UpdRowCtl {
+        final ContentUpdater.UpdateInfo info;
+        final HBox row;
+        final StackPane track;
+        final Region fill;
+        final SimpleDoubleProperty ratio;
+        final Label sub;
+        final Label note;
+        final Button btn;
+
+        UpdRowCtl(ContentUpdater.UpdateInfo info, HBox row, StackPane track, Region fill,
+                  SimpleDoubleProperty ratio, Label sub, Label note, Button btn) {
+            this.info = info;
+            this.row = row;
+            this.track = track;
+            this.fill = fill;
+            this.ratio = ratio;
+            this.sub = sub;
+            this.note = note;
+            this.btn = btn;
+        }
+    }
+
+    private ScrollPane buildUpdatesPage() {
+        VBox page = new VBox(16);
+        page.getStyleClass().add("upd-page");
+        page.setPadding(new Insets(20));
+        page.setMaxWidth(1180);
+
+        Label title = new Label("内容更新");
+        title.getStyleClass().add("page-title");
+        Label desc = new Label("检查已装模组的更新：一键更新到最新版并自动留一份备份，可随时回滚；"
+                + "安装前还能预检冲突、替换与缺失前置。");
+        desc.getStyleClass().add("page-desc");
+        desc.setWrapText(true);
+        VBox headText = new VBox(4, title, desc);
+
+        Label gameLabel = new Label("当前游戏");
+        gameLabel.getStyleClass().add("page-desc");
+        updGameBox = new ComboBox<>();
+        wireDarkPopup(updGameBox);
+        updGameBox.getStyleClass().add("setting-select");
+        updGameBox.setPrefWidth(180);
+        updGameBox.setPromptText("选游戏");
+        updGameBox.setOnAction(e -> {
+            if (updBoxSyncing) {
+                return;
+            }
+            String v = updGameBox.getValue();
+            if (java.util.Objects.equals(v, updGameId)) {
+                return;
+            }
+            updGameId = v;
+            updItems = List.of();
+            updSummaryText = null;
+            updCheckedOnce = false;
+            refreshUpdatesUi();
+            refreshConflictsAsync();
+            refreshBackupsAsync();
+            playSectionIn(updListBox);
+        });
+        updCheckBtn = dlcAction(Icons.REFRESH, "检查更新", e -> startCheckUpdates(true), "dlc-btn-primary");
+        Region gap = filler();
+        HBox.setHgrow(gap, Priority.ALWAYS);
+        HBox head = new HBox(12, headText, gap, gameLabel, updGameBox, updCheckBtn);
+        head.setAlignment(Pos.CENTER_LEFT);
+
+        // 可更新内容
+        VBox updatesCard = new VBox(12);
+        updatesCard.getStyleClass().addAll("card", "dlc-panel", "upd-card");
+        updatesCard.setPadding(new Insets(14, 20, 16, 20));
+        Label upTitle = new Label("可更新内容");
+        upTitle.getStyleClass().add("card-title");
+        updSummaryLabel = new Label("还没有检查。选好游戏后点「检查更新」。");
+        updSummaryLabel.getStyleClass().add("setting-desc");
+        updSummaryLabel.setWrapText(true);
+        VBox upText = new VBox(3, upTitle, updSummaryLabel);
+        HBox.setHgrow(upText, Priority.ALWAYS);
+        updUpdateAllBtn = dlcAction(Icons.NAV_UPDATE, "全部更新", e -> startUpdateAll(), "dlc-btn-soft");
+        updUpdateAllBtn.setDisable(true);
+        HBox upHead = new HBox(10, upText, updUpdateAllBtn);
+        upHead.setAlignment(Pos.CENTER_LEFT);
+        updListBox = new VBox(8);
+        updListBox.getStyleClass().add("upd-list");
+        updatesCard.getChildren().addAll(upHead, updListBox);
+
+        // 冲突与前置
+        VBox conflictCard = new VBox(10);
+        conflictCard.getStyleClass().addAll("card", "dlc-panel", "upd-card");
+        conflictCard.setPadding(new Insets(14, 20, 16, 20));
+        Label cfTitle = new Label("冲突与前置检查");
+        cfTitle.getStyleClass().add("card-title");
+        Label cfDesc = new Label("按当前游戏扫描已启用的模组：重复 modId、加载器不匹配、jar 损坏、MC 版本不符、缺前置。");
+        cfDesc.getStyleClass().add("setting-desc");
+        cfDesc.setWrapText(true);
+        VBox cfText = new VBox(3, cfTitle, cfDesc);
+        HBox.setHgrow(cfText, Priority.ALWAYS);
+        updConflictRefreshBtn = dlcAction(Icons.RETRY, "重新检查", e -> refreshConflictsAsync(), "dlc-btn-soft");
+        HBox cfHead = new HBox(10, cfText, updConflictRefreshBtn);
+        cfHead.setAlignment(Pos.CENTER_LEFT);
+        updConflictBox = new VBox(6);
+        conflictCard.getChildren().addAll(cfHead, updConflictBox);
+
+        // 安装前预览
+        VBox previewCard = new VBox(10);
+        previewCard.getStyleClass().addAll("card", "dlc-panel", "upd-card");
+        previewCard.setPadding(new Insets(14, 20, 16, 20));
+        Label pvTitle = new Label("安装前冲突预览");
+        pvTitle.getStyleClass().add("card-title");
+        Label pvDesc = new Label("挑几个本地模组 jar，先看清会覆盖哪个同名文件、会不会和已装模组撞 modId、"
+                + "有没有重复——只读预览，不写盘、不安装。");
+        pvDesc.getStyleClass().add("setting-desc");
+        pvDesc.setWrapText(true);
+        VBox pvText = new VBox(3, pvTitle, pvDesc);
+        HBox.setHgrow(pvText, Priority.ALWAYS);
+        updPreviewBtn = dlcAction(Icons.SHIELD, "选择本地文件预览…", e -> choosePreviewFiles(), "dlc-btn-soft");
+        HBox pvHead = new HBox(10, pvText, updPreviewBtn);
+        pvHead.setAlignment(Pos.CENTER_LEFT);
+        updPreviewBox = new VBox(6);
+        previewCard.getChildren().addAll(pvHead, updPreviewBox);
+
+        // 备份与回滚
+        VBox backupCard = new VBox(10);
+        backupCard.getStyleClass().addAll("card", "dlc-panel", "upd-card");
+        backupCard.setPadding(new Insets(14, 20, 16, 20));
+        Label bkTitle = new Label("更新备份与回滚");
+        bkTitle.getStyleClass().add("card-title");
+        Label bkDesc = new Label("每次更新前会把旧文件和旧索引备在这里；回滚会换回旧版并删掉新版文件。");
+        bkDesc.getStyleClass().add("setting-desc");
+        bkDesc.setWrapText(true);
+        VBox bkText = new VBox(3, bkTitle, bkDesc);
+        HBox bkHead = new HBox(10, bkText);
+        updBackupBox = new VBox(6);
+        backupCard.getChildren().addAll(bkHead, updBackupBox);
+
+        page.getChildren().addAll(head, updatesCard, conflictCard, previewCard, backupCard);
+        return wrapContentPage(page);
+    }
+
+    private static void playSectionIn(Node node) {
+        if (node == null) {
+            return;
+        }
+        node.setOpacity(0);
+        FadeTransition ft = new FadeTransition(Duration.millis(240), node);
+        ft.setFromValue(0);
+        ft.setToValue(1);
+        ft.play();
+    }
+
+    /** 进入内容更新页：回填当前游戏下拉，并刷新冲突检查与备份列表。 */
+    private void refreshUpdatesPage() {
+        if (updGameBox == null) {
+            return;
+        }
+        List<GameEntry> games = GameScanner.scan();
+        String keep = updGameId;
+        final String prevKeep = keep;
+        if (prevKeep == null || games.stream().noneMatch(g -> g.id().equals(prevKeep))) {
+            String fallback = currentGameId;
+            boolean fallbackOk = fallback != null && games.stream().anyMatch(g -> g.id().equals(fallback));
+            keep = fallbackOk ? fallback : (games.isEmpty() ? null : games.get(0).id());
+        }
+        updBoxSyncing = true;
+        try {
+            updGameBox.getItems().setAll(games.stream().map(GameEntry::id).toList());
+            if (keep == null) {
+                updGameBox.getSelectionModel().clearSelection();
+            } else {
+                updGameBox.setValue(keep);
+            }
+        } finally {
+            updBoxSyncing = false;
+        }
+        boolean changed = !java.util.Objects.equals(keep, updGameId);
+        updGameId = keep;
+        if (changed) {
+            updItems = List.of();
+            updSummaryText = null;
+            updCheckedOnce = false;
+        }
+        refreshUpdatesUi();
+        refreshConflictsAsync();
+        refreshBackupsAsync();
+    }
+
+    private static String updRowKey(ContentUpdater.UpdateInfo info) {
+        return info.source() + "|" + (info.projectId() == null ? "" : info.projectId()) + "|"
+                + (info.installedEntryName() == null ? "" : info.installedEntryName());
+    }
+
+    private static String updateDetailText(ContentUpdater.UpdateInfo info) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(info.source() == ContentUpdater.Source.CURSEFORGE ? "CurseForge" : "Modrinth");
+        String installed = info.installedLabel();
+        sb.append(" · 已装 ").append(installed == null || installed.isBlank() ? "旧版本" : installed);
+        if (info.hasUpdate()) {
+            String latest = info.latestLabel();
+            sb.append(" → 最新 ").append(latest == null || latest.isBlank() ? "新版本" : latest);
+            if (info.latestSize() > 0) {
+                sb.append(" · ").append(humanSize(info.latestSize()));
+            }
+        }
+        if (info.installedActualName() != null && !info.installedActualName().isBlank()) {
+            sb.append(" · 文件 ").append(info.installedActualName());
+        }
+        return sb.toString();
+    }
+
+    private int countUpdatable() {
+        int n = 0;
+        for (ContentUpdater.UpdateInfo info : updItems) {
+            if (info.hasUpdate()) {
+                n++;
+            }
+        }
+        return n;
+    }
+
+    private void refreshUpdatesUi() {
+        if (updListBox == null) {
+            return;
+        }
+        updListBox.getChildren().clear();
+        updRowByKey.clear();
+        if (updGameId == null) {
+            if (updSummaryLabel != null) {
+                updSummaryLabel.setText("还没有游戏：先在「游戏列表」安装一个，或在上面选一个游戏。");
+            }
+            if (updUpdateAllBtn != null) {
+                updUpdateAllBtn.setDisable(true);
+            }
+            updListBox.getChildren().add(updHintRow(Icons.WARN, "没有可检查的游戏。"));
+            return;
+        }
+        List<ContentUpdater.UpdateInfo> visible = new ArrayList<>();
+        for (ContentUpdater.UpdateInfo info : updItems) {
+            if (info.hasUpdate() || (info.note() != null && !info.note().isBlank())) {
+                visible.add(info);
+            }
+        }
+        if (!updCheckedOnce) {
+            if (updSummaryLabel != null) {
+                updSummaryLabel.setText("还没有检查。点右上角「检查更新」，会逐个查询已装模组的最新版本。");
+            }
+        } else if (updSummaryText != null && updSummaryLabel != null) {
+            updSummaryLabel.setText(updSummaryText);
+        }
+        if (visible.isEmpty()) {
+            if (updUpdateAllBtn != null) {
+                updUpdateAllBtn.setDisable(true);
+            }
+            if (updCheckedOnce) {
+                updListBox.getChildren().add(updHintRow(Icons.CHECK, "可检查的模组都已是最新版本，没有待更新的内容。"));
+            } else {
+                updListBox.getChildren().add(updHintRow(Icons.NAV_UPDATE,
+                        "点「检查更新」开始检查；检查前不会联网。"));
+            }
+            return;
+        }
+        boolean anyUpdatable = false;
+        int i = 0;
+        for (ContentUpdater.UpdateInfo info : visible) {
+            if (info.hasUpdate()) {
+                anyUpdatable = true;
+            }
+            UpdRowCtl ctl = buildUpdateRow(info);
+            updRowByKey.put(updRowKey(info), ctl);
+            updListBox.getChildren().add(ctl.row);
+            if (i < 8) {
+                playRowIn(ctl.row, i * 25);
+            }
+            i++;
+        }
+        if (updUpdateAllBtn != null) {
+            updUpdateAllBtn.setDisable(!anyUpdatable || updUpdatingAll);
+        }
+    }
+
+    private UpdRowCtl buildUpdateRow(ContentUpdater.UpdateInfo info) {
+        HBox row = new HBox(12);
+        row.getStyleClass().addAll("upd-row");
+        row.setAlignment(Pos.CENTER_LEFT);
+
+        Node icon = contentIcon("mod.png", 24);
+        VBox main = new VBox(4);
+        HBox.setHgrow(main, Priority.ALWAYS);
+        main.setMinWidth(0);
+        Label name = new Label(info.title() == null || info.title().isBlank() ? "未命名模组" : info.title());
+        name.getStyleClass().add("queue-name");
+        Label badge = new Label(info.source() == ContentUpdater.Source.CURSEFORGE ? "CurseForge" : "Modrinth");
+        badge.getStyleClass().addAll("type-badge", "upd-badge");
+        badge.setMinWidth(Region.USE_PREF_SIZE);
+        HBox titleLine = new HBox(8, name, badge);
+        titleLine.setAlignment(Pos.CENTER_LEFT);
+        Label sub = new Label(updateDetailText(info));
+        sub.getStyleClass().add("queue-sub");
+        sub.setWrapText(true);
+        Label note = new Label(info.note() == null ? "" : info.note());
+        note.getStyleClass().add("upd-note");
+        note.setWrapText(true);
+        boolean hasNote = info.note() != null && !info.note().isBlank();
+        note.setVisible(hasNote);
+        note.setManaged(hasNote);
+
+        StackPane track = new StackPane();
+        track.setAlignment(Pos.CENTER_LEFT);
+        track.getStyleClass().addAll("queue-progress", "queue-bar", "upd-track");
+        track.setPrefHeight(6);
+        track.setMinHeight(6);
+        track.setMaxHeight(6);
+        track.setMaxWidth(Double.MAX_VALUE);
+        Region fill = new Region();
+        fill.setMinWidth(0);
+        fill.setMaxWidth(Region.USE_PREF_SIZE);
+        fill.getStyleClass().add("queue-progress-fill");
+        fill.prefHeightProperty().bind(track.heightProperty());
+        SimpleDoubleProperty ratio = new SimpleDoubleProperty(0.0);
+        fill.prefWidthProperty().bind(track.widthProperty().multiply(ratio));
+        track.getChildren().add(fill);
+        track.setVisible(false);
+        track.setManaged(false);
+        main.getChildren().addAll(titleLine, sub, note, track);
+
+        Button btn = dlcAction(Icons.NAV_UPDATE, "更新", e -> startSingleUpdate(info),
+                "dlc-btn-soft", "upd-apply");
+        if (!info.hasUpdate()) {
+            btn.setVisible(false);
+            btn.setManaged(false);
+        }
+        row.getChildren().addAll(icon, main, btn);
+        return new UpdRowCtl(info, row, track, fill, ratio, sub, note, btn);
+    }
+
+    private static void setUpdRowRunning(UpdRowCtl ctl, boolean running) {
+        if (ctl == null) {
+            return;
+        }
+        ctl.track.setVisible(running);
+        ctl.track.setManaged(running);
+        ctl.btn.setDisable(running);
+        if (running) {
+            ctl.ratio.set(0.0);
+            dlcSetBtnText(ctl.btn, "更新中…");
+        } else {
+            dlcSetBtnText(ctl.btn, "更新");
+        }
+    }
+
+    private static void markUpdRowDone(UpdRowCtl ctl) {
+        if (ctl == null) {
+            return;
+        }
+        dlcSetBtnText(ctl.btn, "已更新");
+        ctl.btn.setDisable(true);
+        ctl.ratio.set(1.0);
+    }
+
+    private void startCheckUpdates(boolean announce) {
+        if (updChecking) {
+            return;
+        }
+        String gameId = updGameId;
+        if (gameId == null) {
+            toast("先选一个有游戏的版本");
+            return;
+        }
+        updChecking = true;
+        if (updCheckBtn != null) {
+            updCheckBtn.setDisable(true);
+            dlcSetBtnText(updCheckBtn, "检查中…");
+        }
+        if (updSummaryLabel != null) {
+            updSummaryLabel.setText("正在检查已装模组的更新（逐个查 Modrinth / CurseForge）…");
+        }
+        Thread t = new Thread(() -> {
+            ContentUpdater.CheckResult res = ContentUpdater.check(gameId);
+            Platform.runLater(() -> {
+                updChecking = false;
+                if (updCheckBtn != null) {
+                    updCheckBtn.setDisable(false);
+                    dlcSetBtnText(updCheckBtn, "检查更新");
+                }
+                if (!java.util.Objects.equals(gameId, updGameId)) {
+                    return;   // 检查期间换了游戏：结果作废
+                }
+                updItems = res.items();
+                updCheckedOnce = true;
+                int updatable = countUpdatable();
+                updSummaryText = "发现 " + updatable + " 个可更新 · 已是最新 " + res.upToDate()
+                        + " 个 · 未查成 " + res.failed() + " 个";
+                refreshUpdatesUi();
+                playSectionIn(updListBox);
+                if (announce) {
+                    toast(updatable > 0 ? "有 " + updatable + " 个内容可以更新" : "没有发现可更新的内容");
+                }
+            });
+        }, "gbl-upd-check");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** 删掉一条已成功更新的条目（本地列表），并重算「发现 N 个可更新」的数字。 */
+    private void removeUpdItem(ContentUpdater.UpdateInfo info) {
+        List<ContentUpdater.UpdateInfo> next = new ArrayList<>();
+        for (ContentUpdater.UpdateInfo it : updItems) {
+            if (it != info) {
+                next.add(it);
+            }
+        }
+        updItems = next;
+        if (updSummaryText != null) {
+            updSummaryText = updSummaryText.replaceFirst("发现 \\d+ 个可更新", "发现 " + countUpdatable() + " 个可更新");
+        }
+        refreshUpdatesUi();
+    }
+
+    private void startSingleUpdate(ContentUpdater.UpdateInfo info) {
+        if (updUpdatingAll) {
+            toast("正在全部更新中，等这一轮跑完");
+            return;
+        }
+        if (updSingleBusy) {
+            toast("上一条还在更新，等它完成");
+            return;
+        }
+        if (info == null || !info.hasUpdate()) {
+            return;
+        }
+        String gameId = updGameId;
+        if (gameId == null) {
+            return;
+        }
+        updSingleBusy = true;
+        UpdRowCtl ctl = updRowByKey.get(updRowKey(info));
+        setUpdRowRunning(ctl, true);
+        if (updSummaryLabel != null) {
+            updSummaryLabel.setText("正在更新「" + info.title() + "」…");
+        }
+        Thread t = new Thread(() -> {
+            String failure = null;
+            try {
+                Path out = ContentUpdater.apply(gameId, info, new AtomicBoolean(false), (done, total) -> {
+                    double ratio = total > 0
+                            ? Math.max(0.0, Math.min(1.0, (double) done / (double) total)) : 0.0;
+                    Platform.runLater(() -> {
+                        if (ctl != null) {
+                            ctl.ratio.set(ratio);
+                        }
+                    });
+                });
+                if (out == null) {
+                    failure = "更新被取消了";
+                }
+            } catch (IOException | RuntimeException ex) {
+                failure = ex.getMessage() == null || ex.getMessage().isBlank()
+                        ? ex.getClass().getSimpleName() : ex.getMessage();
+            }
+            final String err = failure;
+            Platform.runLater(() -> {
+                updSingleBusy = false;
+                if (err == null) {
+                    toast("「" + info.title() + "」已更新"
+                            + (info.latestLabel() == null || info.latestLabel().isBlank()
+                                    ? "" : "到 " + info.latestLabel()));
+                    removeUpdItem(info);
+                    refreshModCenter();
+                    refreshGameManage();
+                    refreshBackupsAsync();
+                    refreshConflictsAsync();
+                } else {
+                    setUpdRowRunning(ctl, false);
+                    toast("更新失败：" + err);
+                    if (updSummaryLabel != null) {
+                        updSummaryLabel.setText("更新「" + info.title() + "」失败：" + err);
+                    }
+                }
+            });
+        }, "gbl-upd-apply");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private void startUpdateAll() {
+        if (updUpdatingAll || updSingleBusy) {
+            toast("正在更新中，等这一轮跑完");
+            return;
+        }
+        String gameId = updGameId;
+        if (gameId == null) {
+            return;
+        }
+        List<ContentUpdater.UpdateInfo> todo = new ArrayList<>();
+        List<UpdRowCtl> ctls = new ArrayList<>();
+        for (ContentUpdater.UpdateInfo info : updItems) {
+            if (info.hasUpdate()) {
+                todo.add(info);
+                ctls.add(updRowByKey.get(updRowKey(info)));
+            }
+        }
+        if (todo.isEmpty()) {
+            toast("没有可更新的内容");
+            return;
+        }
+        updUpdatingAll = true;
+        if (updUpdateAllBtn != null) {
+            updUpdateAllBtn.setDisable(true);
+            dlcSetBtnText(updUpdateAllBtn, "更新中…");
+        }
+        if (updCheckBtn != null) {
+            updCheckBtn.setDisable(true);
+        }
+        Thread t = new Thread(() -> {
+            Set<ContentUpdater.UpdateInfo> succeeded =
+                    Collections.newSetFromMap(new IdentityHashMap<>());
+            List<String> errs = new ArrayList<>();
+            for (int i = 0; i < todo.size(); i++) {
+                final ContentUpdater.UpdateInfo info = todo.get(i);
+                final UpdRowCtl ctl = ctls.get(i);
+                final int cur = i + 1;
+                final int totalCount = todo.size();
+                Platform.runLater(() -> {
+                    setUpdRowRunning(ctl, true);
+                    if (updSummaryLabel != null) {
+                        updSummaryLabel.setText("正在更新 " + cur + " / " + totalCount + "：「" + info.title() + "」");
+                    }
+                });
+                try {
+                    Path out = ContentUpdater.apply(gameId, info, new AtomicBoolean(false), (done, total) -> {
+                        double ratio = total > 0
+                                ? Math.max(0.0, Math.min(1.0, (double) done / (double) total)) : 0.0;
+                        Platform.runLater(() -> {
+                            if (ctl != null) {
+                                ctl.ratio.set(ratio);
+                            }
+                        });
+                    });
+                    if (out == null) {
+                        errs.add("「" + info.title() + "」被取消");
+                        Platform.runLater(() -> setUpdRowRunning(ctl, false));
+                    } else {
+                        succeeded.add(info);
+                        Platform.runLater(() -> {
+                            setUpdRowRunning(ctl, false);
+                            markUpdRowDone(ctl);
+                        });
+                    }
+                } catch (IOException | RuntimeException ex) {
+                    String msg = ex.getMessage() == null || ex.getMessage().isBlank()
+                            ? ex.getClass().getSimpleName() : ex.getMessage();
+                    errs.add("「" + info.title() + "」" + msg);
+                    Platform.runLater(() -> setUpdRowRunning(ctl, false));
+                }
+            }
+            final int okCount = succeeded.size();
+            final List<String> errFinal = new ArrayList<>(errs);
+            Platform.runLater(() -> {
+                updUpdatingAll = false;
+                if (updUpdateAllBtn != null) {
+                    dlcSetBtnText(updUpdateAllBtn, "全部更新");
+                    updUpdateAllBtn.setDisable(false);
+                }
+                if (updCheckBtn != null) {
+                    updCheckBtn.setDisable(false);
+                }
+                List<ContentUpdater.UpdateInfo> remain = new ArrayList<>();
+                for (ContentUpdater.UpdateInfo info : updItems) {
+                    if (!succeeded.contains(info)) {
+                        remain.add(info);
+                    }
+                }
+                updItems = remain;
+                if (errFinal.isEmpty()) {
+                    updSummaryText = "本轮已更新 " + okCount + " 项。再点「检查更新」可复查是否还有新版本。";
+                } else {
+                    updSummaryText = "本轮更新成功 " + okCount + " 项，失败 " + errFinal.size()
+                            + " 项：" + errFinal.get(0)
+                            + (errFinal.size() > 1 ? "（等 " + errFinal.size() + " 项）" : "");
+                }
+                refreshUpdatesUi();
+                refreshBackupsAsync();
+                refreshConflictsAsync();
+                refreshModCenter();
+                refreshGameManage();
+                toast("全部更新完成：成功 " + okCount + " 项"
+                        + (errFinal.isEmpty() ? "" : "，失败 " + errFinal.size() + " 项"));
+            });
+        }, "gbl-upd-apply-all");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    // ------------------------------------------------------------------ 内容更新：冲突 / 备份 / 预览
+
+    private static HBox updHintRow(String iconData, String text, String... extra) {
+        SVGPath ic = Icons.create(iconData, 16);
+        ic.getStyleClass().add("upd-hint-icon");
+        Label label = new Label(text);
+        label.getStyleClass().add("upd-hint-text");
+        label.setWrapText(true);
+        HBox.setHgrow(label, Priority.ALWAYS);
+        label.setMaxWidth(Double.MAX_VALUE);
+        HBox row = new HBox(8, ic, label);
+        row.setAlignment(Pos.TOP_LEFT);
+        row.getStyleClass().add("upd-hint-row");
+        if (extra != null && extra.length > 0) {
+            row.getStyleClass().addAll(extra);
+        }
+        return row;
+    }
+
+    private void refreshConflictsAsync() {
+        if (updConflictBox == null) {
+            return;
+        }
+        String gameId = updGameId;
+        updConflictBox.getChildren().setAll(updHintRow(Icons.RETRY,
+                gameId == null ? "没有可检查的游戏。" : "正在检查冲突与缺失前置…"));
+        if (gameId == null) {
+            return;
+        }
+        Thread t = new Thread(() -> {
+            List<String> problems;
+            try {
+                problems = com.mclauncher.ModValidator.validate(gameId);
+            } catch (RuntimeException ex) {
+                problems = new ArrayList<>();
+                problems.add("检查冲突时出错：" + (ex.getMessage() == null
+                        ? ex.getClass().getSimpleName() : ex.getMessage()));
+            }
+            final List<String> list = problems;
+            Platform.runLater(() -> {
+                if (!java.util.Objects.equals(gameId, updGameId) || updConflictBox == null) {
+                    return;
+                }
+                updConflictBox.getChildren().clear();
+                if (list.isEmpty()) {
+                    updConflictBox.getChildren().add(updHintRow(Icons.CHECK,
+                            "没有发现冲突或缺失前置，当前已装模组可以正常加载。"));
+                    playRowIn(updConflictBox, 0);
+                } else {
+                    Label head = new Label("发现 " + list.size() + " 个问题：");
+                    head.getStyleClass().add("upd-problem-head");
+                    updConflictBox.getChildren().add(head);
+                    int i = 0;
+                    for (String p : list) {
+                        HBox line = updHintRow(Icons.WARN, p, "upd-problem");
+                        updConflictBox.getChildren().add(line);
+                        if (i < 8) {
+                            playRowIn(line, i * 30);
+                        }
+                        i++;
+                    }
+                }
+            });
+        }, "gbl-upd-conflict");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private void refreshBackupsAsync() {
+        if (updBackupBox == null) {
+            return;
+        }
+        String gameId = updGameId;
+        if (gameId == null) {
+            updBackupBox.getChildren().setAll(updHintRow(Icons.WARN, "没有游戏，暂无备份。"));
+            return;
+        }
+        Thread t = new Thread(() -> {
+            List<ContentUpdater.Backup> backups = ContentUpdater.listBackups(gameId);
+            Platform.runLater(() -> {
+                if (!java.util.Objects.equals(gameId, updGameId) || updBackupBox == null) {
+                    return;
+                }
+                updBackupBox.getChildren().clear();
+                if (backups.isEmpty()) {
+                    updBackupBox.getChildren().add(updHintRow(Icons.CHECK,
+                            "还没有更新备份。每次更新前会自动留一份，更新后可以在这里回滚。"));
+                    return;
+                }
+                Label head = new Label("可回滚备份 " + backups.size() + " 条（新的在前）：");
+                head.getStyleClass().add("upd-problem-head");
+                updBackupBox.getChildren().add(head);
+                int i = 0;
+                for (ContentUpdater.Backup bk : backups) {
+                    HBox line = buildBackupRow(gameId, bk);
+                    updBackupBox.getChildren().add(line);
+                    if (i < 8) {
+                        playRowIn(line, i * 30);
+                    }
+                    i++;
+                }
+            });
+        }, "gbl-upd-backups");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private HBox buildBackupRow(String gameId, ContentUpdater.Backup bk) {
+        Node icon = contentIcon("mod.png", 20);
+        Label title = new Label(bk.title() == null || bk.title().isBlank() ? "未命名模组" : bk.title());
+        title.getStyleClass().add("queue-name");
+        String from = bk.fromLabel() == null || bk.fromLabel().isBlank() ? "旧版本" : bk.fromLabel();
+        String to = bk.toLabel() == null || bk.toLabel().isBlank() ? "新版本" : bk.toLabel();
+        String time = bk.backupAt() == null ? "" : bk.backupAt().replace("T", " ").replace("Z", "");
+        if (time.length() > 19) {
+            time = time.substring(0, 19);
+        }
+        Label detail = new Label("已从 " + from + " 更新到 " + to + (time.isBlank() ? "" : " · " + time));
+        detail.getStyleClass().add("queue-sub");
+        detail.setWrapText(true);
+        VBox text = new VBox(3, title, detail);
+        HBox.setHgrow(text, Priority.ALWAYS);
+        text.setMinWidth(0);
+        Button rollback = dlcAction(Icons.RETRY, "回滚", null, "dlc-btn-soft");
+        rollback.setOnAction(e -> rollbackBackup(gameId, bk, rollback));
+        HBox line = new HBox(10, icon, text, rollback);
+        line.setAlignment(Pos.CENTER_LEFT);
+        line.getStyleClass().add("upd-backup-row");
+        return line;
+    }
+
+    private void rollbackBackup(String gameId, ContentUpdater.Backup bk, Button btn) {
+        if (btn != null) {
+            btn.setDisable(true);
+            dlcSetBtnText(btn, "回滚中…");
+        }
+        Thread t = new Thread(() -> {
+            String err = null;
+            Path restored = null;
+            try {
+                restored = ContentUpdater.rollback(gameId, bk);
+            } catch (IOException | RuntimeException ex) {
+                err = ex.getMessage() == null || ex.getMessage().isBlank()
+                        ? ex.getClass().getSimpleName() : ex.getMessage();
+            }
+            final String errF = err;
+            final Path restoredF = restored;
+            Platform.runLater(() -> {
+                if (errF == null) {
+                    String from = bk.fromLabel() == null || bk.fromLabel().isBlank() ? "旧版本" : bk.fromLabel();
+                    toast("「" + bk.title() + "」已回滚到 " + from);
+                    System.out.println("[update] 已回滚：" + restoredF);
+                    refreshBackupsAsync();
+                    refreshConflictsAsync();
+                    refreshModCenter();
+                    refreshGameManage();
+                } else {
+                    if (btn != null) {
+                        btn.setDisable(false);
+                        dlcSetBtnText(btn, "回滚");
+                    }
+                    toast("回滚失败：" + errF);
+                }
+            });
+        }, "gbl-upd-rollback");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private void choosePreviewFiles() {
+        FileChooser chooser = new FileChooser();
+        chooser.setTitle("选择本地模组文件预览冲突（可多选）");
+        chooser.getExtensionFilters().addAll(
+                new FileChooser.ExtensionFilter("模组 jar", "*.jar"),
+                new FileChooser.ExtensionFilter("所有文件", "*.*"));
+        javafx.stage.Window owner = updPreviewBtn != null && updPreviewBtn.getScene() != null
+                ? updPreviewBtn.getScene().getWindow() : stage;
+        List<java.io.File> picked = chooser.showOpenMultipleDialog(owner);
+        if (picked == null || picked.isEmpty()) {
+            return;
+        }
+        List<Path> files = new ArrayList<>();
+        for (java.io.File f : picked) {
+            if (f != null) {
+                files.add(f.toPath());
+            }
+        }
+        if (files.isEmpty()) {
+            return;
+        }
+        if (updPreviewBox != null) {
+            updPreviewBox.getChildren().setAll(updHintRow(Icons.RETRY, "正在比对已装模组（只读预览，不写盘、不安装）…"));
+        }
+        Thread t = new Thread(() -> {
+            List<ContentUpdater.PreviewItem> items = ContentUpdater.previewLocal(files);
+            Platform.runLater(() -> showPreviewItems(items));
+        }, "gbl-upd-preview");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private void showPreviewItems(List<ContentUpdater.PreviewItem> items) {
+        if (updPreviewBox == null) {
+            return;
+        }
+        updPreviewBox.getChildren().clear();
+        if (items == null || items.isEmpty()) {
+            updPreviewBox.getChildren().add(updHintRow(Icons.WARN, "没有可预览的文件。"));
+            return;
+        }
+        Label head = new Label("预览结果（" + items.size() + " 个文件）——仅预览，尚未写入 mods：");
+        head.getStyleClass().add("upd-problem-head");
+        updPreviewBox.getChildren().add(head);
+        int i = 0;
+        for (ContentUpdater.PreviewItem it : items) {
+            String actionText = it.action() == null ? "" : it.action();
+            boolean attention = actionText.contains("冲突") || actionText.contains("覆盖")
+                    || actionText.contains("重复") || actionText.contains("新增（读不出");
+            VBox text = new VBox(3);
+            Label name = new Label((it.name() == null ? "未命名文件" : it.name())
+                    + (it.modId() == null || it.modId().isBlank() ? "" : "  [" + it.modId() + "]"));
+            name.getStyleClass().add("queue-name");
+            Label action = new Label(actionText);
+            action.getStyleClass().addAll("upd-action-badge", attention ? "danger" : "ok");
+            HBox titleLine = new HBox(8, name, action);
+            titleLine.setAlignment(Pos.CENTER_LEFT);
+            Label detail = new Label(it.detail() == null ? "" : it.detail());
+            detail.getStyleClass().add("queue-sub");
+            detail.setWrapText(true);
+            text.getChildren().addAll(titleLine, detail);
+            HBox.setHgrow(text, Priority.ALWAYS);
+            text.setMinWidth(0);
+            HBox line = new HBox(10, contentIcon("mod.png", 18), text);
+            line.setAlignment(Pos.TOP_LEFT);
+            line.getStyleClass().add("upd-preview-row");
+            updPreviewBox.getChildren().add(line);
+            if (i < 10) {
+                playRowIn(line, i * 25);
+            }
+            i++;
+        }
     }
 
     private static HBox dialogLine(String key, String value) {
@@ -8476,9 +10743,8 @@ public final class ShellView implements UpdateController.UpdateUi {
         if (GameDownloader.installed(id)) {
             installChainAfterMc(id, loader, loaderVer);
         } else {
-            toast(id + " 开始下载（进度见下载队列）");
-            GameDownloader.DEFAULT.submit(id, installVersion.kind(), installVersion.shown(),
-                    installVersion.url());
+            toast(id + " 开始下载（进度见下载中心）");
+            submitGameDownload(id, installVersion.kind(), installVersion.shown(), installVersion.url());
             pollMcDownload(id, loader, loaderVer);
         }
     }
@@ -9877,10 +12143,14 @@ public final class ShellView implements UpdateController.UpdateUi {
 
     /** 下载源下拉切档：落设置、即时生效（Mirror 每次都现读，不用重启）。 */
     private void switchDownloadSource() {
+        if (sourceUiSync) {
+            return;
+        }
         int at = modSourceBox.getSelectionModel().getSelectedIndex();
         SettingsStore.DownloadSource source = SettingsStore.DownloadSource.values()
                 [Math.max(0, Math.min(at, SettingsStore.DownloadSource.values().length - 1))];
         settings = settings.withDownloadSource(source);
+        SettingsStore.publish(settings);
         commitSettings();
         toast("下载源已切换到「" + source.label() + "」");
         // 0.8.8 R-08/Q4：换源后加载器版本可能不同，清全部缓存 + guard 并重拉一次
@@ -13710,7 +15980,7 @@ public final class ShellView implements UpdateController.UpdateUi {
             }
         }
         if (failures.size() > shown) {
-            toast("另有 " + (failures.size() - shown) + " 个前置失败，详见下载队列");
+            toast("另有 " + (failures.size() - shown) + " 个前置失败，详见下载中心");
         }
     }
 
@@ -17166,10 +19436,14 @@ public final class ShellView implements UpdateController.UpdateUi {
                         .toList());
         box.getSelectionModel().select(settings.downloadSource().ordinal());
         box.setOnAction(e -> {
+            if (sourceUiSync) {
+                return;
+            }
             SettingsStore.DownloadSource source = SettingsStore.DownloadSource.values()
                     [Math.max(0, Math.min(box.getSelectionModel().getSelectedIndex(),
                             SettingsStore.DownloadSource.values().length - 1))];
             settings = settings.withDownloadSource(source);
+            SettingsStore.publish(settings);
             // 两处下拉保持同步：设置在设置页切了源，「下载」页的 modSourceBox 也跟着变
             if (modSourceBox != null) {
                 modSourceBox.getSelectionModel().select(source.ordinal());
@@ -17455,6 +19729,8 @@ public final class ShellView implements UpdateController.UpdateUi {
 
     private void flushSettings() {
         boolean saved = settings.save();
+        // 1.7：落盘后把新实例同步给服务层——BandwidthLimit / ProxyRoute 下一步读到的就是刚改的值
+        SettingsStore.publish(settings);
         setStatusClass(saved ? "chip-accent" : "chip-error",
                 saved ? "已保存" : "保存失败");
     }
