@@ -454,6 +454,7 @@ public final class FileFetch {
                 if (cancelled != null && cancelled.get()) {
                     return fail("下载已取消");
                 }
+                com.mclauncher.turbo.BandwidthLimit.throttle(n);   // 1.7 下载中心：全局限速
                 out.write(buffer, 0, n);
                 if (d512 != null) {
                     d512.update(buffer, 0, n);
@@ -911,6 +912,7 @@ public final class FileFetch {
                         if ((cancelled != null && cancelled.get()) || ctx.slowAbort.get()) {
                             return SegResult.FAIL;
                         }
+                        com.mclauncher.turbo.BandwidthLimit.throttle(n);   // 1.7 下载中心：全局限速
                         out.write(buffer, 0, n);
                         segBytes += n;
                         long nd = done.addAndGet(n);
@@ -998,6 +1000,7 @@ public final class FileFetch {
                     if (cancelled != null && cancelled.get()) {
                         return fail("下载已取消");
                     }
+                    com.mclauncher.turbo.BandwidthLimit.throttle(n);   // 1.7 下载中心：全局限速
                     out.write(buffer, 0, n);
                     if (d512 != null) {
                         d512.update(buffer, 0, n);
