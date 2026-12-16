@@ -13,10 +13,10 @@ import java.nio.file.Path;
 public class LauncherApp extends Application {
 
     /** 版本号。界面状态栏与打包脚本的 APP_VERSION 都以此为准，改版本只改这一处。 */
-    public static final String VERSION = "1.7";
+    public static final String VERSION = "1.7.1";
 
     /** 构建批次号。用于自动更新判断新旧，用户无需关心。 */
-    public static final String BUILD = "1.7";
+    public static final String BUILD = "1.7.1";
 
     /** 界面展示版本号：带 v 前缀的完整版本号（如 v1.0.1），窗口标题与状态栏都用它。 */
     public static final String DISPLAY_VERSION = "v" + VERSION;
@@ -588,6 +588,9 @@ public class LauncherApp extends Application {
      *  + 内容更新与冲突检测（已装模组检查更新 / 一键更新与回滚 / 安装前预览）。独立真实字符串常量，勿改。 */
     public static final String FP_1_7 = "GBL 1.7 下载中心2.0·暂停继续重试限速代理诊断·内容更新冲突检测";
     static { System.err.println("[app] " + FP_1_7); }
+    /** 1.7.1：去掉「内容更新与冲突检测」页，保留下载中心 2.0（全局队列 / 暂停继续重试 / 限速 / HTTP·SOCKS5 代理与网络诊断 / 镜像测速 / 残段清理）。独立真实字符串常量（进 class 常量池），历史指纹一条不删不改。勿改这串字。 */
+    public static final String FP_1_7_1 = "GBL 1.7.1 下载中心2.0·暂停继续重试限速代理诊断";
+    static { System.err.println("[app] " + FP_1_7_1); }
 
     private static final double MIN_WIDTH = 680;
     private static final double MIN_HEIGHT = 460;
