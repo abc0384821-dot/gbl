@@ -174,6 +174,11 @@ public final class ProxyRoute {
         if (!isOverseas(url)) {
             return Proxy.NO_PROXY;
         }
+        // 1.7 下载中心：设置里手动指定的代理 / 直连优先于自动选路（每次都现读，设置一改即生效）
+        Decision manual = manualDecision();
+        if (manual != null) {
+            return manual.proxy;
+        }
         Decision d = decision;
         if (d != null) {
             return d.proxy;
@@ -297,6 +302,10 @@ public final class ProxyRoute {
     public static String describe() {
         Decision d = decision;
         if (d == null) {
+            Decision m = manualDecision();
+            if (m != null) {
+                return m.label;
+            }
             return "未探测";
         }
         if (d.proxy == Proxy.NO_PROXY) {
@@ -411,6 +420,82 @@ public final class ProxyRoute {
         return String.format(Locale.ROOT, "%.0f KB/s", bytesPerSec / 1024.0);
     }
 
+    /**
+     * 1.7 下载中心：读设置页（下载中心）里的手动代理配置。
+     *
+     * <p>返回 null 表示处于「自动」或配置不完整（继续走原来的自动选路）；返回 DIRECT 的
+     * {@link Proxy#NO_PROXY} 表示用户明确要求直连。SOCKS5 通过 {@link Socks5Bridge} 在本机
+     * 转成 HTTP 代理，让 HttpClient 与 HttpURLConnection 两条路径都能真正走 SOCKS5。
+     */
+    private static Decision manualDecision() {
+        SettingsStore s;
+        try {
+            s = SettingsStore.get();
+        } catch (RuntimeException ex) {
+            return null;
+        }
+        SettingsStore.ProxyMode mode = s.proxyMode();
+        if (mode == null || mode == SettingsStore.ProxyMode.AUTO) {
+            return null;
+        }
+        if (mode == SettingsStore.ProxyMode.DIRECT) {
+            return new Decision(Proxy.NO_PROXY, 0L, 0L, "直连（下载中心手动指定）");
+        }
+        String raw = s.proxyHostPort();
+        if (raw == null || raw.isBlank()) {
+            return null;   // 没填地址：当自动处理，别把下载打死
+        }
+        String[] hp = splitHostPort(raw);
+        if (hp == null) {
+            return null;
+        }
+        String host = hp[0];
+        int port;
+        try {
+            port = Integer.parseInt(hp[1]);
+        } catch (NumberFormatException ex) {
+            return null;
+        }
+        if (port <= 0 || port > 65535) {
+            return null;
+        }
+        if (mode == SettingsStore.ProxyMode.HTTP) {
+            Proxy p = new Proxy(Proxy.Type.HTTP, InetSocketAddress.createUnresolved(host, port));
+            return new Decision(p, 0L, 0L, "HTTP 代理 " + host + ":" + port + "（手动）");
+        }
+        // SOCKS5：经本机 HTTP→SOCKS5 桥接，保证两条 HTTP 栈都走它
+        try {
+            int local = Socks5Bridge.ensure(host, port);
+            Proxy p = new Proxy(Proxy.Type.HTTP,
+                    InetSocketAddress.createUnresolved("127.0.0.1", local));
+            return new Decision(p, 0L, 0L, "SOCKS5 代理 " + host + ":" + port + "（手动）");
+        } catch (IOException | RuntimeException ex) {
+            System.err.println("[proxy] SOCKS5 本机桥启动失败，回退自动选路: " + ex);
+            return null;
+        }
+    }
+
+    /** 解析 host:port（支持 [IPv6]:port）；格式不对返回 null。 */
+    private static String[] splitHostPort(String raw) {
+        String s = raw.trim();
+        if (s.startsWith("[")) {
+            int end = s.indexOf(']');
+            if (end < 0 || end + 2 > s.length() || s.charAt(end + 1) != ':') {
+                return null;
+            }
+            String host = s.substring(1, end).trim();
+            String p = s.substring(end + 2).trim();
+            return host.isEmpty() || p.isEmpty() ? null : new String[]{host, p};
+        }
+        int idx = s.lastIndexOf(':');
+        if (idx <= 0 || idx == s.length() - 1) {
+            return null;
+        }
+        String host = s.substring(0, idx).trim();
+        String p = s.substring(idx + 1).trim();
+        return host.isEmpty() || p.isEmpty() || p.contains(":") ? null : new String[]{host, p};
+    }
+
     // ---------------------------------------------------------------- 探测
 
     private static Decision discover(String probeUrl) {
@@ -428,6 +513,11 @@ public final class ProxyRoute {
             if (p != null) {
                 return new Decision(p, 0, 0, "代理 " + addressOf(p) + "（手动指定）");
             }
+        }
+        // 1.7：下载中心里保存的手动代理 / 直连优先于自动探测
+        Decision fromUi = manualDecision();
+        if (fromUi != null) {
+            return fromUi;
         }
         // 2) 候选集合（全部参与竞速，让实测速度说话，而不是谁先被读到）：
         //    Windows 系统代理（Clash 开了「系统代理」模式就会写进注册表 —— HMCL 就是靠它零配置秒下）
