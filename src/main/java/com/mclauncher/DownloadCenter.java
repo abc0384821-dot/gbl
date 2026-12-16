@@ -138,6 +138,8 @@ public final class DownloadCenter {
         QUEUED,
         /** 正在下。 */
         DOWNLOADING,
+        /** 1.7 下载中心：用户暂停（线程停在进度回调里等着，不占新任务并发位）。 */
+        PAUSED,
         /** 下完落盘了。 */
         DONE,
         /** 执行体抛异常（或异常兜底）后收敛到这里，绝不会停在 DOWNLOADING。 */
@@ -277,6 +279,12 @@ public final class DownloadCenter {
         volatile long bps;
         /** 取消是跨线程给的：进度回调每次都要问一句。 */
         final AtomicBoolean cancelled = new AtomicBoolean();
+        /** 1.7 下载中心：暂停标志；进度回调读到它就在原地等 resume / remove。 */
+        volatile boolean paused;
+        /** 1.7：暂停前是否已经在跑（决定 resume 回 DOWNLOADING 还是 QUEUED）。 */
+        volatile boolean pausedFromRunning;
+        /** 1.7：进入暂停的时刻，resume 时把这段时长从整体超时里补回来。 */
+        volatile long pausedAtMs;
         /**
          * 已从队列移除 / 服务已关闭：之后再 emit 也不再打扰界面。
          *
@@ -408,6 +416,10 @@ public final class DownloadCenter {
             return false;
         }
         job.cancelled.set(true);
+        job.paused = false;
+        synchronized (job) {
+            job.notifyAll();    // 1.7：暂停中的线程立刻醒来走取消分支
+        }
         job.state = State.CANCELLED;
         job.note = "已取消安装";
         emit(job);              // 发终态：界面据此收掉这一行
@@ -435,8 +447,137 @@ public final class DownloadCenter {
     public synchronized int active() {
         int n = 0;
         for (Job job : list.values()) {
-            if (job.state == State.QUEUED || job.state == State.DOWNLOADING) {
+            if (job.state == State.QUEUED || job.state == State.DOWNLOADING
+                    || job.state == State.PAUSED) {
                 n++;
+            }
+        }
+        return n;
+    }
+
+    // ------------------------------------------------------------------ 1.7 下载中心：暂停 / 继续 / 重试
+
+    /**
+     * 暂停一个任务。排队的直接挂起；正在下的把状态改成 {@link State#PAUSED} 并让出并发位
+     * （后面的排队项可以先跑），下载线程停在进度回调里，等 {@link #resume} 或 {@link #remove}。
+     */
+    public synchronized boolean pause(String id) {
+        Job job = list.get(id);
+        if (job == null || job.paused) {
+            return false;
+        }
+        if (job.state != State.QUEUED && job.state != State.DOWNLOADING) {
+            return false;
+        }
+        boolean running = job.state == State.DOWNLOADING;
+        job.paused = true;
+        job.pausedFromRunning = running;
+        job.pausedAtMs = System.currentTimeMillis();
+        job.state = State.PAUSED;
+        job.note = running ? "已暂停" : "已暂停（排队中）";
+        emit(job);
+        if (running) {
+            pump();   // 让出的并发位给后面排队的任务
+        }
+        return true;
+    }
+
+    /** 继续一个暂停的任务：恢复原状态（排队中回 QUEUED，下载中回 DOWNLOADING 并唤醒线程）。 */
+    public synchronized boolean resume(String id) {
+        Job job = list.get(id);
+        if (job == null || !job.paused) {
+            return false;
+        }
+        job.paused = false;
+        long now = System.currentTimeMillis();
+        if (job.pausedFromRunning && job.state == State.PAUSED) {
+            job.startedMs += Math.max(0L, now - job.pausedAtMs);   // 暂停时间不计入整体超时
+            job.lastProgressMs = now;
+            job.speedWindowStartMs = 0L;   // 速率窗口重新起算，不把暂停时长算成低速
+            job.speedWindowBytes = job.doneBytes;
+            job.bps = 0L;
+            job.state = State.DOWNLOADING;
+            job.note = "下载中…";
+        } else if (job.state == State.PAUSED) {
+            job.state = State.QUEUED;
+            job.note = "排队中";
+        }
+        synchronized (job) {
+            job.notifyAll();
+        }
+        emit(job);
+        pump();
+        return true;
+    }
+
+    /** 暂停队列里所有排队 / 下载中的任务；返回暂停了几个。 */
+    public synchronized int pauseAll() {
+        int n = 0;
+        for (String id : new ArrayList<>(list.keySet())) {
+            if (pause(id)) {
+                n++;
+            }
+        }
+        return n;
+    }
+
+    /** 继续所有已暂停任务；返回继续了几个。 */
+    public synchronized int resumeAll() {
+        int n = 0;
+        for (String id : new ArrayList<>(list.keySet())) {
+            if (resume(id)) {
+                n++;
+            }
+        }
+        return n;
+    }
+
+    /**
+     * 重试一个失败 / 已取消的任务：把旧的静音移出，用同一份 {@link Work} 重新排一条新任务。
+     * 新 id 由同一套序号生成（界面按列表整体刷新，不会丢行）。
+     *
+     * @return 重试成功（至少一条被重新排队）
+     */
+    public synchronized boolean retry(String id) {
+        Job old = list.get(id);
+        if (old == null || (old.state != State.FAILED && old.state != State.CANCELLED)) {
+            return false;
+        }
+        old.cancelled.set(true);
+        old.paused = false;
+        old.silent = true;
+        synchronized (old) {
+            old.notifyAll();
+        }
+        Future<?> running = old.future;
+        if (running != null) {
+            running.cancel(true);
+        }
+        list.remove(id);
+        String name = old.title == null || old.title.isBlank() ? old.category.label() : old.title;
+        String nid = name + "#" + SEQ.incrementAndGet();
+        Job fresh = new Job(nid, name, old.category, old.icon, old.work);
+        list.put(nid, fresh);
+        jobs = list;
+        if (closed) {
+            fresh.state = State.FAILED;
+            fresh.note = "下载服务已关闭";
+            emit(fresh);
+            return true;
+        }
+        pump();
+        return true;
+    }
+
+    /** 把失败 / 已取消（不在下）的任务从队列里移走；返回移走数量。 */
+    public synchronized int clearFinished() {
+        int n = 0;
+        for (String id : new ArrayList<>(list.keySet())) {
+            Job job = list.get(id);
+            if (job != null && (job.state == State.FAILED || job.state == State.CANCELLED)) {
+                if (remove(id)) {
+                    n++;
+                }
             }
         }
         return n;
@@ -520,6 +661,9 @@ public final class DownloadCenter {
             if (job.cancelled.get()) {
                 throw new CancellationException("已取消：" + job.title);
             }
+            if (job.paused) {
+                awaitResume(job);
+            }
             // 先无条件回写字段、再判断节流：即便这一帧被 150ms 挡掉，
             // 下面 finally 那次 emit 也能带上最新的 done/total，最后一帧进度不会丢。
             job.doneBytes = doneBytes;
@@ -594,7 +738,8 @@ public final class DownloadCenter {
             // 用别的路径提前跳出，状态还停在 QUEUED / DOWNLOADING 就是 0.9.0 的老毛病，
             // 这里强制收敛成 FAILED。
             synchronized (this) {
-                if (job.state == State.QUEUED || job.state == State.DOWNLOADING) {
+                if (job.state == State.QUEUED || job.state == State.DOWNLOADING
+                        || job.state == State.PAUSED) {
                     job.state = State.FAILED;
                     job.note = "任务异常终止（未收到结束信号）";
                 }
@@ -606,6 +751,27 @@ public final class DownloadCenter {
                 job.future = null;
                 pump();              // 空出位置，把后面排队的拉起来
             }
+        }
+    }
+
+    /**
+     * 1.7 下载中心：暂停时把下载线程停在进度回调里（不烧 CPU、不写盘）。
+     * remove() / shutdown 会把 cancelled 置真并 notifyAll，这里醒来后抛 CancellationException。
+     */
+    private static void awaitResume(Job job) {
+        synchronized (job) {
+            while (job.paused && !job.cancelled.get() && !job.silent) {
+                try {
+                    job.wait(500L);
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    job.cancelled.set(true);
+                    break;
+                }
+            }
+        }
+        if (job.cancelled.get()) {
+            throw new CancellationException("已取消：" + job.title);
         }
     }
 
@@ -733,7 +899,12 @@ public final class DownloadCenter {
             boolean changed;
             synchronized (this) {
                 job.cancelled.set(true);
-                changed = job.state == State.QUEUED || job.state == State.DOWNLOADING;
+                job.paused = false;
+                synchronized (job) {
+                    job.notifyAll();
+                }
+                changed = job.state == State.QUEUED || job.state == State.DOWNLOADING
+                        || job.state == State.PAUSED;
                 if (changed) {
                     job.state = State.CANCELLED;
                     job.note = "下载服务已关闭";
