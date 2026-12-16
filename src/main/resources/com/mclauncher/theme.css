@@ -4714,3 +4714,418 @@
 .dark .drop-hint-sub {
     -fx-text-fill: #a7b2c3;
 }
+
+/* ================================================================ 1.7 下载中心 2.0 + 内容更新
+ * 新增页面与组件样式：浅色在前、.dark 成对；不改既有类（.card / .btn-ghost / .queue-* 基础保留，
+ * 仅追加 .dlc-* / .upd-* 以及 queue-paused 状态）。图标填充一律显式给色，不靠继承。 */
+
+/* ---------------------------------------------------------------- 下载中心：统计磁贴 */
+.dlc-stat {
+    -fx-background-color: #ffffff;
+    -fx-background-radius: 14;
+    -fx-border-color: #ebeff5;
+    -fx-border-radius: 14;
+    -fx-border-width: 1;
+    -fx-padding: 10 12 10 12;
+    -fx-min-height: 62;
+}
+.dark .dlc-stat {
+    -fx-background-color: #171d26;
+    -fx-border-color: #262d38;
+}
+.dlc-stat-icon {
+    -fx-background-radius: 10;
+    -fx-min-width: 34;
+    -fx-min-height: 34;
+    -fx-max-width: 34;
+    -fx-max-height: 34;
+}
+.dlc-stat-icon .icon-path { -fx-fill: #475467; }
+.dlc-stat-icon.tone-neutral { -fx-background-color: #eef2f6; }
+.dlc-stat-icon.tone-neutral .icon-path { -fx-fill: #475467; }
+.dlc-stat-icon.tone-green { -fx-background-color: #e7f6ec; }
+.dlc-stat-icon.tone-green .icon-path { -fx-fill: #237a44; }
+.dlc-stat-icon.tone-blue { -fx-background-color: #e8f0fe; }
+.dlc-stat-icon.tone-blue .icon-path { -fx-fill: #2458b8; }
+.dlc-stat-icon.tone-amber { -fx-background-color: #fef3e2; }
+.dlc-stat-icon.tone-amber .icon-path { -fx-fill: #b25e09; }
+.dlc-stat-icon.tone-red { -fx-background-color: #fdeceb; }
+.dlc-stat-icon.tone-red .icon-path { -fx-fill: #b42318; }
+.dlc-stat-value {
+    -fx-text-fill: #101828;
+    -fx-font-size: 20px;
+    -fx-font-weight: bold;
+}
+.dlc-stat-label {
+    -fx-text-fill: #667085;
+    -fx-font-size: 11.5px;
+}
+.dark .dlc-stat-icon.tone-neutral { -fx-background-color: #232d39; }
+.dark .dlc-stat-icon.tone-neutral .icon-path { -fx-fill: #b6c2d0; }
+.dark .dlc-stat-icon.tone-green { -fx-background-color: #1c3326; }
+.dark .dlc-stat-icon.tone-green .icon-path { -fx-fill: #6fd39a; }
+.dark .dlc-stat-icon.tone-blue { -fx-background-color: #1b2a44; }
+.dark .dlc-stat-icon.tone-blue .icon-path { -fx-fill: #8ab6ff; }
+.dark .dlc-stat-icon.tone-amber { -fx-background-color: #3a2c16; }
+.dark .dlc-stat-icon.tone-amber .icon-path { -fx-fill: #ffbf6b; }
+.dark .dlc-stat-icon.tone-red { -fx-background-color: #3a1f1e; }
+.dark .dlc-stat-icon.tone-red .icon-path { -fx-fill: #ff8f86; }
+.dark .dlc-stat-value { -fx-text-fill: #eef2f8; }
+.dark .dlc-stat-label { -fx-text-fill: #97a4b5; }
+
+/* ---------------------------------------------------------------- 下载中心：带图标按钮（dlc-btn*） */
+.dlc-btn {
+    -fx-background-color: #ffffff;
+    -fx-background-insets: 0;
+    -fx-background-radius: 10;
+    -fx-border-color: #e3e8ef;
+    -fx-border-radius: 10;
+    -fx-border-width: 1;
+    -fx-padding: 0 14 0 12;
+    -fx-cursor: hand;
+    -fx-effect: null;
+}
+.dlc-btn:hover {
+    -fx-background-color: #f7f9fc;
+    -fx-border-color: #d3dae3;
+}
+.dlc-btn:pressed {
+    -fx-background-color: #eef2f7;
+    -fx-border-color: #c9d2de;
+}
+.dlc-btn:disabled { -fx-opacity: 0.45; }
+.dlc-btn .dlc-btn-text {
+    -fx-text-fill: #344054;
+    -fx-font-size: 12.5px;
+    -fx-font-weight: 500;
+}
+.dlc-btn .icon-path { -fx-fill: #667085; }
+.dlc-btn.dlc-btn-soft {
+    -fx-background-color: #f7f9fc;
+    -fx-border-color: #e6eaf1;
+}
+.dlc-btn.dlc-btn-soft:hover {
+    -fx-background-color: #eef3f8;
+    -fx-border-color: #d3dae3;
+}
+.dlc-btn.dlc-btn-primary {
+    -fx-background-color: #2f9e58;
+    -fx-border-color: #2f9e58;
+}
+.dlc-btn.dlc-btn-primary:hover {
+    -fx-background-color: #3bb06a;
+    -fx-border-color: #3bb06a;
+}
+.dlc-btn.dlc-btn-primary:pressed {
+    -fx-background-color: #26834a;
+    -fx-border-color: #26834a;
+}
+.dlc-btn.dlc-btn-primary .dlc-btn-text { -fx-text-fill: #ffffff; }
+.dlc-btn.dlc-btn-primary .icon-path { -fx-fill: #ffffff; }
+.dlc-btn.dlc-btn-danger {
+    -fx-background-color: #fff6f5;
+    -fx-border-color: #f4c7c3;
+}
+.dlc-btn.dlc-btn-danger:hover {
+    -fx-background-color: #ffecea;
+    -fx-border-color: #ee9d97;
+}
+.dlc-btn.dlc-btn-danger .dlc-btn-text { -fx-text-fill: #b42318; }
+.dlc-btn.dlc-btn-danger .icon-path { -fx-fill: #b42318; }
+.dark .dlc-btn {
+    -fx-background-color: #1b2430;
+    -fx-border-color: #33404f;
+}
+.dark .dlc-btn:hover {
+    -fx-background-color: #222d3b;
+    -fx-border-color: #3f4e60;
+}
+.dark .dlc-btn:pressed {
+    -fx-background-color: #17202b;
+    -fx-border-color: #2c3949;
+}
+.dark .dlc-btn .dlc-btn-text { -fx-text-fill: #d6dfea; }
+.dark .dlc-btn .icon-path { -fx-fill: #9fb0c3; }
+.dark .dlc-btn.dlc-btn-soft {
+    -fx-background-color: #1d2734;
+    -fx-border-color: #303c4b;
+}
+.dark .dlc-btn.dlc-btn-soft:hover {
+    -fx-background-color: #24303f;
+    -fx-border-color: #3b4a5c;
+}
+.dark .dlc-btn.dlc-btn-primary {
+    -fx-background-color: #2f9e58;
+    -fx-border-color: #2f9e58;
+}
+.dark .dlc-btn.dlc-btn-primary:hover {
+    -fx-background-color: #3bb06a;
+    -fx-border-color: #3bb06a;
+}
+.dark .dlc-btn.dlc-btn-primary .dlc-btn-text { -fx-text-fill: #ffffff; }
+.dark .dlc-btn.dlc-btn-primary .icon-path { -fx-fill: #ffffff; }
+.dark .dlc-btn.dlc-btn-danger {
+    -fx-background-color: #2a1a1a;
+    -fx-border-color: #5b2b28;
+}
+.dark .dlc-btn.dlc-btn-danger:hover {
+    -fx-background-color: #341d1d;
+    -fx-border-color: #74332f;
+}
+.dark .dlc-btn.dlc-btn-danger .dlc-btn-text { -fx-text-fill: #ff8f86; }
+.dark .dlc-btn.dlc-btn-danger .icon-path { -fx-fill: #ff8f86; }
+
+/* ---------------------------------------------------------------- 下载中心：行内小操作按钮（dlc-act） */
+.dlc-act {
+    -fx-background-color: #ffffff;
+    -fx-background-insets: 0;
+    -fx-background-radius: 8;
+    -fx-border-color: #e3e8ef;
+    -fx-border-radius: 8;
+    -fx-border-width: 1;
+    -fx-padding: 0 10 0 8;
+    -fx-cursor: hand;
+    -fx-effect: null;
+}
+.dlc-act:hover {
+    -fx-background-color: #f5f8fb;
+    -fx-border-color: #d3dae3;
+}
+.dlc-act:pressed { -fx-background-color: #e9eff6; }
+.dlc-act:disabled { -fx-opacity: 0.45; }
+.dlc-act .dlc-act-text {
+    -fx-text-fill: #475467;
+    -fx-font-size: 12px;
+    -fx-font-weight: 500;
+}
+.dlc-act .icon-path { -fx-fill: #667085; }
+.dlc-act.dlc-act-ghost {
+    -fx-background-color: transparent;
+    -fx-border-color: transparent;
+}
+.dlc-act.dlc-act-ghost:hover {
+    -fx-background-color: #f2f5f9;
+    -fx-border-color: #e3e8ef;
+}
+.dark .dlc-act {
+    -fx-background-color: #1c2633;
+    -fx-border-color: #323f50;
+}
+.dark .dlc-act:hover {
+    -fx-background-color: #243142;
+    -fx-border-color: #405066;
+}
+.dark .dlc-act:pressed { -fx-background-color: #18222e; }
+.dark .dlc-act .dlc-act-text { -fx-text-fill: #cfd9e5; }
+.dark .dlc-act .icon-path { -fx-fill: #9fb0c3; }
+.dark .dlc-act.dlc-act-ghost {
+    -fx-background-color: transparent;
+    -fx-border-color: transparent;
+}
+.dark .dlc-act.dlc-act-ghost:hover {
+    -fx-background-color: #202b39;
+    -fx-border-color: #364456;
+}
+
+/* ---------------------------------------------------------------- 下载中心：限速预设 / 提示 / 诊断 */
+.dlc-chip {
+    -fx-background-color: #f2f4f7;
+    -fx-background-radius: 8;
+    -fx-border-radius: 8;
+    -fx-border-color: transparent;
+    -fx-border-width: 1;
+    -fx-text-fill: #475467;
+    -fx-font-size: 12px;
+    -fx-padding: 0 10 0 10;
+    -fx-cursor: hand;
+}
+.dlc-chip:hover { -fx-background-color: #e9eef4; }
+.dlc-chip.selected {
+    -fx-background-color: #e7f6ec;
+    -fx-border-color: #9fd6b4;
+    -fx-text-fill: #237a44;
+    -fx-font-weight: bold;
+}
+.dark .dlc-chip {
+    -fx-background-color: #232d3a;
+    -fx-text-fill: #c7d2df;
+}
+.dark .dlc-chip:hover { -fx-background-color: #2b3746; }
+.dark .dlc-chip.selected {
+    -fx-background-color: #1c3326;
+    -fx-border-color: #2f6b47;
+    -fx-text-fill: #6fd39a;
+}
+.dlc-hint {
+    -fx-text-fill: #667085;
+    -fx-font-size: 12px;
+}
+.dark .dlc-hint { -fx-text-fill: #98a2b3; }
+.dlc-hint-error {
+    -fx-text-fill: #b42318;
+    -fx-font-size: 12px;
+}
+.dark .dlc-hint-error { -fx-text-fill: #ff8f86; }
+
+.dlc-diag-box {
+    -fx-background-color: #f8fafc;
+    -fx-background-radius: 12;
+    -fx-border-color: #edf1f6;
+    -fx-border-radius: 12;
+    -fx-border-width: 1;
+    -fx-padding: 10 12 10 12;
+}
+.dark .dlc-diag-box {
+    -fx-background-color: #121922;
+    -fx-border-color: #232d3a;
+}
+.dlc-diag-head {
+    -fx-text-fill: #344054;
+    -fx-font-size: 12.5px;
+    -fx-font-weight: bold;
+}
+.dark .dlc-diag-head { -fx-text-fill: #d7e0ec; }
+.dlc-diag-row { -fx-padding: 4 2 4 2; }
+.dlc-diag-dot { -fx-background-radius: 999; }
+.dlc-diag-dot.ok { -fx-background-color: #2f9e58; }
+.dlc-diag-dot.bad { -fx-background-color: #d92d20; }
+.dlc-diag-name {
+    -fx-text-fill: #101828;
+    -fx-font-size: 12.5px;
+    -fx-font-weight: 500;
+}
+.dark .dlc-diag-name { -fx-text-fill: #e4ebf5; }
+.dlc-diag-summary {
+    -fx-text-fill: #667085;
+    -fx-font-size: 12px;
+}
+.dark .dlc-diag-summary { -fx-text-fill: #98a2b3; }
+
+/* ---------------------------------------------------------------- 下载中心：任务行状态（暂停 / 空态） */
+.dlc-row { -fx-background-radius: 10; }
+.dlc-row:hover { -fx-background-color: #fafcfe; }
+.dark .dlc-row:hover { -fx-background-color: #1c2532; }
+.queue-paused .queue-progress-fill { -fx-background-color: #f0a23a; }
+.dark .queue-paused .queue-progress-fill { -fx-background-color: #e9a84a; }
+.queue-status-paused { -fx-text-fill: #b25e09; }
+.dark .queue-status-paused { -fx-text-fill: #ffbf6b; }
+.queue-paused .queue-order { -fx-text-fill: #b25e09; }
+.dark .queue-paused .queue-order { -fx-text-fill: #ffbf6b; }
+.dlc-empty-icon {
+    -fx-background-color: #e7f6ec;
+    -fx-background-radius: 999;
+}
+.dlc-empty-icon .icon-path { -fx-fill: #2f9e58; }
+.dark .dlc-empty-icon { -fx-background-color: #1b3326; }
+.dark .dlc-empty-icon .icon-path { -fx-fill: #6fd39a; }
+.dlc-empty-hint {
+    -fx-text-fill: #667085;
+    -fx-font-size: 12.5px;
+    -fx-text-alignment: center;
+}
+.dark .dlc-empty-hint { -fx-text-fill: #98a2b3; }
+
+/* ---------------------------------------------------------------- 内容更新页（upd-*） */
+.upd-card { -fx-padding: 14 20 16 20; }
+.upd-list { -fx-padding: 2 0 0 0; }
+.upd-row {
+    -fx-background-color: #f8fafc;
+    -fx-background-radius: 12;
+    -fx-border-color: #edf1f6;
+    -fx-border-radius: 12;
+    -fx-border-width: 1;
+    -fx-padding: 10 12 10 12;
+}
+.dark .upd-row {
+    -fx-background-color: #121922;
+    -fx-border-color: #232d3a;
+}
+.upd-hint-row {
+    -fx-background-color: #f8fafc;
+    -fx-background-radius: 10;
+    -fx-border-color: #edf1f6;
+    -fx-border-radius: 10;
+    -fx-border-width: 1;
+    -fx-padding: 9 12 9 12;
+}
+.dark .upd-hint-row {
+    -fx-background-color: #121922;
+    -fx-border-color: #232d3a;
+}
+.upd-hint-icon { -fx-fill: #667085; }
+.upd-hint-text {
+    -fx-text-fill: #475467;
+    -fx-font-size: 12.5px;
+}
+.dark .upd-hint-text { -fx-text-fill: #b6c2d2; }
+.upd-problem {
+    -fx-background-color: #fff8ef;
+    -fx-border-color: #f6dcb8;
+}
+.dark .upd-problem {
+    -fx-background-color: #2a2115;
+    -fx-border-color: #5a4427;
+}
+.upd-problem .upd-hint-icon { -fx-fill: #b25e09; }
+.upd-problem .upd-hint-text { -fx-text-fill: #7a3e05; }
+.dark .upd-problem .upd-hint-text { -fx-text-fill: #ffcf8a; }
+.upd-problem-head {
+    -fx-text-fill: #344054;
+    -fx-font-size: 12.5px;
+    -fx-font-weight: bold;
+}
+.dark .upd-problem-head { -fx-text-fill: #d7e0ec; }
+.upd-badge {
+    -fx-background-color: #eef2f6;
+    -fx-text-fill: #475467;
+}
+.dark .upd-badge {
+    -fx-background-color: #232d3a;
+    -fx-text-fill: #b6c2d2;
+}
+.upd-note {
+    -fx-text-fill: #b25e09;
+    -fx-font-size: 12px;
+}
+.dark .upd-note { -fx-text-fill: #ffbf6b; }
+.upd-track {
+    -fx-min-height: 6px;
+    -fx-pref-height: 6px;
+    -fx-max-height: 6px;
+}
+.upd-backup-row,
+.upd-preview-row {
+    -fx-padding: 8 10 8 10;
+    -fx-background-color: #f8fafc;
+    -fx-background-radius: 10;
+    -fx-border-color: #edf1f6;
+    -fx-border-radius: 10;
+    -fx-border-width: 1;
+}
+.dark .upd-backup-row,
+.dark .upd-preview-row {
+    -fx-background-color: #121922;
+    -fx-border-color: #232d3a;
+}
+.upd-action-badge {
+    -fx-background-radius: 6;
+    -fx-padding: 2 8 2 8;
+    -fx-font-size: 11.5px;
+    -fx-font-weight: bold;
+}
+.upd-action-badge.ok {
+    -fx-background-color: #e7f6ec;
+    -fx-text-fill: #237a44;
+}
+.upd-action-badge.danger {
+    -fx-background-color: #fdeceb;
+    -fx-text-fill: #b42318;
+}
+.dark .upd-action-badge.ok {
+    -fx-background-color: #1c3326;
+    -fx-text-fill: #6fd39a;
+}
+.dark .upd-action-badge.danger {
+    -fx-background-color: #3a1f1e;
+    -fx-text-fill: #ff8f86;
+}
