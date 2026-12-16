@@ -15,6 +15,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
+import com.mclauncher.turbo.BadNet;
 import com.mclauncher.turbo.TurboNet;
 import com.mclauncher.turbo.ThroughputMeter;
 import com.mclauncher.turbo.TurboScheduler;
@@ -70,13 +71,16 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public final class FileFetch {
 
-    /** 单个文件（含每段）最多试几次。0.9.2 r4：3 → 2，双源竞速已覆盖重试，别再叠等待。 */
-    public static final int RETRY = 2;
+    /**
+     * 单个文件（含每段）最多试几次。1.6.9 垃圾网：2 → 5（对齐 HMCL FetchTask.DEFAULT_RETRY=5），
+     * 配合指数退避，学校网这种偶发丢包 / 限流 / 超时能自己重试回来，而不是一次抖就判死。
+     */
+    public static final int RETRY = BadNet.MAX_ATTEMPTS;
 
-    /** 0.9.2 r4：10s → 6s，连接卡住更快判失败。 */
-    private static final int CONNECT_TIMEOUT_MS = 6_000;
-    /** 单次 read 卡住超过这么久就判失败重试——避免坏连接把任务挂成「几分钟」。0.9.2 r4：30s → 15s。 */
-    private static final int READ_TIMEOUT_MS = 15_000;
+    /** 1.6.9：连接超时 6s → 10s（对齐 HMCL NetworkUtils.TIMEOUT=10s），高延迟校园网握手不再被误杀。 */
+    private static final int CONNECT_TIMEOUT_MS = 10_000;
+    /** 单次 read 卡住超过这么久就判失败重试。1.6.9：15s → 20s，慢线读大块时不至于反复断线重来。 */
+    private static final int READ_TIMEOUT_MS = 20_000;
     private static final int BUF = 64 * 1024;
     /** 小于这个体积不切段。0.9.2 r4：512KB → 2MB，Sodium 这类小文件一律单流 + 流式摘要，
      *  不再「切 6 段 + 整文件重读校验」白付握手开销。 */
@@ -505,17 +509,23 @@ public final class FileFetch {
             if (ctx.tooSlow) {
                 return fail("下载线路太慢已放弃（连接超时或吞吐过低）");
             }
-            // 0.9.9 r6：429 走秒级退避（对齐 LibFetcher），其余失败维持 400ms 急促重试。
-            // 退避毫秒由 fetchStream / fetchSegment 读 Retry-After 写进 ctx，取不到则用 2000*(attempt+1)，
-            // 一律 clamp 到 20s；用后清零，避免污染下一轮判断。
+            // 1.6.9：404 / 403 这类永久 4xx 重试也拿不到内容（HMCL 同口径），立刻停下换候选源。
+            if (ctx.fatal) {
+                return false;
+            }
+            // 1.6.9 垃圾网：429 走秒级退避（读 Retry-After，夹在 [1s,20s]），
+            // 其余瞬时失败走 0.5s → 1s → 2s → 4s → 8s 指数退避（BadNet.backoffMs），
+            // 不再用固定 400ms 急促重试白撞限流 / 丢包中的网关。
             String why = LAST_FAILURE.get();
             boolean hit429 = (why != null && why.contains("429")) || ctx.retryAfterMs429 > 0L;
             if (hit429) {
-                long wait = ctx.retryAfterMs429 > 0L ? ctx.retryAfterMs429 : default429Backoff(attempt);
-                sleepQuietly(Math.min(wait, MAX_429_BACKOFF_MS));
+                long wait = BadNet.rateLimitBackoffMs(ctx.retryAfterMs429, attempt);
+                System.err.println("[fetch] 429 限流，退避 " + wait + "ms 后重试（第 "
+                        + (attempt + 1) + " 次失败）");
+                sleepQuietly(wait);
                 ctx.retryAfterMs429 = 0L;
             } else {
-                sleepQuietly(400L * (attempt + 1));
+                sleepQuietly(BadNet.backoffMs(attempt));
             }
         }
         // 0.9.3：走代理的连接错误 → 有界直连兜底重试一次（只多试一次，绝不对死代理死磕）。
@@ -591,6 +601,8 @@ public final class FileFetch {
         volatile boolean tooSlow = false;
         /** 0.9.3：本轮是否因「走代理的连接错误」失败——触发 tryDownload 的有界直连兜底重试。 */
         volatile boolean proxyConnectFailed = false;
+        /** 1.6.9：本轮遇到 400/403/404 这类永久 4xx——原样重试没有意义，tryDownload 立刻停手换线。 */
+        volatile boolean fatal = false;
         /** 是否允许「因慢主动放弃」：只有后面还有下一条<b>有效</b>候选可换时才为 true
          *  （MCIM 兜底须先通过 302 预检才算有效）。 */
         final boolean allowSlowAbort;
@@ -854,11 +866,17 @@ public final class FileFetch {
             if ((cancelled != null && cancelled.get()) || ctx.slowAbort.get()) {
                 return SegResult.FAIL;
             }
+            // 1.6.9：每次重试都从段文件「当前真实大小」接着要 Range——上一次尝试可能已经写进去半截，
+            // 若仍用最初的 from 会从旧偏移重复追加，段越写越错位（垃圾网断流时尤其致命）。
+            long fromNow = store.start(idx) + store.have(idx);
+            if (fromNow > to) {
+                return SegResult.OK;   // 这段在重试间隙已经写满
+            }
             // 1.6：这一段是一条真实在飞的连接，从这里取一个名额；拿不到就等（不占用提交线程）
             TurboScheduler.Ticket slot = TurboScheduler.acquire(TurboScheduler.Lane.MOD);
             HttpURLConnection conn = null;
             try {
-                conn = openResolved(url, "GET", from, to, true, forceProxy);
+                conn = openResolved(url, "GET", fromNow, to, true, forceProxy);
                 int code = conn.getResponseCode();
                 if (code == 206) {
                     // 正常分片响应
@@ -877,6 +895,9 @@ public final class FileFetch {
                     note429(conn, ctx, attempt);
                     fail("分片下载返回 HTTP 429（服务器限流），已按退避策略重试");
                     return SegResult.FAIL;
+                } else if (BadNet.fatalStatus(code)) {
+                    ctx.fatal = true;
+                    throw new IOException("分片请求遇到永久错误（HTTP " + code + "）");
                 } else {
                     throw new IOException("服务器不支持分片（HTTP " + code + "）");
                 }
@@ -916,9 +937,12 @@ public final class FileFetch {
                 if (forceProxy == null && isConnectError(ex) && ProxyRoute.isProxied(url)) {
                     ctx.proxyConnectFailed = true;
                 }
-                System.err.println("[fetch] 第 " + from + " 段第 " + (attempt + 1)
+                System.err.println("[fetch] 第 " + fromNow + " 段第 " + (attempt + 1)
                         + " 次失败: " + ex);
-                sleepQuietly(400L * (attempt + 1));
+                if (ctx.fatal) {
+                    return SegResult.FAIL;
+                }
+                sleepQuietly(BadNet.backoffMs(attempt));
             } finally {
                 if (conn != null) {
                     conn.disconnect();
@@ -950,7 +974,11 @@ public final class FileFetch {
                 return fail("下载地址返回 HTTP 429（服务器限流，" + url + "），已按退避策略重试");
             }
             if (code < 200 || code >= 300) {
-                System.err.println("[fetch] 「" + url + "」返回 HTTP " + code);
+                if (BadNet.fatalStatus(code)) {
+                    ctx.fatal = true;   // 1.6.9：永久 4xx，不烧 5 次重试，直接让上层换候选源
+                }
+                System.err.println("[fetch] 「" + url + "」返回 HTTP " + code
+                        + (ctx.fatal ? "（永久错误，不再原地重试）" : ""));
                 return fail("下载地址返回 HTTP " + code + "（" + url + "），服务器没能给出文件内容");
             }
             long total = conn.getContentLengthLong();
