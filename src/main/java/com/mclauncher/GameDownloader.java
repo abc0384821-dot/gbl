@@ -342,10 +342,46 @@ public final class GameDownloader {
         if (job != null) {
             job.cancelled.set(true);
             job.state = State.CANCELLED;
+            stopProbe(job);   // 1.7：任务已移出，速率探针立刻收掉；之后重排同一 id 能重新起探针
             emit(snapshotOf(job));
             pump();
         }
         return job != null;
+    }
+
+    /**
+     * 1.7 下载中心：重试一个失败 / 已取消的原版下载任务。
+     *
+     * <p>新建同 id 的 Job 重新排队，盘上的段文件与断点账本（{@code SegmentStore}）原样保留，
+     * 续传由它自己从已写字节接着要 Range，不重下整份。
+     */
+    public synchronized boolean retry(String id) {
+        Job old = list.get(id);
+        if (old == null || (old.state != State.FAILED && old.state != State.CANCELLED)) {
+            return false;
+        }
+        old.cancelled.set(true);
+        stopProbe(old);
+        list.remove(id);
+        Job fresh = new Job(old.id, old.kind, old.released, old.url);
+        list.put(id, fresh);
+        jobs = list;
+        pump();
+        return true;
+    }
+
+    /** 1.7 下载中心：把已失败 / 已取消的任务行移出队列；返回移走数量。 */
+    public synchronized int clearFinished() {
+        int n = 0;
+        for (String id : new ArrayList<>(list.keySet())) {
+            Job job = list.get(id);
+            if (job != null && (job.state == State.FAILED || job.state == State.CANCELLED)) {
+                if (remove(id)) {
+                    n++;
+                }
+            }
+        }
+        return n;
     }
 
     /** 清空队列：每一个都按「移出」处理，正在下的也掐掉。 */
@@ -1227,6 +1263,7 @@ public final class GameDownloader {
                 if (job.cancelled.get()) {
                     return;
                 }
+                com.mclauncher.turbo.BandwidthLimit.throttle(n);   // 1.7 下载中心：全局限速
                 int toWrite = n;
                 if (limit >= 0) {
                     long left = limit - written;
