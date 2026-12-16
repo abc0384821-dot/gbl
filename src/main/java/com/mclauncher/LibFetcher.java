@@ -655,6 +655,7 @@ public final class LibFetcher {
             byte[] buffer = new byte[64 * 1024];
             int n;
             while ((n = in.read(buffer)) > 0) {
+                com.mclauncher.turbo.BandwidthLimit.throttle(n);   // 1.7 下载中心：全局限速
                 out.write(buffer, 0, n);
                 written += n;
                 if (digest != null) {
@@ -943,6 +944,7 @@ public final class LibFetcher {
             long got = 0L;
             long startedNanos = System.nanoTime();
             while ((n = in.read(buffer)) > 0) {
+                com.mclauncher.turbo.BandwidthLimit.throttle(n);   // 1.7 下载中心：全局限速
                 channel.write(ByteBuffer.wrap(buffer, 0, n));
                 got += n;
                 if (streamDigest) {
