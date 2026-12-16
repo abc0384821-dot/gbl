@@ -13,10 +13,10 @@ import java.nio.file.Path;
 public class LauncherApp extends Application {
 
     /** 版本号。界面状态栏与打包脚本的 APP_VERSION 都以此为准，改版本只改这一处。 */
-    public static final String VERSION = "1.6.8";
+    public static final String VERSION = "1.6.9";
 
     /** 构建批次号。用于自动更新判断新旧，用户无需关心。 */
-    public static final String BUILD = "1.6.8";
+    public static final String BUILD = "1.6.9";
 
     /** 界面展示版本号：带 v 前缀的完整版本号（如 v1.0.1），窗口标题与状态栏都用它。 */
     public static final String DISPLAY_VERSION = "v" + VERSION;
@@ -577,6 +577,12 @@ public class LauncherApp extends Application {
     /** 1.6.8：拖放只在游戏管理五个对应页面生效（其它界面无效）；拖入提示入场动画一次拖放只播一次，不闪。 */
     public static final String FP_1_6_8 = "GBL 1.6.8 拖放只在五个管理页生效·拖入提示动画只播一次·其它界面无效";
     static { System.err.println("[app] " + FP_1_6_8); }
+
+    /** 1.6.9：垃圾网韧性下载——补依赖 / 下游戏 / 模组 / 整合包 / 资源包 / 光影 / 世界全链路
+     *  加长重试与指数退避、断点保留自动续传、永久 4xx 快速换源（参考 HMCL FetchTask 5 次重试 +
+     *  候选源回退 + 断点续传思路）。独立真实字符串常量（进 class 常量池），历史指纹一条不删不改。勿改这串字。 */
+    public static final String FP_1_6_9 = "GBL 1.6.9 垃圾网韧性下载·补依赖·下游戏·模组整合包资源包光影世界";
+    static { System.err.println("[app] " + FP_1_6_9); }
 
     private static final double MIN_WIDTH = 680;
     private static final double MIN_HEIGHT = 460;
