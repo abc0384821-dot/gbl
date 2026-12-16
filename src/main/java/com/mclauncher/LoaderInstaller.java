@@ -49,8 +49,8 @@ public final class LoaderInstaller {
     /** 元数据型「版本列表」专用超时（0.8.8 Q4 S6）：镜像优先、失败才回落官方，各自留出余量。
      *  实测镜像 0.34~0.58s → 取 3s；官方 2.94~4.23s（LegacyFabric 可能更慢）→ 取 6s。
      *  N1「官方源首次无缓存 ≤3s / 镜像源 ≤2s」由主源（镜像）满足，官方仅作回落、不进冷启动首屏。 */
-    private static final Duration META_LIST_MIRROR_TIMEOUT = Duration.ofSeconds(3);
-    private static final Duration META_LIST_OFFICIAL_TIMEOUT = Duration.ofSeconds(6);
+    private static final Duration META_LIST_MIRROR_TIMEOUT = Duration.ofSeconds(8);
+    private static final Duration META_LIST_OFFICIAL_TIMEOUT = Duration.ofSeconds(12);
 
     private static final String VANILLA_MAIN = "net.minecraft.client.main.Main";
 
