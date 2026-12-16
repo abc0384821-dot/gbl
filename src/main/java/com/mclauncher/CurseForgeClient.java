@@ -69,10 +69,10 @@ public final class CurseForgeClient {
      * 但 4s 后必然抛 {@code HttpTimeoutException} 释放线程与连接，配合 HttpRace 的 8s 总预算
      * 与 8 线程有界池，高频切 tab 也不会拖垮线程池。
      */
-    private static final Duration TIMEOUT = Duration.ofSeconds(4);
+    private static final Duration TIMEOUT = Duration.ofSeconds(10);   // 1.6.9 垃圾网：4s → 10s
 
     private static final HttpClient CLIENT = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(3))   // 0.9.1：由 5s 降到 3s
+            .connectTimeout(Duration.ofSeconds(8))   // 1.6.9 垃圾网：3s → 8s
             .proxy(ProxyRoute.selector())
             .followRedirects(HttpClient.Redirect.NORMAL)
             .build();
