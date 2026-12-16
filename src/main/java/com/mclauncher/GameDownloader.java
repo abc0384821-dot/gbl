@@ -1,5 +1,6 @@
 package com.mclauncher;
 
+import com.mclauncher.turbo.BadNet;
 import com.mclauncher.turbo.SegmentStore;
 import com.mclauncher.turbo.ThroughputMeter;
 import com.mclauncher.turbo.TurboBudget;
@@ -65,18 +66,25 @@ public final class GameDownloader {
     public static final int SEGMENTS = 6;
     /** 同时真正在下的任务数，其余排队等（0.9.2 r4：3→6，有界线程池不变）。 */
     public static final int MAX_ACTIVE = 6;
-    /** 一段连续失败几次就整任务判失败（0.9.2 r4：双源竞速覆盖两路，3→2）。 */
-    private static final int RETRY = 2;
+    /**
+     * 一段连续失败几次才交给收尾处理。1.6.9 垃圾网：2 → 5（对齐 HMCL FetchTask.DEFAULT_RETRY=5），
+     * 段文件是追加写的，每次重试从已写偏移接着要 Range，不会重下整段。
+     */
+    private static final int RETRY = BadNet.MAX_ATTEMPTS;
+    /** 1.6.9：整轮下载失败后自动保留断点重试的次数（不再只靠用户再点一次）。 */
+    private static final int MAX_FULL_RETRIES = 2;
+    /** 1.6.9：元信息拉取失败（校园网抖动）时的尝试次数。 */
+    private static final int META_RETRY = 3;
     /** 进度每 {@value #PROBE_MS} 毫秒往外吐一次：更密会让界面每帧重画进度条。 */
     private static final int PROBE_MS = 220;
-    /** 0.9.2 r4：分段读超时收紧（15s），不再长超时硬等慢线。 */
-    private static final Duration CHUNK_TIMEOUT = Duration.ofSeconds(15);
+    /** 0.9.2 r4：分段读超时 15s。1.6.9 垃圾网放宽到 25s，高延迟丢包链路不再频繁断流重来。 */
+    private static final Duration CHUNK_TIMEOUT = Duration.ofSeconds(25);
 
     /** 0.9.2 r4 双源竞速预算（毫秒）：连接 6s；0.9.3 把首字节从 8s 放宽到 12s，
      *  直连慢线 / 单源 client.jar（piston-data 302 链）不再被首字节预算误杀。
      *  0.9.3 起改为 public：{@link FileFetch} 的双源竞速首字节预算复用同一常量，避免两处硬编码漂移。 */
-    private static final int RACE_CONNECT_MS = 6000;
-    public static final int RACE_FIRST_BYTE_MS = 12000;
+    private static final int RACE_CONNECT_MS = 10_000;
+    public static final int RACE_FIRST_BYTE_MS = 18_000;
     /**
      * 对外 UA（下载、拉元信息都用它，Mojang 那边看得到是哪个启动器在跑）。
      *
@@ -138,6 +146,8 @@ public final class GameDownloader {
         volatile String jarUrlOfficial;
         /** 已经整体重跑过没有——只兜底重试一次，别在竞速↔重跑之间绕圈。 */
         volatile boolean triedOfficial;
+        /** 1.6.9 垃圾网：整轮自动重试计数（保留段级断点，最多 {@link #MAX_FULL_RETRIES} 次）。 */
+        volatile int fullRetries;
         State state = State.QUEUED;
         final AtomicLong done = new AtomicLong();
         volatile long total;
@@ -696,7 +706,9 @@ public final class GameDownloader {
             }
         } catch (IOException | RuntimeException ex) {
             System.err.println("[download] 「" + job.id + "」竞速 / 下载失败: " + ex);
-            fail(job, describe(ex));
+            if (!autoRetry(job, describe(ex))) {
+                fail(job, describe(ex));
+            }
         } finally {
             if (w != null) {
                 try {
@@ -716,7 +728,9 @@ public final class GameDownloader {
      * 合并 / 校验 / 原子改名 / 清账本全由 {@code commit()} 一次做完。
      */
     private void streamWinner(Job job, Path target, RaceFetch.Winner w, long total) throws IOException {
-        SegmentStore store = SegmentStore.open(job.jarUrl, target, Math.max(0L, total),
+        String identity = job.jarUrlOfficial != null && !job.jarUrlOfficial.isBlank()
+                ? job.jarUrlOfficial : job.jarUrl;
+        SegmentStore store = SegmentStore.open(identity, target, Math.max(0L, total),
                 SEGMENTS, job.jarSha1, null);
         try {
             store.markSingle();   // 整文件模式：删掉可能残留的段文件，账本改记 single
@@ -817,27 +831,34 @@ public final class GameDownloader {
      */
     private String fetchText(Job job) {
         String[] c = Mirror.vanillaCandidates(job.url);
-        RaceFetch.Winner w = null;
-        try {
-            w = RaceFetch.race(c[0], c.length > 1 ? c[1] : null,
-                    RACE_CONNECT_MS, RACE_FIRST_BYTE_MS, raceClient());
-            String text = new String(w.stream().readAllBytes(), StandardCharsets.UTF_8);
-            if (!text.isBlank()) {
-                return text;
-            }
-            job.metaStatus = "元信息内容为空";
-            System.err.println("[download] 「" + job.url + "」元信息内容为空");
-        } catch (IOException | RuntimeException ex) {
-            // RaceFetch 抛出的 IOException 已含两路状态，原样记进 metaStatus 供上层透传
-            job.metaStatus = "元信息双源竞速失败（" + ex.getMessage() + "）";
-            System.err.println("[download] 「" + job.url + "」的元信息双源竞速失败: " + ex);
-        } finally {
-            if (w != null) {
-                try {
-                    w.close();
-                } catch (IOException ignored) {
-                    // 关闭失败不影响结果
+        // 1.6.9 垃圾网：元信息也吃抖动，最多试 META_RETRY 次（指数退避），别一次超时就整轮判死
+        for (int attempt = 0; attempt < META_RETRY; attempt++) {
+            RaceFetch.Winner w = null;
+            try {
+                w = RaceFetch.race(c[0], c.length > 1 ? c[1] : null,
+                        RACE_CONNECT_MS, RACE_FIRST_BYTE_MS, raceClient());
+                String text = new String(w.stream().readAllBytes(), StandardCharsets.UTF_8);
+                if (!text.isBlank()) {
+                    return text;
                 }
+                job.metaStatus = "元信息内容为空";
+                System.err.println("[download] 「" + job.url + "」元信息内容为空");
+            } catch (IOException | RuntimeException ex) {
+                // RaceFetch 抛出的 IOException 已含两路状态，原样记进 metaStatus 供上层透传
+                job.metaStatus = "元信息双源竞速失败（" + ex.getMessage() + "）";
+                System.err.println("[download] 「" + job.url + "」第 " + (attempt + 1)
+                        + " 次元信息双源竞速失败: " + ex);
+            } finally {
+                if (w != null) {
+                    try {
+                        w.close();
+                    } catch (IOException ignored) {
+                        // 关闭失败不影响结果
+                    }
+                }
+            }
+            if (attempt + 1 < META_RETRY) {
+                sleepQuietly(BadNet.backoffMs(attempt));
             }
         }
         return null;
@@ -888,24 +909,33 @@ public final class GameDownloader {
         if (url == null || url.isBlank()) {
             return null;
         }
-        RaceFetch.Winner w = null;
-        try {
-            // secondary=null → RaceFetch 退化为单源，手动跟随 3xx（含 piston-data 302 链）
-            w = RaceFetch.race(url, null, RACE_CONNECT_MS, RACE_FIRST_BYTE_MS, raceClient());
-            String text = new String(w.stream().readAllBytes(), StandardCharsets.UTF_8);
-            return text.isBlank() ? null : text;
-        } catch (IOException | RuntimeException ex) {
-            System.err.println("[download] 「" + url + "」官方元信息直连失败: " + ex);
-            return null;
-        } finally {
-            if (w != null) {
-                try {
-                    w.close();
-                } catch (IOException ignored) {
-                    // 关闭失败不影响结果
+        // 1.6.9：官方元信息直连也按垃圾网重试 META_RETRY 次
+        for (int attempt = 0; attempt < META_RETRY; attempt++) {
+            RaceFetch.Winner w = null;
+            try {
+                // secondary=null → RaceFetch 退化为单源，手动跟随 3xx（含 piston-data 302 链）
+                w = RaceFetch.race(url, null, RACE_CONNECT_MS, RACE_FIRST_BYTE_MS, raceClient());
+                String text = new String(w.stream().readAllBytes(), StandardCharsets.UTF_8);
+                if (!text.isBlank()) {
+                    return text;
+                }
+            } catch (IOException | RuntimeException ex) {
+                System.err.println("[download] 「" + url + "」第 " + (attempt + 1)
+                        + " 次官方元信息直连失败: " + ex);
+            } finally {
+                if (w != null) {
+                    try {
+                        w.close();
+                    } catch (IOException ignored) {
+                        // 关闭失败不影响结果
+                    }
                 }
             }
+            if (attempt + 1 < META_RETRY) {
+                sleepQuietly(BadNet.backoffMs(attempt));
+            }
         }
+        return null;
     }
 
     private long probeLength(Job job) {
@@ -957,7 +987,11 @@ public final class GameDownloader {
         SegmentStore store;
         try {
             // 段数固定 SEGMENTS（=6）：段数一变，段的边界就变，账本对不上，只能整份重下。
-            store = SegmentStore.open(job.jarUrl, target, total, SEGMENTS, job.jarSha1, null);
+            // 1.6.9：sidecar 的 url 用「官方客户端地址」做稳定身份——竞速胜出源可能这次镜像下次官方，
+            // 用胜出 URL 会让断点在换线后作废；实际 Range 请求仍走 job.jarUrl 胜出线路。
+            String identity = job.jarUrlOfficial != null && !job.jarUrlOfficial.isBlank()
+                    ? job.jarUrlOfficial : job.jarUrl;
+            store = SegmentStore.open(identity, target, total, SEGMENTS, job.jarSha1, null);
         } catch (IOException | RuntimeException ex) {
             System.err.println("[download] 「" + job.id + "」段账本建不起来: " + ex);
             fail(job, describe(ex));
@@ -1091,7 +1125,7 @@ public final class GameDownloader {
                 System.err.println("[download] 「" + job.id + "」第 " + index
                         + " 段（偏移 " + next + "）第 " + (attempt + 1)
                         + " 次失败，从段文件落盘处续试: " + ex);
-                sleepQuietly(400L * (attempt + 1));
+                sleepQuietly(BadNet.backoffMs(attempt));
             }
         }
         throw last != null ? last : new IOException("这一轮没能把第 " + index + " 段下完");
@@ -1161,7 +1195,8 @@ public final class GameDownloader {
             return;
         }
         if (code == 416) {
-            throw new IOException("服务端不认这个断点（HTTP 416）");
+            // 1.6.9：断点偏移服务端不认（换了文件或 CDN 分片）→ 整份作废走单流重下，别在原偏移上死磕
+            throw new RangeIgnoredException("服务端不认这个断点（HTTP 416）");
         }
         throw new IOException("官方服务器返回 HTTP " + code);
     }
@@ -1230,9 +1265,20 @@ public final class GameDownloader {
         long onDisk = single ? fileSize(store.singlePart()) : store.bytesHave();
         long want = total > 0 ? total : (single ? -1L : store.size());
         if (want > 0 && onDisk != want) {
-            // 少收了就是少收了，不拿「差不多」糊过去（超时 / 断流都走这里：全清，下一轮重下）
+            // 1.6.9 垃圾网：少收不等于全废——段文件里已落盘的是同一份文件的有效前缀，
+            // 保留 sidecar + 段文件并自动重试，下一轮只补剩余 Range（HMCL 的 resume 同口径）。
+            if (onDisk < want) {
+                String why = "只收到 " + (onDisk < 0 ? job.done.get() : onDisk)
+                        + " / " + want + " 字节";
+                if (autoRetry(job, why)) {
+                    return;
+                }
+                fail(job, why + "（断点已保留，再点一次下载可续传）");
+                return;
+            }
+            // 超出应有长度（写错位 / 文件被换掉）才是真脏数据，必须整份作废
             store.discard();
-            fail(job, "只收到 " + (onDisk < 0 ? job.done.get() : onDisk) + " / " + want + " 字节");
+            fail(job, "收到的字节比应有长度多（" + onDisk + " / " + want + "）");
             return;
         }
         if (want <= 0 && onDisk <= 0L && job.done.get() <= 0L) {
@@ -1359,6 +1405,31 @@ public final class GameDownloader {
                 + "  \"mainClass\": \"net.minecraft.client.main.Main\",\n"
                 + "  \"jar\": \"./" + job.id + ".jar\"\n"
                 + "}\n";
+    }
+
+    /**
+     * 1.6.9：整轮下载失败后的自动续传重试。保留盘上的段文件与账本，退避后重走
+     * {@link #attemptDownload}；最多 {@link #MAX_FULL_RETRIES} 次，仍失败才交 {@link #fail}。
+     */
+    private boolean autoRetry(Job job, String why) {
+        if (job.cancelled.get() || job.fullRetries >= MAX_FULL_RETRIES) {
+            return false;
+        }
+        job.fullRetries++;
+        job.state = State.DOWNLOADING;
+        job.note = "网络不稳，已保留断点，自动重试第 " + job.fullRetries + " 次";
+        System.err.println("[download] 「" + job.id + "」" + why + " → 保留断点自动重试（"
+                + job.fullRetries + "/" + MAX_FULL_RETRIES + "）");
+        emit(snapshotOf(job));
+        final int round = job.fullRetries;
+        TurboScheduler.execute(TurboScheduler.Lane.JAR, () -> {
+            sleepQuietly(BadNet.backoffMs(round));
+            if (job.cancelled.get()) {
+                return;
+            }
+            attemptDownload(job, GameScanner.versionsDir().resolve(job.id).resolve(job.id + ".jar"));
+        });
+        return true;
     }
 
     private synchronized void fail(Job job, String why) {
