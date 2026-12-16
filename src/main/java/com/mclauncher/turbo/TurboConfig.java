@@ -390,10 +390,10 @@ public final class TurboConfig {
     public static final int DEAD_COOLDOWN_MS = 60_000;
 
     /** 连接超时：与既有竞速链保持一致（6s），不再为慢线长等。 */
-    public static final int CONNECT_TIMEOUT_MS = 6_000;
+    public static final int CONNECT_TIMEOUT_MS = 10_000;
 
     /** 单次请求的整体读超时上限（连接 + 读完 body）；资源对象都很小，15s 已经非常宽松。 */
-    public static final int READ_TIMEOUT_MS = 15_000;
+    public static final int READ_TIMEOUT_MS = 20_000;
 
     /** 手动跟 3xx 的最大跳数：官方 CDN / BMCLAPI 签名直链 1~2 跳足够，4 跳防跳转环。 */
     public static final int MAX_REDIRECTS = 4;
