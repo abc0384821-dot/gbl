@@ -52,7 +52,7 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class AssetEngine {
 
     /** 一个对象最多换几次通道（主轮内）。换不动就交给第二轮。 */
-    private static final int MAX_CHANNEL_SWAPS = 2;
+    private static final int MAX_CHANNEL_SWAPS = 3;
 
     /** 第二轮退避基数：200ms * 2^n + jitter(±30%)，n 最多到 2。 */
     private static final long BACKOFF_BASE_MS = 200L;
@@ -224,9 +224,10 @@ public final class AssetEngine {
                 channel = channel.other();
                 continue;
             }
-            if (round.attempt > 0) {
-                // 第二轮：退避 200ms * 2^n + jitter(±30%)，n 最多到 2。
-                sleepQuietly(backoff(swap));
+            if (round.attempt > 0 || swap > 0) {
+                // 第二轮 / 同轮换边：退避 200ms * 2^n + jitter(±30%)，n 最多到 2。
+                // 1.6.9 垃圾网：同轮换边也给一次短暂退避，避免两条通道瞬时同时被校园网关打断时连撞。
+                sleepQuietly(backoff(swap + round.attempt));
             }
             // ★1.5.7：这里**不再**取对象级许可。并发名额改由 pull 内部的每一次实际
             // HTTP 请求去取（整文件 1 个、分段 N 个），与 ProjBobcat 的「单层 connectionGate」同构。
