@@ -1,5 +1,6 @@
 package com.mclauncher;
 
+import com.mclauncher.turbo.BadNet;
 import com.mclauncher.turbo.ThroughputMeter;
 import com.mclauncher.turbo.TurboNet;
 import com.mclauncher.turbo.TurboScheduler;
@@ -71,13 +72,16 @@ public final class LibFetcher {
      * 把本来能下的库一起卡死。12 路既能吃满带宽，也不会一把烧掉额度。
      */
     /** 1.6 起并行度由库车道配额决定，旧的 {@code PARALLEL = 12} 已随线程池一并移除。 */
-    /** 单个库最多试几次（0.9.2 r4：3→2；0.9.9 r4：2→3，换源后多给一次的成本很低）。 */
-    private static final int RETRY = 3;
+    /**
+     * 单个库最多试几次。1.6.9 垃圾网：3 → 5（对齐 HMCL FetchTask.DEFAULT_RETRY=5），
+     * 校园网丢包 / 超时下多给几次指数退避重试，比整批 53 个库一口气失败强。
+     */
+    private static final int RETRY = BadNet.MAX_ATTEMPTS;
     /** 对外进度节流：每 {@value} 毫秒最多报一次。 */
     private static final long THROTTLE_MS = 150L;
-    /** 0.9.2 r4：分段 / 连接超时收紧（15s / 6s），不再长超时硬等慢线。 */
-    private static final Duration CHUNK_TIMEOUT = Duration.ofSeconds(15);
-    private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(6);
+    /** 分段 / 连接超时。1.6.9 垃圾网：15s/6s → 25s/10s（连接对齐 HMCL NetworkUtils.TIMEOUT=10s）。 */
+    private static final Duration CHUNK_TIMEOUT = Duration.ofSeconds(25);
+    private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(10);
     /** 大于这个长度才切段，不然切 6 段下 3 MB 只是把一次请求拆成六次。 */
     private static final long SEGMENT_MIN = 8 * 1024 * 1024L;
 
@@ -88,8 +92,8 @@ public final class LibFetcher {
      * 现在第一组是阿里云中央仓（实测 2.5MB/s 量级），这 15 秒实际只对兜底组生效，
      * 留着宽一点换「兜底真的能兜住」。
      */
-    private static final int RACE_CONNECT_MS = 6000;
-    private static final int RACE_FIRST_BYTE_MS = 15000;
+    private static final int RACE_CONNECT_MS = 10_000;
+    private static final int RACE_FIRST_BYTE_MS = 20_000;
 
     /**
      * 阿里云 Maven 中央仓：国内量大、<b>不限流</b>。
@@ -568,12 +572,12 @@ public final class LibFetcher {
                         }
                     }
                 }
-                // 429 是「整分钟窗口」，退避 300ms 等于没退——立刻重试还是 429，
-                // 白烧掉仅剩的额度。含 429 的失败按秒级退避，等窗口过去
+                // 1.6.9 垃圾网：429 按秒级退避（尊重 Retry-After，夹在 [1s,20s]），
+                // 其余瞬时失败按 0.5s → 1s → 2s → 4s → 8s 指数退避（BadNet），不再固定 300ms 急促空转。
                 if (reason.contains("429")) {
-                    sleepQuietly(2000L * (attempt + 1));
+                    sleepQuietly(BadNet.rateLimitBackoffMs(0L, attempt));
                 } else {
-                    sleepQuietly(300L * (attempt + 1));
+                    sleepQuietly(BadNet.backoffMs(attempt));
                 }
             }
         }
@@ -719,9 +723,17 @@ public final class LibFetcher {
         boolean ok = prefix > 0L
                 ? writeOnce(url, part, prefix, 0L, null)
                 : writeInto(url, lib, part, total, digest);
+        if (!ok && !single && prefix == 0L) {
+            // 1.6.9 垃圾网兜底：多段并发在校园网（丢包 / NAT 会话数受限）下可能全失败，
+            // 删掉半截改单流整下再试一轮——HMCL 多候选串行回退同思路，能成就不让整库判死。
+            deleteQuietly(part);
+            digest = null;
+            System.err.println("[libfetch] 「" + lib.name() + "」多段并发没成，改单流重下一次");
+            ok = writeOnce(url, part, 0L, 0L, null);
+        }
         if (!ok) {
-            if (prefix > 0L) {
-                // 接着补没成：可能服务端不认 Range / 前缀本身是坏的。作废，让下一个源干净地从零下。
+            if (prefix > 0L || !single) {
+                // 接着补没成 / 本次多段没成：作废，让下一个源干净地从零下。
                 deleteQuietly(part);
             }
             return false;   // 其余情况 .part 留着，下次点重试才有得续
@@ -866,7 +878,7 @@ public final class LibFetcher {
             } catch (IOException ex) {
                 System.err.println("[libfetch] 「" + part.getFileName() + "」第 "
                         + (attempt + 1) + " 次失败: " + ex);
-                sleepQuietly(400L * (attempt + 1));
+                sleepQuietly(BadNet.backoffMs(attempt));
             }
         }
         return false;
