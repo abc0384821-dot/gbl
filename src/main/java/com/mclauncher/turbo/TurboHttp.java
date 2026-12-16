@@ -330,6 +330,7 @@ public final class TurboHttp {
         long total = 0;
         int n;
         while ((n = body.read(buffer)) > 0) {
+            BandwidthLimit.throttle(n);   // 1.7 下载中心：全局限速（资源 / 库等走统一 HTTP 层的下载）
             if (sink != null) {
                 sink.accept(buffer, 0, n);
             }
