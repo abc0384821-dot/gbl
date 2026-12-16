@@ -66,6 +66,24 @@ public final class SettingsStore {
         }
     }
 
+    /**
+     * 1.7 下载中心：代理模式。AUTO = 沿用原先的全自动选路（系统代理 / 本机端口竞速），
+     * HTTP / SOCKS5 = 用户手动指定的代理，DIRECT = 强制直连（不探测任何代理）。
+     */
+    public enum ProxyMode {
+        AUTO("自动"), HTTP("HTTP 代理"), SOCKS5("SOCKS5 代理"), DIRECT("直连");
+
+        private final String label;
+
+        ProxyMode(String label) {
+            this.label = label;
+        }
+
+        public String label() {
+            return label;
+        }
+    }
+
     private final ThemeMode theme;
     private final boolean reduceMotion;
     private final boolean closeToTray;
@@ -89,6 +107,12 @@ public final class SettingsStore {
     private final String javaPath;
     /** 上一次读取时配置不是合法 JSON（已按默认值兜住，界面上给一句提示）。 */
     private final boolean configCorrupted;
+    /** 1.7 下载中心：下载限速（KB/s，0 = 不限速）。对游戏 / 模组 / 整合包 / 资源统一生效。 */
+    private final int speedLimitKbps;
+    /** 1.7 下载中心：代理模式（自动 / 手动 HTTP / 手动 SOCKS5 / 直连）。 */
+    private final ProxyMode proxyMode;
+    /** 1.7 下载中心：手动代理地址 host:port（HTTP / SOCKS5 模式使用）。 */
+    private final String proxyHostPort;
 
     /** 开机自启（0.9.6）：true 时写 HKCU Run 键，登录后静默挂托盘。默认关。 */
     private final boolean launchOnBoot;
@@ -152,6 +176,21 @@ public final class SettingsStore {
                           boolean gameMemoryAuto, int maxConcurrentDownloads, boolean closeAfterLaunch,
                           boolean buttonEffects, boolean autoDownloadJava,
                           boolean turbo, boolean pipeline, boolean deferSounds) {
+        this(theme, reduceMotion, closeToTray, currentGame, downloadSource, cfApiKey, javaPath,
+                configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb, gameMemoryAuto,
+                maxConcurrentDownloads, closeAfterLaunch, buttonEffects, autoDownloadJava,
+                turbo, pipeline, deferSounds, 0, ProxyMode.AUTO, "");
+    }
+
+    /** 1.7 完整构造：在老 19 参基础上追加限速 / 代理三字段（老调用点走上面那个构造，自动取默认）。 */
+    private SettingsStore(ThemeMode theme, boolean reduceMotion, boolean closeToTray,
+                          String currentGame, DownloadSource downloadSource,
+                          String cfApiKey, String javaPath, boolean configCorrupted,
+                          boolean launchOnBoot, boolean autoUpdate, int gameMemoryMb,
+                          boolean gameMemoryAuto, int maxConcurrentDownloads, boolean closeAfterLaunch,
+                          boolean buttonEffects, boolean autoDownloadJava,
+                          boolean turbo, boolean pipeline, boolean deferSounds,
+                          int speedLimitKbps, ProxyMode proxyMode, String proxyHostPort) {
         this.theme = theme;
         this.reduceMotion = reduceMotion;
         this.closeToTray = closeToTray;
@@ -171,6 +210,9 @@ public final class SettingsStore {
         this.turbo = turbo;
         this.pipeline = pipeline;
         this.deferSounds = deferSounds;
+        this.speedLimitKbps = Math.max(0, speedLimitKbps);
+        this.proxyMode = proxyMode == null ? ProxyMode.AUTO : proxyMode;
+        this.proxyHostPort = proxyHostPort == null ? "" : proxyHostPort.trim();
     }
 
     /**
@@ -189,7 +231,8 @@ public final class SettingsStore {
         return new SettingsStore(theme, reduceMotion, closeToTray, currentGame, downloadSource,
                 cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb,
                 gameMemoryAuto, maxConcurrentDownloads, closeAfterLaunch, buttonEffects,
-                autoDownloadJava, turbo, pipeline, deferSounds);
+                autoDownloadJava, turbo, pipeline, deferSounds,
+                speedLimitKbps, proxyMode, proxyHostPort);
     }
 
     /**
@@ -221,7 +264,7 @@ public final class SettingsStore {
                 : new SettingsStore(theme, reduceMotion, closeToTray, currentGame, downloadSource,
                         cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb,
                         gameMemoryAuto, maxConcurrentDownloads, closeAfterLaunch, buttonEffects,
-                        autoDownloadJava, turbo, pipeline, on);
+                        autoDownloadJava, turbo, pipeline, on, speedLimitKbps, proxyMode, proxyHostPort);
     }
 
     /** 换加速链路总闸。同值不换新实例（沿用 withXxx 的一贯口径）。 */
@@ -230,7 +273,7 @@ public final class SettingsStore {
                 : new SettingsStore(theme, reduceMotion, closeToTray, currentGame, downloadSource,
                         cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb,
                         gameMemoryAuto, maxConcurrentDownloads, closeAfterLaunch, buttonEffects,
-                        autoDownloadJava, on, pipeline, deferSounds);
+                        autoDownloadJava, on, pipeline, deferSounds, speedLimitKbps, proxyMode, proxyHostPort);
     }
 
     /** 换流水线开关。同值不换新实例。 */
@@ -239,7 +282,7 @@ public final class SettingsStore {
                 : new SettingsStore(theme, reduceMotion, closeToTray, currentGame, downloadSource,
                         cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb,
                         gameMemoryAuto, maxConcurrentDownloads, closeAfterLaunch, buttonEffects,
-                        autoDownloadJava, turbo, on, deferSounds);
+                        autoDownloadJava, turbo, on, deferSounds, speedLimitKbps, proxyMode, proxyHostPort);
     }
 
     /** 出厂设置：跟随系统 / 有动效 / 按钮特效开 / 关闭即退出 / 没选游戏 / 官方下载源 / 无 CF key / 不指定 Java。 */
@@ -252,6 +295,16 @@ public final class SettingsStore {
      * 单例出口：服务层（没有 SettingsStore 实例）读当前配置用。首次调用落一份并缓存，
      * 之后每次返回同一份——配置变更走 {@code withXxx} + {@code save}，需要时重新 {@link #load()}。
      */
+    /**
+     * 1.7：界面保存完设置后把新实例同步给服务层。此前服务层（限速 / 代理 / 并发数）读的
+     * {@link #get()} 是首次加载的旧快照，设置页改了要重启才生效；现在 commit 后立即发布。
+     */
+    public static void publish(SettingsStore updated) {
+        if (updated != null) {
+            instance = updated;
+        }
+    }
+
     public static SettingsStore get() {
         SettingsStore current = instance;
         if (current == null) {
@@ -295,7 +348,10 @@ public final class SettingsStore {
                 parseBoolDefaultTrue(map, "autoDownloadJava"),   // 1.1.2：老配置缺键默认开
                 parseBoolDefaultTrue(map, "turbo"),   // 1.5.6：老配置缺键默认开（新引擎是默认路径）
                 parseBool(map, "pipeline"),   // 1.5.6：老配置缺键默认关（并发编排先不默认启用）
-                parseBoolDefaultTrue(map, "deferSounds"));   // 1.6：老配置缺键默认开（别跟游戏抢磁盘）
+                parseBoolDefaultTrue(map, "deferSounds"),   // 1.6：老配置缺键默认开（别跟游戏抢磁盘）
+                parseInt(map, "speedLimitKbps", 0),
+                parseProxyMode(map.get("proxyMode")),
+                parseStringDefaultEmpty(map, "proxyHostPort"));
     }
 
     public ThemeMode theme() {
@@ -538,6 +594,53 @@ public final class SettingsStore {
                         maxConcurrentDownloads, closeAfterLaunch, buttonEffects, autoDownloadJava);
     }
 
+    /** 1.7 下载中心：下载限速 KB/s，0 = 不限速。 */
+    public int speedLimitKbps() {
+        return speedLimitKbps;
+    }
+
+    /** 1.7 下载中心：换下载限速（KB/s，负数按 0 不限速）。同值不换新实例。 */
+    public SettingsStore withSpeedLimitKbps(int kbps) {
+        int v = Math.max(0, kbps);
+        return v == speedLimitKbps ? this
+                : new SettingsStore(theme, reduceMotion, closeToTray, currentGame, downloadSource,
+                        cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb,
+                        gameMemoryAuto, maxConcurrentDownloads, closeAfterLaunch, buttonEffects,
+                        autoDownloadJava, turbo, pipeline, deferSounds, v, proxyMode, proxyHostPort);
+    }
+
+    /** 1.7 下载中心：代理模式。 */
+    public ProxyMode proxyMode() {
+        return proxyMode;
+    }
+
+    /** 1.7 下载中心：手动代理地址 host:port（非手动模式时为空串或历史值）。 */
+    public String proxyHostPort() {
+        return proxyHostPort;
+    }
+
+    /** 1.7 下载中心：换代理模式。同值不换新实例。 */
+    public SettingsStore withProxyMode(ProxyMode mode) {
+        ProxyMode want = mode == null ? ProxyMode.AUTO : mode;
+        return want == proxyMode ? this
+                : new SettingsStore(theme, reduceMotion, closeToTray, currentGame, downloadSource,
+                        cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb,
+                        gameMemoryAuto, maxConcurrentDownloads, closeAfterLaunch, buttonEffects,
+                        autoDownloadJava, turbo, pipeline, deferSounds, speedLimitKbps, want,
+                        proxyHostPort);
+    }
+
+    /** 1.7 下载中心：换手动代理地址（null / 空白 → 清空）。同值不换新实例。 */
+    public SettingsStore withProxyHostPort(String hostPort) {
+        String want = hostPort == null ? "" : hostPort.trim();
+        return want.equals(proxyHostPort) ? this
+                : new SettingsStore(theme, reduceMotion, closeToTray, currentGame, downloadSource,
+                        cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb,
+                        gameMemoryAuto, maxConcurrentDownloads, closeAfterLaunch, buttonEffects,
+                        autoDownloadJava, turbo, pipeline, deferSounds, speedLimitKbps, proxyMode,
+                        want);
+    }
+
     /**
      * 写回磁盘。目录建不出来、盘只读、写了改名失败都返回 false，由界面提示「保存失败」。
      *
@@ -566,6 +669,9 @@ public final class SettingsStore {
         map.put("turbo", turbo);
         map.put("pipeline", pipeline);
         map.put("deferSounds", deferSounds);   // 1.6：音效闸门（默认为真）
+        map.put("speedLimitKbps", speedLimitKbps);   // 1.7：0 = 不限速
+        map.put("proxyMode", proxyMode.name());
+        map.put("proxyHostPort", proxyHostPort);
         String text = Json.write(map);
         Path dir = FILE.toAbsolutePath().getParent();
         try {
@@ -650,6 +756,28 @@ public final class SettingsStore {
      */
     private static String parseJavaPath(Object raw) {
         return raw instanceof String text ? text.trim() : "";
+    }
+
+    /** 1.7：代理模式，老配置没这个键 / 认不出来 → AUTO。 */
+    private static ProxyMode parseProxyMode(Object raw) {
+        if (raw instanceof String) {
+            String v = ((String) raw).trim().toUpperCase(Locale.ROOT);
+            if (v.equals("SOCKS")) {
+                v = "SOCKS5";
+            }
+            try {
+                return ProxyMode.valueOf(v);
+            } catch (IllegalArgumentException ignored) {
+                // 认不出来回自动
+            }
+        }
+        return ProxyMode.AUTO;
+    }
+
+    /** 1.7：字符串字段缺键返回空串（不返回 null，界面直接 setText）。 */
+    private static String parseStringDefaultEmpty(Map<String, Object> map, String key) {
+        Object raw = map.get(key);
+        return raw instanceof String ? ((String) raw).trim() : "";
     }
 
     /** 下载源：老配置没这个键 / 值不认识 → 官方（宽容读，不为一个枚举把整份配置降级）。 */
