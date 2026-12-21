@@ -5,8 +5,10 @@ import com.mclauncher.SettingsStore;
 import javafx.animation.Animation;
 import javafx.animation.FadeTransition;
 import javafx.animation.Interpolator;
+import javafx.animation.KeyValue;
 import javafx.animation.ParallelTransition;
 import javafx.animation.TranslateTransition;
+import javafx.application.Platform;
 import javafx.event.Event;
 import javafx.event.EventHandler;
 import javafx.scene.Node;
@@ -50,6 +52,13 @@ public final class GblMotion {
     /** 弹层入场起始位移（px）：轻微下滑，从 -6 回到 0。 */
     public static final double POPUP_OFFSET = -6.0;
 
+    /**
+     * 1.7.2：预热帧透明度，照 HMCL TransitionPane 的 PREPARATION_OPACITY = 0.00001。
+     * 新页面在动画起跑前先以这个近乎全透明的状态参与一次完整 CSS / 布局 / 首帧渲染，
+     * 把首帧的重活留在动画时钟之外（0.0 会被渲染器直接跳过，等于没预热）。
+     */
+    public static final double PREP_OPACITY = 0.00001;
+
     /** 与 ShellView 保持同一条完整资源 URL，模块路径下才能识别重复挂载。 */
     public static final String POPUP_THEME_CSS =
             GblMotion.class.getResource("/com/mclauncher/theme.css").toExternalForm();
@@ -87,6 +96,57 @@ public final class GblMotion {
             // 设置项读取失败按「允许」处理，避免启动早期无配置时卡住 UI
         }
         return !systemPrefersReducedMotion(scene);
+    }
+
+    /**
+     * 1.7.2：脉冲对齐起播（照 HMCL TransitionPane 的起播顺序；动画时长 / 速度一个不改）。
+     *
+     * <p>JavaFX 的 Timeline / Transition 本来就走 60Hz 脉冲，真正让人看着「不是 60 帧」的是起播时机：
+     * 点击那一刻场景图刚改过（切页 / 重建列表 / 弹层展开），同一拍里的 CSS、布局、首帧渲染会把
+     * 动画开头几帧吃掉——时长没变，但中间跳帧。这里先等当前这拍把布局跑完
+     * （{@code addPostLayoutPulseListener} + {@code Platform.requestNextPulse()}），再用
+     * {@code Platform.runLater} 在下一次脉冲前 {@code playFromStart()}，动画从第 1 帧起完整上屏。
+     *
+     * @param scene       目标场景；null / 窗口未显示时直接播（单测 / 无头调用）
+     * @param animation   要播的动画（应当是尚未起播的新动画；顶掉旧动画请先 stop）
+     * @param stillWanted 可选守卫：每次真要播之前再问一次，返回 false 就放弃（已被 stop / 被新动画顶掉）
+     */
+    public static void playAligned(Scene scene, Animation animation, BooleanSupplier stillWanted) {
+        if (animation == null) {
+            return;
+        }
+        if (scene == null || scene.getWindow() == null || !scene.getWindow().isShowing()) {
+            if (stillWanted == null || stillWanted.getAsBoolean()) {
+                animation.playFromStart();
+            }
+            return;
+        }
+        final Runnable[] listener = new Runnable[1];
+        listener[0] = () -> {
+            scene.removePostLayoutPulseListener(listener[0]);
+            Platform.runLater(() -> {
+                if (stillWanted != null && !stillWanted.getAsBoolean()) {
+                    return;
+                }
+                animation.playFromStart();
+            });
+        };
+        Platform.runLater(() -> {
+            if (stillWanted != null && !stillWanted.getAsBoolean()) {
+                return;
+            }
+            if (scene.getWindow() == null || !scene.getWindow().isShowing()) {
+                animation.playFromStart();
+                return;
+            }
+            scene.addPostLayoutPulseListener(listener[0]);
+            Platform.requestNextPulse();
+        });
+    }
+
+    /** 1.7.2：脉冲对齐起播（无取消守卫）。 */
+    public static void playAligned(Scene scene, Animation animation) {
+        playAligned(scene, animation, null);
     }
 
     /**
@@ -180,7 +240,8 @@ public final class GblMotion {
             }
         });
         POPUP_ANIMATIONS.put(popup, animation);
-        animation.play();
+        // 1.7.2：弹层展开先等这一拍布局跑完再起播（HMCL 脉冲对齐）；被 resetPopup 收掉则守卫放弃。
+        playAligned(popup.getScene(), animation, () -> POPUP_ANIMATIONS.get(popup) == animation);
     }
 
     /** 复位弹层根节点状态，并停掉可能仍在跑的入场动画。 */
