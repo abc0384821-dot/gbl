@@ -157,19 +157,23 @@ public final class PillSwitch extends ToggleSwitch {
             return;
         }
 
-        slide = new Timeline(
+        Timeline next = new Timeline(
                 new KeyFrame(Duration.ZERO,
                         new KeyValue(thumb.xProperty(), fromX, Interpolator.EASE_BOTH),
                         new KeyValue(onLayer.opacityProperty(), fromOpacity, Interpolator.EASE_BOTH)),
                 new KeyFrame(SLIDE_DURATION,
                         new KeyValue(thumb.xProperty(), toX, Interpolator.EASE_BOTH),
                         new KeyValue(onLayer.opacityProperty(), toOpacity, Interpolator.EASE_BOTH)));
-        slide.setOnFinished(e -> {
-            slide = null;
+        slide = next;
+        next.setOnFinished(e -> {
+            if (slide == next) {
+                slide = null;
+            }
             onLayer.setOpacity(toOpacity);
             setTrackOn(on);
         });
-        slide.play();
+        // 1.7.2：脉冲对齐起播（照 HMCL；SLIDE_DURATION=200ms 不改）；stopSlide / 新点击后守卫放弃旧动画。
+        GblMotion.playAligned(getScene(), next, () -> slide == next);
     }
 
     /** 同步轨道 .on 样式类（配色由 theme.css 的 .toggle-track.on 给）。 */
