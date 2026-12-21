@@ -2,6 +2,7 @@ package com.mclauncher.ui;
 
 import com.mclauncher.GameEntry;
 import com.mclauncher.GameLauncher;
+import com.mclauncher.GpuModeSwitch;
 import com.mclauncher.LaunchDiagnosis;
 import com.mclauncher.GameScanner;
 import com.mclauncher.LauncherApp;
@@ -454,6 +455,8 @@ public final class ShellView implements UpdateController.UpdateUi {
     private ToggleSwitch buttonEffectsToggle;
     /** 1.1.2：自动下载 Java 开关（缺精确主版本 JRE 时自动下载）。字段为了恢复默认回读。 */
     private ToggleSwitch autoDownloadJavaToggle;
+    /** 1.7.3：启动游戏自动切高性能 GPU 开关。 */
+    private ToggleSwitch autoGpuSwitchToggle;
     private ToggleSwitch trayToggle;
     private ToggleSwitch bootAutostartToggle;
     /** 0.9.6 r3：开机自启开关的程序回填 / 失败回滚闸门，避免 setSelected 反向触发 setEnabled 回环。 */
@@ -17542,6 +17545,10 @@ public final class ShellView implements UpdateController.UpdateUi {
                         "游戏需要某个 Java 版本、本机又没有时，自动下载并安装它；"
                                 + "关掉就用机器上现有的 Java 凑合，可能需要手动指定。",
                         autoDownloadJavaToggle()),
+                row("启动游戏自动切独显",
+                        "开启后启动游戏时把游戏用的 Java 临时设为高性能 GPU（笔记本独显 / 仅限 GPU 模式），"
+                                + "退出游戏后自动恢复原值；没有独立显卡的电脑会自动跳过。",
+                        autoGpuSwitchToggle()),
                 row("自动更新",
                         "开启后自动提示新版本；关掉则只在手动检查时提示。",
                         autoUpdateToggle()),
@@ -18254,6 +18261,20 @@ public final class ShellView implements UpdateController.UpdateUi {
         return toggle;
     }
 
+    /**
+     * 「启动游戏自动切独显」开关（1.7.3）：开 = 启动游戏前把游戏 Java 登记为高性能 GPU，
+     * 退出游戏后恢复原值；没有独显 / 非 Windows 自动跳过。开关语义与数据一致，不用取反。
+     */
+    private Node autoGpuSwitchToggle() {
+        ToggleSwitch toggle = new PillSwitch(settings.isAutoGpuSwitch());
+        this.autoGpuSwitchToggle = toggle;
+        toggle.selectedProperty().addListener((obs, ov, nv) -> {
+            settings = settings.withAutoGpuSwitch(nv);
+            commitSettings();
+        });
+        return toggle;
+    }
+
     private Node trayToggle() {
         ToggleSwitch toggle = new PillSwitch(settings.closeToTray());
         this.trayToggle = toggle;
@@ -18694,6 +18715,9 @@ public final class ShellView implements UpdateController.UpdateUi {
         // 自动下载 Java：开关与数据同义（开 = 缺版本自动下载），直接回读
         if (autoDownloadJavaToggle != null) {
             autoDownloadJavaToggle.setSelected(settings.isAutoDownloadJava());
+        }
+        if (autoGpuSwitchToggle != null) {
+            autoGpuSwitchToggle.setSelected(settings.isAutoGpuSwitch());
         }
         trayToggle.setSelected(settings.closeToTray());
         if (cfKeyField != null) {
@@ -19155,6 +19179,7 @@ public final class ShellView implements UpdateController.UpdateUi {
         consoleStop.setDisable(true);
         openLaunchOverlay(currentVersion);
 
+        final boolean launchAutoGpu = settings.isAutoGpuSwitch();
         Thread worker = new Thread(() -> {
             List<String> notes = new ArrayList<>();
             AccountStore.Account cur = accountStore.current();
@@ -19241,6 +19266,9 @@ public final class ShellView implements UpdateController.UpdateUi {
                     closeLaunchOverlay();
                     return;
                 }
+                // 1.7.3：在后台线程登记高性能 GPU 偏好（可能起 reg.exe，绝不占 FX 线程）；
+                // 取消 / 进程起不来 / 游戏退出都必须恢复原值（见 GpuModeSwitch.Lease）。
+                GpuModeSwitch.Lease gpuLease = GpuModeSwitch.arm(plan.javaExe(), launchAutoGpu);
                 notes.addAll(plan.notes());
                 // 只有离线（无 token）账号才需要这句提醒：外置账号带着真实 token、已注入
                 // authlib-injector，已经能进 LittleSkin 联机服，再说「会一直 401 转圈」就是误导（v0.5.6）
@@ -19257,6 +19285,7 @@ public final class ShellView implements UpdateController.UpdateUi {
                 launchPrepareDone = true;
                 Platform.runLater(() -> {
                     if (launchAborted(token)) {
+                        gpuLease.restore();
                         closeLaunchOverlay();
                         return;
                     }
@@ -19266,7 +19295,7 @@ public final class ShellView implements UpdateController.UpdateUi {
                     }
                     // 进程马上要起了：加载层退场，剩下的时间交给游戏自己的黑屏
                     closeLaunchOverlay();
-                    openSession(plan);
+                    openSession(plan, gpuLease);
                 });
             } catch (GameLauncher.Blocked blocked) {
                 launchPrepareDone = true;
@@ -19393,10 +19422,15 @@ public final class ShellView implements UpdateController.UpdateUi {
     }
 
     /** 拉起进程并开输出泵；拉不起就 commit 一句实话上去。 */
-    private GameLauncher.Session openSession(GameLauncher.Plan plan) {
+    private GameLauncher.Session openSession(GameLauncher.Plan plan,
+                                            GpuModeSwitch.Lease gpuLease) {
         try {
-            launchSession = GameLauncher.start(plan, null);
+            launchSession = GameLauncher.start(plan, null,
+                    gpuLease == null ? null : gpuLease::restoreAfterExit);
         } catch (IOException ex) {
+            if (gpuLease != null) {
+                gpuLease.restore();
+            }
             // 进程都没起来时 logs/crash-reports 一定是空的，靠 launch-info.txt 取证。
             launching = false;
             refreshLaunchButton();
@@ -19452,6 +19486,10 @@ public final class ShellView implements UpdateController.UpdateUi {
         // 项目也没有在退出时 destroy 游戏进程的钩子。
         // 0.9.8 r6：这条也是真退出，走统一收口（摘常驻托盘图标 + 释放单实例锁 / 唤醒通道）。
         if (settings.isCloseAfterLaunch()) {
+            // 1.7.3：启动器马上要退出，GPU 偏好的恢复交给独立小守护等游戏进程结束后做
+            if (gpuLease != null && launchSession != null) {
+                gpuLease.spawnWatchdog(launchSession.pid());
+            }
             SingleInstance.shutdown();
             javafx.application.Platform.exit();
         }
