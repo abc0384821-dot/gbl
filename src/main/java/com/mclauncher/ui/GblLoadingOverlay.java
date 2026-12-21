@@ -314,13 +314,15 @@ public final class GblLoadingOverlay {
             loopBar.setTranslateX(0.0);
             return;
         }
-        loopAnim = new TranslateTransition(Duration.millis(1100), loopBar);
-        loopAnim.setFromX(-w * 0.72);
-        loopAnim.setToX(w * 0.72);
-        loopAnim.setCycleCount(Animation.INDEFINITE);
-        loopAnim.setAutoReverse(true);
-        loopAnim.setInterpolator(Interpolator.EASE_BOTH);
-        loopAnim.play();
+        TranslateTransition loop = new TranslateTransition(Duration.millis(1100), loopBar);
+        loop.setFromX(-w * 0.72);
+        loop.setToX(w * 0.72);
+        loop.setCycleCount(Animation.INDEFINITE);
+        loop.setAutoReverse(true);
+        loop.setInterpolator(Interpolator.EASE_BOTH);
+        loopAnim = loop;
+        // 1.7.2：脉冲对齐起播（照 HMCL）；stopLoop 后守卫返回 false，不会把已停的循环条复活。
+        GblMotion.playAligned(layer.getScene(), loop, () -> loopAnim == loop);
     }
 
     private void stopLoop() {
