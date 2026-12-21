@@ -1459,7 +1459,16 @@ public final class GameLauncher {
 
     /** 拉起游戏进程。{@code onLine} 每一行在后台线程被调用，UI 那边自己切线程。 */
     public static Session start(Plan plan, Consumer<String> onLine) throws IOException {
-        return new Session(plan, onLine);
+        return start(plan, onLine, null);
+    }
+
+    /**
+     * 1.7.3：带退出收尾钩子的启动。{@code onExit} 在进程结束后的收尾线程上恰好执行一次
+     * （用于恢复启动前临时改的 GPU 偏好；失败/停止/自然退出都走同一条 {@link Session#runCleanup()}）。
+     */
+    public static Session start(Plan plan, Consumer<String> onLine, Runnable onExit)
+            throws IOException {
+        return new Session(plan, onLine, onExit);
     }
 
     /**
@@ -1474,12 +1483,18 @@ public final class GameLauncher {
         /** 启动阶段就已经炸了（主线程崩、JVM 却不一定退）：见 {@link #startupCrash()}。 */
         private volatile boolean startupCrash;
         private final List<Runnable> cleanup;
+        private final Runnable onExit;
         private final AtomicBoolean cleaned = new AtomicBoolean();
         /** 用户主动点了「停止游戏」：进程被 destroy 的非 0 退出码不该算异常退出。 */
         private volatile boolean stoppedByUser;
 
         private Session(Plan plan, Consumer<String> onLine) throws IOException {
+            this(plan, onLine, null);
+        }
+
+        private Session(Plan plan, Consumer<String> onLine, Runnable onExit) throws IOException {
             this.cleanup = plan.cleanup();
+            this.onExit = onExit;
             lastPlan = plan;
             // 0.8.6：拉进程前把完整命令（脱敏）与 classpath 落进日志，
             // 这两样以前只在内存里的 Plan.argv() 里，出问题时无从取证。
@@ -1594,7 +1609,18 @@ public final class GameLauncher {
                     } catch (Throwable ignore) {
                     }
                 }
+                if (onExit != null) {
+                    try {
+                        onExit.run();
+                    } catch (Throwable ignore) {
+                    }
+                }
             }
+        }
+
+        /** 游戏进程 PID（1.7.3：启动后关闭启动器时把恢复 GPU 偏好的小守护挂在它身上）。 */
+        public long pid() {
+            return process.pid();
         }
 
         /** 取走自上次调用以来新到的行（UI 按固定间隔来取）。 */
