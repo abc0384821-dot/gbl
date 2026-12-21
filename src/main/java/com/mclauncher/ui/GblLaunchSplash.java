@@ -426,7 +426,9 @@ public final class GblLaunchSplash {
 
         // 图片解码挪到本帧之后：先让整层立刻上屏，再挂标志（这一帧 opacity=0，看不出来）。
         Platform.runLater(this::ensureArt);
-        timeline.playFromStart();
+        // 1.7.2：脉冲对齐起播（照 HMCL）——整层先参与一次布局 / 首帧渲染，1200ms 时间轴下一拍才起跑；
+        // 期间被点击 / Esc 跳过则 running/finished 变 false，守卫放弃，不会把已收尾的开场复活。
+        GblMotion.playAligned(scene, timeline, () -> running && !finished);
     }
 
     /** 挂标志图形（幂等）：首次播放后的下一个脉冲执行，避开点击瞬间的解码开销。 */
