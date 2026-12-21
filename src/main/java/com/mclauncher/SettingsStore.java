@@ -138,6 +138,11 @@ public final class SettingsStore {
      * 关闭时退回旧的「用更高版本凑合」行为。老配置缺键默认开，默认 true。
      */
     private final boolean autoDownloadJava;
+    /**
+     * 启动游戏时自动切换高性能 GPU（1.7.3）：默认开；非 Windows / 没有独显自动跳过。
+     * 写的是 Windows 每应用 GPU 偏好，退出游戏后恢复原值，见 {@link GpuModeSwitch}。
+     */
+    private final boolean autoGpuSwitch;
 
     /**
      * 1.5.6 加速链路总闸：资源下载走「官方优先 + 镜像兜底」的新引擎。
@@ -191,6 +196,22 @@ public final class SettingsStore {
                           boolean buttonEffects, boolean autoDownloadJava,
                           boolean turbo, boolean pipeline, boolean deferSounds,
                           int speedLimitKbps, ProxyMode proxyMode, String proxyHostPort) {
+        this(theme, reduceMotion, closeToTray, currentGame, downloadSource, cfApiKey, javaPath,
+                configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb, gameMemoryAuto,
+                maxConcurrentDownloads, closeAfterLaunch, buttonEffects, autoDownloadJava,
+                turbo, pipeline, deferSounds, speedLimitKbps, proxyMode, proxyHostPort, true);
+    }
+
+    /** 1.7.3 完整构造：在 1.7 的 22 参基础上追加自动切 GPU 开关。 */
+    private SettingsStore(ThemeMode theme, boolean reduceMotion, boolean closeToTray,
+                          String currentGame, DownloadSource downloadSource,
+                          String cfApiKey, String javaPath, boolean configCorrupted,
+                          boolean launchOnBoot, boolean autoUpdate, int gameMemoryMb,
+                          boolean gameMemoryAuto, int maxConcurrentDownloads, boolean closeAfterLaunch,
+                          boolean buttonEffects, boolean autoDownloadJava,
+                          boolean turbo, boolean pipeline, boolean deferSounds,
+                          int speedLimitKbps, ProxyMode proxyMode, String proxyHostPort,
+                          boolean autoGpuSwitch) {
         this.theme = theme;
         this.reduceMotion = reduceMotion;
         this.closeToTray = closeToTray;
@@ -213,6 +234,7 @@ public final class SettingsStore {
         this.speedLimitKbps = Math.max(0, speedLimitKbps);
         this.proxyMode = proxyMode == null ? ProxyMode.AUTO : proxyMode;
         this.proxyHostPort = proxyHostPort == null ? "" : proxyHostPort.trim();
+        this.autoGpuSwitch = autoGpuSwitch;
     }
 
     /**
@@ -232,7 +254,7 @@ public final class SettingsStore {
                 cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb,
                 gameMemoryAuto, maxConcurrentDownloads, closeAfterLaunch, buttonEffects,
                 autoDownloadJava, turbo, pipeline, deferSounds,
-                speedLimitKbps, proxyMode, proxyHostPort);
+                speedLimitKbps, proxyMode, proxyHostPort, autoGpuSwitch);
     }
 
     /**
@@ -264,7 +286,8 @@ public final class SettingsStore {
                 : new SettingsStore(theme, reduceMotion, closeToTray, currentGame, downloadSource,
                         cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb,
                         gameMemoryAuto, maxConcurrentDownloads, closeAfterLaunch, buttonEffects,
-                        autoDownloadJava, turbo, pipeline, on, speedLimitKbps, proxyMode, proxyHostPort);
+                        autoDownloadJava, turbo, pipeline, on, speedLimitKbps, proxyMode, proxyHostPort,
+                        autoGpuSwitch);
     }
 
     /** 换加速链路总闸。同值不换新实例（沿用 withXxx 的一贯口径）。 */
@@ -273,7 +296,8 @@ public final class SettingsStore {
                 : new SettingsStore(theme, reduceMotion, closeToTray, currentGame, downloadSource,
                         cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb,
                         gameMemoryAuto, maxConcurrentDownloads, closeAfterLaunch, buttonEffects,
-                        autoDownloadJava, on, pipeline, deferSounds, speedLimitKbps, proxyMode, proxyHostPort);
+                        autoDownloadJava, on, pipeline, deferSounds, speedLimitKbps, proxyMode, proxyHostPort,
+                        autoGpuSwitch);
     }
 
     /** 换流水线开关。同值不换新实例。 */
@@ -282,7 +306,8 @@ public final class SettingsStore {
                 : new SettingsStore(theme, reduceMotion, closeToTray, currentGame, downloadSource,
                         cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb,
                         gameMemoryAuto, maxConcurrentDownloads, closeAfterLaunch, buttonEffects,
-                        autoDownloadJava, turbo, on, deferSounds, speedLimitKbps, proxyMode, proxyHostPort);
+                        autoDownloadJava, turbo, on, deferSounds, speedLimitKbps, proxyMode, proxyHostPort,
+                        autoGpuSwitch);
     }
 
     /** 出厂设置：跟随系统 / 有动效 / 按钮特效开 / 关闭即退出 / 没选游戏 / 官方下载源 / 无 CF key / 不指定 Java。 */
@@ -351,7 +376,8 @@ public final class SettingsStore {
                 parseBoolDefaultTrue(map, "deferSounds"),   // 1.6：老配置缺键默认开（别跟游戏抢磁盘）
                 parseInt(map, "speedLimitKbps", 0),
                 parseProxyMode(map.get("proxyMode")),
-                parseStringDefaultEmpty(map, "proxyHostPort"));
+                parseStringDefaultEmpty(map, "proxyHostPort"),
+                parseBoolDefaultTrue(map, "autoGpuSwitch"));   // 1.7.3：老配置缺键默认开
     }
 
     public ThemeMode theme() {
@@ -489,6 +515,21 @@ public final class SettingsStore {
                         maxConcurrentDownloads, closeAfterLaunch, buttonEffects, on);
     }
 
+    /** 启动游戏自动切高性能 GPU 开关（1.7.3）：默认开。同值不换新实例。 */
+    public boolean isAutoGpuSwitch() {
+        return autoGpuSwitch;
+    }
+
+    /** 换启动游戏自动切高性能 GPU 开关（1.7.3）。 */
+    public SettingsStore withAutoGpuSwitch(boolean on) {
+        return on == autoGpuSwitch ? this
+                : new SettingsStore(theme, reduceMotion, closeToTray, currentGame, downloadSource,
+                        cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb,
+                        gameMemoryAuto, maxConcurrentDownloads, closeAfterLaunch, buttonEffects,
+                        autoDownloadJava, turbo, pipeline, deferSounds, speedLimitKbps, proxyMode,
+                        proxyHostPort, on);
+    }
+
     public SettingsStore withTheme(ThemeMode mode) {
         return copy(mode, reduceMotion, closeToTray, currentGame, downloadSource,
                 cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb, gameMemoryAuto,
@@ -606,7 +647,8 @@ public final class SettingsStore {
                 : new SettingsStore(theme, reduceMotion, closeToTray, currentGame, downloadSource,
                         cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb,
                         gameMemoryAuto, maxConcurrentDownloads, closeAfterLaunch, buttonEffects,
-                        autoDownloadJava, turbo, pipeline, deferSounds, v, proxyMode, proxyHostPort);
+                        autoDownloadJava, turbo, pipeline, deferSounds, v, proxyMode, proxyHostPort,
+                        autoGpuSwitch);
     }
 
     /** 1.7 下载中心：代理模式。 */
@@ -627,7 +669,7 @@ public final class SettingsStore {
                         cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb,
                         gameMemoryAuto, maxConcurrentDownloads, closeAfterLaunch, buttonEffects,
                         autoDownloadJava, turbo, pipeline, deferSounds, speedLimitKbps, want,
-                        proxyHostPort);
+                        proxyHostPort, autoGpuSwitch);
     }
 
     /** 1.7 下载中心：换手动代理地址（null / 空白 → 清空）。同值不换新实例。 */
@@ -638,7 +680,7 @@ public final class SettingsStore {
                         cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb,
                         gameMemoryAuto, maxConcurrentDownloads, closeAfterLaunch, buttonEffects,
                         autoDownloadJava, turbo, pipeline, deferSounds, speedLimitKbps, proxyMode,
-                        want);
+                        want, autoGpuSwitch);
     }
 
     /**
@@ -665,6 +707,7 @@ public final class SettingsStore {
         map.put("closeAfterLaunch", closeAfterLaunch);
         map.put("buttonEffects", buttonEffects);
         map.put("autoDownloadJava", autoDownloadJava);
+        map.put("autoGpuSwitch", autoGpuSwitch);   // 1.7.3：启动游戏自动切独显（默认开）
         // 1.5.6：两个新开关也落盘。老版本读到这两个键会当未知字段忽略（宽容读），不会报错。
         map.put("turbo", turbo);
         map.put("pipeline", pipeline);
