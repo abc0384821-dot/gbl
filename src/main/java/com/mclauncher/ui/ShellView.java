@@ -1177,6 +1177,8 @@ public final class ShellView implements UpdateController.UpdateUi {
     private volatile boolean launchProgressActive = false;
     /** r4：启动不确定态（ratio<0）的呼吸动画，关闭对话框时必须 stop()。 */
     private Timeline launchIndeterminate = null;
+    /** 1.7.2：不确定态呼吸是否处于「要它跑」的状态（脉冲对齐起播的取消守卫）。 */
+    private boolean launchIndetOn = false;
 
     private final Label navSection = new Label("主菜单");
     private final SVGPath maxIcon = Icons.strokeScaled(Icons.WIN_MAX, WIN_ICON, 1.6);
@@ -1488,7 +1490,9 @@ public final class ShellView implements UpdateController.UpdateUi {
         rippleRef[0] = new ParallelTransition(grow, fade);
         rippleRef[0].setOnFinished(ev -> removeRipple(rippleRef[0], holder));
         activeRipples.add(rippleRef[0]);
-        rippleRef[0].play();
+        // 1.7.2：脉冲对齐起播（照 HMCL）；开播前若被 cancelAllRipples 收走 / 已摘除则守卫放弃，不复活。
+        GblMotion.playAligned(rippleLayer.getScene(), rippleRef[0],
+                () -> activeRipples.contains(rippleRef[0]));
     }
 
     /**
@@ -1655,6 +1659,9 @@ public final class ShellView implements UpdateController.UpdateUi {
 
     /** 1.5.2 QA：账号 / 游戏列表圆点 core 弹出动画累计触发次数。 */
     private static volatile int radioPopCountForTests152 = 0;
+
+    /** 1.7.2：每个圆点 core 最近一次弹出动画（脉冲对齐起播的取消守卫；弱键不拦 GC，也不新增删除口）。 */
+    private static final java.util.Map<Circle, Timeline> RADIO_POP_LATEST = new java.util.WeakHashMap<>();
 
     /** 1.5.2 QA：读取圆点弹出动画触发次数。 */
     public static int radioPopCountForTests152() {
@@ -2696,9 +2703,15 @@ public final class ShellView implements UpdateController.UpdateUi {
                 pop.setToX(1.0);
                 pop.setToY(1.0);
                 pop.setInterpolator(GblMotion.EASE_BOTH);
-                dropHintAnim = new ParallelTransition(fade, pop);
-                dropHintAnim.setOnFinished(e -> dropHintAnim = null);
-                dropHintAnim.play();
+                ParallelTransition anim = new ParallelTransition(fade, pop);
+                dropHintAnim = anim;
+                anim.setOnFinished(e -> {
+                    if (dropHintAnim == anim) {
+                        dropHintAnim = null;
+                    }
+                });
+                // 1.7.2：脉冲对齐起播；收起 / 复位把 dropHintAnim 清掉后，守卫放弃旧动画。
+                GblMotion.playAligned(sc, anim, () -> dropHintAnim == anim);
             } else {
                 resetDropHintVisual();
             }
@@ -3015,7 +3028,7 @@ public final class ShellView implements UpdateController.UpdateUi {
             fade.setFromValue(1.0);
             fade.setToValue(0.0);
             fade.setOnFinished(ev -> toastBox.getChildren().remove(bubble));
-            fade.play();
+            GblMotion.playAligned(bubble.getScene(), fade);
         });
         life.play();
     }
@@ -3521,7 +3534,10 @@ public final class ShellView implements UpdateController.UpdateUi {
             page.setOpacity(1.0);
             return;
         }
-        page.setOpacity(0.0);
+        // 1.7.2：HMCL 预热帧（PREP_OPACITY = 0.00001）——先以近乎全透明参与一次完整的 CSS / 布局 /
+        // 首帧渲染，并借这次渲染把整页位图缓存填满；动画时钟等这一拍过去才起跑，160ms 淡入一帧不丢，
+        // 时长 / 缓动一个字没改。此前是 opacity=0 直接起播，切页首帧重活会把开局几帧吃掉。
+        page.setOpacity(GblMotion.PREP_OPACITY);
         // 0.9.4 r2 C1：淡入期间临时开缓存。shell 根节点挂着全局 SHADOW，子树每帧变化会
         // 触发整窗重合成；只在 160ms 淡入里缓存，播完立刻关掉（常驻 cache 反而更慢）。
         // 1.1.5：联机页有活跃状态刷新与折叠动画，临时整页缓存会叠成合成卡顿；
@@ -3535,13 +3551,15 @@ public final class ShellView implements UpdateController.UpdateUi {
                 new KeyFrame(Duration.ZERO, new KeyValue(page.opacityProperty(), 0.0)),
                 new KeyFrame(Duration.millis(160), new KeyValue(page.opacityProperty(), 1.0)));
         fade.setOnFinished(e -> {
+            page.setOpacity(1.0);
             page.setCache(false);
             if (fadeCacheOwner == page) {
                 fadeCacheOwner = null;
             }
         });
         pageFade = fade;
-        fade.play();
+        // 1.7.2：脉冲对齐起播（照 HMCL：布局脉冲后再 play）；连点切页时旧动画已被 stop，守卫放弃旧的。
+        GblMotion.playAligned(page.getScene(), fade, () -> pageFade == fade);
     }
 
     // ------------------------------------------------------- 下载页 / 版本列表（v0.3）
@@ -4179,7 +4197,10 @@ public final class ShellView implements UpdateController.UpdateUi {
         });
         // 计数同步 +1：play 推到下一个 pulse，自测点完立刻读也要能数到这一次。
         radioPopCountForTests152++;
-        Platform.runLater(pop::play);
+        RADIO_POP_LATEST.put(core, pop);
+        // 1.7.2：脉冲对齐起播（照 HMCL：布局脉冲后再 play 比单个 runLater 更稳）；
+        // 同一 core 连点以最后一次为准，旧 Timeline 的守卫返回 false 不再起播。
+        GblMotion.playAligned(core.getScene(), pop, () -> RADIO_POP_LATEST.get(core) == pop);
     }
 
     /**
@@ -5927,10 +5948,10 @@ public final class ShellView implements UpdateController.UpdateUi {
         ft.setToValue(1);
         if (delayMs > 0) {
             PauseTransition wait = new PauseTransition(Duration.millis(delayMs));
-            wait.setOnFinished(e -> ft.play());
+            wait.setOnFinished(e -> GblMotion.playAligned(node.getScene(), ft));
             wait.play();
         } else {
-            ft.play();
+            GblMotion.playAligned(node.getScene(), ft);
         }
     }
 
@@ -6314,6 +6335,7 @@ public final class ShellView implements UpdateController.UpdateUi {
         final Button retryBtn;
         final Button outBtn;
         javafx.animation.Timeline indet;   // r13：不确定态脉动动画（每行一条）
+        boolean indetOn;                   // 1.7.2：这行当前是否要呼吸（对齐起播的取消守卫）
 
         QueueRowCtl(String key, HBox row, Label no, Label name, Label badge, Region fill, Label pct,
                     Label sub, Label status, SimpleDoubleProperty ratio, boolean content,
@@ -6386,11 +6408,18 @@ public final class ShellView implements UpdateController.UpdateUi {
             ctl.indet.setCycleCount(javafx.animation.Animation.INDEFINITE);
             ctl.indet.setAutoReverse(true);
         }
-        ctl.indet.play();
+        if (ctl.indetOn) {
+            return;   // 已在播（或已排上对齐起播）：不重启呼吸相位
+        }
+        ctl.indetOn = true;
+        final javafx.animation.Timeline rowAnim = ctl.indet;
+        // 1.7.2：脉冲对齐起播（照 HMCL）；行离场 / 转确定态后守卫返回 false，不复活。
+        GblMotion.playAligned(ctl.fill.getScene(), rowAnim, () -> ctl.indetOn && ctl.indet == rowAnim);
     }
 
     /** r13：退出不确定态时停动画、恢复不透明度。 */
     private static void stopQueueIndeterminate(QueueRowCtl ctl) {
+        ctl.indetOn = false;
         if (ctl.indet != null) {
             ctl.indet.stop();
         }
@@ -8747,11 +8776,18 @@ public final class ShellView implements UpdateController.UpdateUi {
             launchIndeterminate.setCycleCount(javafx.animation.Animation.INDEFINITE);
             launchIndeterminate.setAutoReverse(true);
         }
-        launchIndeterminate.play();
+        if (launchIndetOn) {
+            return;   // 已在播（或已排上对齐起播）：重复调用不重启呼吸相位
+        }
+        launchIndetOn = true;
+        final Timeline indet = launchIndeterminate;
+        // 1.7.2：脉冲对齐起播（照 HMCL）；stopLaunchIndeterminate 后守卫返回 false，不复活。
+        GblMotion.playAligned(launchFill.getScene(), indet, () -> launchIndetOn && launchIndeterminate == indet);
     }
 
     /** r4：退出不确定态 / 关闭对话框时停动画、摘样式类、恢复不透明度。 */
     private void stopLaunchIndeterminate() {
+        launchIndetOn = false;
         if (launchIndeterminate != null) {
             launchIndeterminate.stop();
         }
