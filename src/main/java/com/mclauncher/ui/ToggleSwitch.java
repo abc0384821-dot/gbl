@@ -243,9 +243,10 @@ public class ToggleSwitch extends Pane {
     protected void animateTo(boolean on) {
         stopAnim();
         double from = dot.getScaleX();
+        final Timeline next;
         if (on) {
             ring.setStroke(ACCENT);   // 选中：环立即转绿
-            anim = new Timeline(
+            next = new Timeline(
                     new KeyFrame(Duration.ZERO,
                             new KeyValue(dot.scaleXProperty(), Math.max(from, 0.001), Interpolator.EASE_OUT),
                             new KeyValue(dot.scaleYProperty(), Math.max(from, 0.001), Interpolator.EASE_OUT)),
@@ -255,25 +256,31 @@ public class ToggleSwitch extends Pane {
                     new KeyFrame(POP_UP_B,
                             new KeyValue(dot.scaleXProperty(), 1.0, Interpolator.EASE_BOTH),
                             new KeyValue(dot.scaleYProperty(), 1.0, Interpolator.EASE_BOTH)));
-            anim.setOnFinished(e -> {
-                anim = null;
+            next.setOnFinished(e -> {
+                if (anim == next) {
+                    anim = null;
+                }
                 setDotScale(1);
             });
         } else {
-            anim = new Timeline(
+            next = new Timeline(
                     new KeyFrame(Duration.ZERO,
                             new KeyValue(dot.scaleXProperty(), Math.max(from, 0.001), Interpolator.EASE_IN),
                             new KeyValue(dot.scaleYProperty(), Math.max(from, 0.001), Interpolator.EASE_IN)),
                     new KeyFrame(RETRACT,
                             new KeyValue(dot.scaleXProperty(), 0.0, Interpolator.EASE_IN),
                             new KeyValue(dot.scaleYProperty(), 0.0, Interpolator.EASE_IN)));
-            anim.setOnFinished(e -> {
-                anim = null;
+            next.setOnFinished(e -> {
+                if (anim == next) {
+                    anim = null;
+                }
                 setDotScale(0);
                 refreshColors();   // 圆点收回后圆环才回灰（选中态已被 selected 改成 false）
             });
         }
-        anim.play();
+        anim = next;
+        // 1.7.2：脉冲对齐起播（照 HMCL；时长 110/180/140ms 一个不改）；被 stopAnim / 新点击顶掉时守卫放弃。
+        GblMotion.playAligned(getScene(), next, () -> anim == next);
     }
 
     /** 停掉当前动画；覆写动画的子类也会用这个方法做互斥。 */
