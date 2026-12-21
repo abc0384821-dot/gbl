@@ -163,15 +163,19 @@ public final class GblTitledPaneSkin extends SkinBase<TitledPane> {
             setTransition(to);
             return;
         }
-        timeline = new Timeline(
+        Timeline next = new Timeline(
                 new KeyFrame(Duration.ZERO, new KeyValue(transition, from)),
                 new KeyFrame(GblMotion.REVEAL,
                         new KeyValue(transition, to, GblMotion.EASE_BOTH)));
-        timeline.setOnFinished(e -> {
-            timeline = null;
+        timeline = next;
+        next.setOnFinished(e -> {
+            if (timeline == next) {
+                timeline = null;
+            }
             setTransition(targetValue);
         });
-        timeline.play();
+        // 1.7.2：脉冲对齐起播（照 HMCL；REVEAL=150ms 不改）；连点 / 收起时旧 Timeline 被 stop，守卫放弃它。
+        GblMotion.playAligned(getSkinnable().getScene(), next, () -> timeline == next);
     }
 
     /** 直接落终态；收起时最后隐藏内容。 */
