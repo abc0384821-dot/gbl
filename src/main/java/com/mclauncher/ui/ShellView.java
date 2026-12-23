@@ -167,8 +167,8 @@ public final class ShellView implements UpdateController.UpdateUi {
     public static final String FP_098_R3_UI = "0.9.8 r3 界面文案精简";
     static { System.err.println("[ui] " + FP_098_R3_UI); }
 
-    private static final double NAV_WIDE = 244;
-    private static final double NAV_NARROW = 76;
+    private static final double NAV_WIDE = 72;
+    private static final double NAV_NARROW = 64;
     private static final double NAV_BREAK = 900;    // 侧边栏收成图标条的断点
     /** 1.5：左下角账号卡的头像边长（旧版口径；居中那版是被 StackPane 拉宽的，尺寸没变过）。 */
     private static final double USER_HEAD_PX = 34;
@@ -824,12 +824,15 @@ public final class ShellView implements UpdateController.UpdateUi {
     private FlowPane modpackCategoryRow;
     private List<String> modpackSelectedCats;
     private VBox heroLeft;
-    private VBox heroRight;
+    private HBox heroRight;
     private Label heroTitle;
     private Label heroDesc;
+    private Label heroEyebrow;
+    private Button heroFolder;
+    private Button heroAlt;
     private final List<PlayCardBody> playBodies = new ArrayList<>();
     private final VBox userCard = new VBox(8);
-    private Label userName;
+    private Tooltip userCardTip;
     /**
      * 1.5：最大化之前的窗口 bounds（x / y / w / h）。TRANSPARENT 窗口最大化后会被夹到工作区，
      * 平台自己不再保留「还原尺寸」，所以还原必须靠这份记录。每次最大化时重新记。
@@ -1183,11 +1186,9 @@ public final class ShellView implements UpdateController.UpdateUi {
     /** 1.7.2：不确定态呼吸是否处于「要它跑」的状态（脉冲对齐起播的取消守卫）。 */
     private boolean launchIndetOn = false;
 
-    private final Label navSection = new Label("主菜单");
     private final SVGPath maxIcon = Icons.strokeScaled(Icons.WIN_MAX, WIN_ICON, 1.6);
     private final SVGPath restoreIcon = Icons.strokeScaled(Icons.WIN_RESTORE, WIN_ICON, 1.6);
     private final List<HBox> navItems = new ArrayList<>();
-    private final List<Label> navLabels = new ArrayList<>();
 
     /** stage 传进来是因为自绘标题栏要自己控制最小化 / 最大化 / 关闭。 */
     public Scene createScene(Stage stage) {
@@ -2049,12 +2050,11 @@ public final class ShellView implements UpdateController.UpdateUi {
 
     private void buildNav() {
         nav.getStyleClass().add("side-bar");
-        nav.setPadding(new Insets(16, 12, 14, 12));
+        nav.setPadding(new Insets(14, 13, 14, 13));
+        nav.setSpacing(0);
 
-        navSection.getStyleClass().add("nav-section");
-        nav.getChildren().add(navSection);
-
-        // v0.1.4 起删掉「版本」：那个入口对应的版本管理还没做，摆着只会点开什么都没有
+        // 1.7.4：左侧功能栏改成窄图标栏（参考 Axolotl）：只留图标，选中态是实心主题绿圆角方块，
+        // 名字收进悬停提示；设置与账号沉到底部。NavItem 的文案与顺序不动（门禁按顺序断言）。
         List<NavItem> items = List.of(
                 new NavItem("启动", Icons.NAV_LAUNCH, Page.HOME),
                 // 1.0.8：只用 NAV_* 专用图标，PLAY / DOWNLOAD / CUBE 等老常量仍被封面兜底等处复用，绝不改字
@@ -2068,9 +2068,12 @@ public final class ShellView implements UpdateController.UpdateUi {
                 new NavItem("控制台", Icons.NAV_CONSOLE, Page.CONSOLE),
                 new NavItem("多人联机", Icons.NAV_MULTIPLAYER, Page.MULTIPLAYER),
                 new NavItem("设置", Icons.NAV_SETTINGS, Page.SETTINGS));
-                // v0.5.3 起侧边栏不放「账号」入口：走右下角账号卡（openAccountPage）
+                // v0.5.3 起侧边栏不放「账号」入口：走底部头像按钮（openAccountPage）
 
-        VBox list = new VBox(3);
+        VBox list = new VBox(8);
+        list.getStyleClass().add("nav-list");
+        list.setAlignment(Pos.TOP_CENTER);
+        HBox settingsItem = null;
         for (int i = 0; i < items.size(); i++) {
             NavItem spec = items.get(i);
             HBox item = navItem(spec.text(), spec.icon(), spec.page());
@@ -2098,17 +2101,25 @@ public final class ShellView implements UpdateController.UpdateUi {
             }
             navItems.add(item);
             navItemByPage.put(spec.page(), item);   // 1.2.6：QA 真实点击路径按页索引
-            navLabels.add((Label) item.getChildren().get(1));
-            list.getChildren().add(item);
+            if (spec.page() == Page.SETTINGS) {
+                settingsItem = item;   // 1.7.4：齿轮固定到底部
+            } else {
+                list.getChildren().add(item);
+            }
         }
         nav.getChildren().add(list);
 
         VBox.setVgrow(navSpacer, Priority.ALWAYS);
         nav.getChildren().add(navSpacer);
 
-        // 1.5：账号卡回旧版布局——头像居左、名字在头像正下方靠左，卡片撑满侧栏宽度。
-        // 上一版头像之所以「居中偏上」，是因为 StackPane 被 VBox 拉满整行宽度后自己把 34px
-        // 的图摆到了正中间；把头像框的 max 尺寸锁死在 34×34，StackPane 就只有 34 宽，居左成立。
+        VBox bottom = new VBox(8);
+        bottom.getStyleClass().add("nav-bottom");
+        bottom.setAlignment(Pos.CENTER);
+        if (settingsItem != null) {
+            bottom.getChildren().add(settingsItem);
+        }
+
+        // 1.7.4：底部账号按钮——窄栏只留头像，点开账号页；账号名放悬停提示（refreshUserChip 同步）
         userHeadBox = new StackPane();
         userHeadBox.setPrefSize(USER_HEAD_PX, USER_HEAD_PX);
         userHeadBox.setMinSize(USER_HEAD_PX, USER_HEAD_PX);
@@ -2118,35 +2129,48 @@ public final class ShellView implements UpdateController.UpdateUi {
         userHead.setFitHeight(USER_HEAD_PX);
         userHead.setSmooth(false);
         userHeadBox.getChildren().add(userHead);
-        userName = new Label("无账号");
-        userName.getStyleClass().add("user-name");
-        // 卡片加宽后名字跟着放宽（Java 侧显式给值，覆盖 theme.css 里那条 160px 上限），
-        // 超长仍走 ellipsis，不会把卡片顶宽
-        userName.setMaxWidth(Double.MAX_VALUE);
-        userCard.getChildren().addAll(userHeadBox, userName);
-        userCard.setAlignment(Pos.TOP_LEFT);
-        userCard.setPadding(new Insets(10, 12, 10, 12));
-        userCard.setMaxWidth(Double.MAX_VALUE);
+        userCard.getChildren().setAll(userHeadBox);
+        userCard.setAlignment(Pos.CENTER);
+        userCard.setPadding(new Insets(5));
         userCard.getStyleClass().add("user-card");
-        // v0.5.3：这张卡就是账号页的入口（侧边栏没有「账号」项了）
+        userCard.setAccessibleText("账号");
+        userCardTip = navTip("账号");
+        Tooltip.install(userCard, userCardTip);
+        // v0.5.3：这颗头像就是账号页的入口（侧边栏没有「账号」项）
         userCard.setCursor(Cursor.HAND);
         userCard.setOnMouseClicked(e -> openAccountPage());
-        nav.getChildren().add(userCard);
+        bottom.getChildren().add(userCard);
+        nav.getChildren().add(bottom);
         refreshUserChip();
     }
 
+    /** 1.7.4 悬停提示：深色小气泡，浅色 / 深色下都看得清（Tooltip 是独立弹窗，不继承 shell 的 .dark）。 */
+    private Tooltip navTip(String text) {
+        Tooltip tip = new Tooltip(text);
+        tip.setShowDelay(Duration.millis(220));
+        tip.setShowDuration(Duration.seconds(8));
+        tip.setHideDelay(Duration.millis(70));
+        tip.setStyle("-fx-background-color: #1d2939; -fx-background-radius: 8; -fx-border-radius: 8; "
+                + "-fx-border-color: rgba(255,255,255,0.14); -fx-border-width: 1; "
+                + "-fx-text-fill: #f2f4f7; -fx-font-size: 12px; -fx-font-weight: bold; "
+                + "-fx-padding: 5 9 5 9;");
+        return tip;
+    }
+
     private HBox navItem(String text, String icon, Page page) {
-        HBox box = new HBox(12);
+        HBox box = new HBox();
         box.getStyleClass().add("nav-item");
-        box.setAlignment(Pos.CENTER_LEFT);
-        box.setPadding(new Insets(9, 12, 9, 12));
+        box.setAlignment(Pos.CENTER);
+        box.setMinSize(46, 46);
+        box.setPrefSize(46, 46);
+        box.setMaxSize(46, 46);
+        box.setAccessibleText(text);
         box.setOnMouseClicked(e -> selectNavItem(box, page));
 
-        SVGPath iconNode = Icons.createNav(icon, 20);   // 1.0.8：导航专用 even-odd 填充，细节能镂空
+        SVGPath iconNode = Icons.createNav(icon, 22);   // 1.0.8：导航专用 even-odd 填充，细节能镂空
         iconNode.getStyleClass().add("nav-icon");
-        Label label = new Label(text);
-        label.getStyleClass().add("nav-label");
-        box.getChildren().addAll(iconNode, label);
+        box.getChildren().add(iconNode);
+        Tooltip.install(box, navTip(text));
         return box;
     }
 
@@ -2154,6 +2178,7 @@ public final class ShellView implements UpdateController.UpdateUi {
         for (HBox item : navItems) {
             item.getStyleClass().remove("selected");
         }
+        userCard.getStyleClass().remove("selected");
         target.getStyleClass().add("selected");
         if (page == null) {
             // 未接功能的入口不切页：内容区保持当前页，避免「点了设置、页面却莫名变了」
@@ -2170,35 +2195,38 @@ public final class ShellView implements UpdateController.UpdateUi {
         showPage(page);
     }
 
-    /** 点右下角账号卡打开账号页（侧边栏不再放账号入口，v0.5.3 起走这里）。 */
+    /** 点左下角头像按钮打开账号页（侧边栏不再放账号入口，v0.5.3 起走这里）。 */
     private void openAccountPage() {
         // 0.9.1：与 selectNavItem 同口径——已经在账号页就别再 showPage + fadeIn，
-        // 否则一直点左下角账号卡会一遍遍重播淡入，动画还会叠在一起抖。
+        // 否则一直点账号卡会一遍遍重播淡入，动画还会叠在一起抖。
         if (currentPage == Page.ACCOUNT) {
             return;
         }
         for (HBox item : navItems) {
             item.getStyleClass().remove("selected");
         }
+        userCard.getStyleClass().add("selected");
         showPage(Page.ACCOUNT);
         refreshAccountPage();
     }
 
-    /** 右下角账号卡文案：没账号显示「无账号」，有账号显示「离线账号 · 名字」。 */
+    /** 底部账号按钮的悬停提示：没账号显示「未登录」，有账号显示「类型 · 名字」。 */
     private void refreshUserChip() {
-        if (userName == null) {
-            return;
-        }
         AccountStore.Account cur = accountStore.current();
+        String label;
         if (cur == null) {
-            userName.setText("无账号");
+            label = "账号 · 未登录（点此添加）";
         } else if (cur.type == AccountStore.Type.LITTLESKIN) {
-            userName.setText("外置账号 · " + cur.name);
+            label = "外置账号 · " + cur.name;
         } else if (cur.type == AccountStore.Type.MICROSOFT) {
-            userName.setText("微软账号 · " + cur.name);
+            label = "微软账号 · " + cur.name;
         } else {
-            userName.setText("离线账号 · " + cur.name);
+            label = "离线账号 · " + cur.name;
         }
+        if (userCardTip != null) {
+            userCardTip.setText(label);
+        }
+        userCard.setAccessibleText(label);
         refreshUserHead();
         // 1.1.3：外置账号切到当前 / 首次进账号页时，后台拉一次服务器皮肤（命中 24h 缓存秒回）
         if (cur != null) {
@@ -18984,6 +19012,8 @@ public final class ShellView implements UpdateController.UpdateUi {
         if (firstRunGuideCard != null) {
             page.getChildren().add(firstRunGuideCard);
         }
+        // 1.7.4：快捷入口（下载 / 游戏列表 / 游戏管理 / 多人联机）；侧栏改成纯图标后这里给带文字的大按钮
+        page.getChildren().add(buildHomeQuickGrid());
 
         StackPage wrap = new StackPage(page);
         ScrollPane scroll = new ScrollPane(wrap);
@@ -19815,127 +19845,239 @@ public final class ShellView implements UpdateController.UpdateUi {
     }
 
     private VBox buildHero() {
-        VBox hero = new VBox(18);
+        // 1.7.4 启动页改版：有底色的主视觉卡（左上状态眉标 + 版本大标题 + 说明 + 右侧主题绿徽标），
+        // 操作按钮收成左下的一排。不再是「透明空卡 + 贴底一条」，也不再被 VBox 拉满整页高度。
+        VBox hero = new VBox(20);
         hero.getStyleClass().addAll("card", "hero");
-        hero.setPadding(new Insets(24, 24, 8, 24));
+        hero.setPadding(new Insets(26, 28, 24, 28));
 
-        // 0.9.4：启动页改成「上部说明 + 底部操作条」。hero 由 page 撑满剩余高度，
-        // 顶部弹簧把底部操作条顶到操作区下沿：版本号大字号在左、两颗按钮在右。
-        VBox left = new VBox(10);
-        left.setAlignment(Pos.CENTER_LEFT);
-        // 一个游戏都没装：Hero 标题说事实，desc 顺便把人引到「下载」去
+        Rectangle dot = new Rectangle(8, 8);
+        dot.setArcWidth(8);
+        dot.setArcHeight(8);
+        dot.getStyleClass().add("dot");
+        heroEyebrow = new Label("开始使用");
+        heroEyebrow.getStyleClass().add("hero-eyebrow");
+        HBox brow = new HBox(7);
+        brow.setAlignment(Pos.CENTER_LEFT);
+        brow.getStyleClass().add("hero-brow");
+        brow.getChildren().addAll(dot, heroEyebrow);
+
         heroTitle = new Label("还没有游戏");
         heroTitle.getStyleClass().add("hero-title");
         heroDesc = new Label("暂无游戏，可在「下载」页安装。");
         heroDesc.getStyleClass().add("hero-desc");
         heroDesc.setWrapText(true);
-        heroDesc.setMaxWidth(460);
-        left.getChildren().addAll(heroTitle, heroDesc);
+        heroDesc.setMaxWidth(520);
 
-        // 右端按钮区：两颗按钮竖排（启动游戏在上）、右对齐、等宽加大（0.9.5 反馈）。
-        VBox right = new VBox();
-        right.setAlignment(Pos.CENTER_RIGHT);
-        right.setMinWidth(220.0);
-        VBox buttons = new VBox(10);
-        buttons.setAlignment(Pos.CENTER_RIGHT);
-        buttons.setFillWidth(true);
+        VBox left = new VBox(8);
+        left.setAlignment(Pos.CENTER_LEFT);
+        left.getChildren().addAll(brow, heroTitle, heroDesc);
+
+        // 右侧装饰徽标：主题绿渐变圆角方块 + 白色 GBL 标，纯装饰不吃鼠标
+        StackPane art = new StackPane();
+        art.getStyleClass().add("hero-art");
+        art.setMinSize(124, 124);
+        art.setPrefSize(124, 124);
+        art.setMaxSize(124, 124);
+        art.setMouseTransparent(true);
+        SVGPath artLogo = Icons.create(Icons.LOGO, 64);
+        artLogo.getStyleClass().add("hero-art-logo");
+        art.getChildren().add(artLogo);
+        VBox artWrap = new VBox(art);
+        artWrap.setAlignment(Pos.CENTER_RIGHT);
+
+        HBox topRow = new HBox(18);
+        topRow.setAlignment(Pos.CENTER_LEFT);
+        Region rowFiller = filler();
+        HBox.setHgrow(rowFiller, Priority.ALWAYS);
+        topRow.getChildren().addAll(left, rowFiller, artWrap);
+
+        // 操作条：沿用 hero-actionbar 类，壁纸模式下这一条自动变成液态玻璃条
+        HBox actionBar = new HBox(10);
+        actionBar.getStyleClass().add("hero-actionbar");
+        actionBar.setAlignment(Pos.CENTER_LEFT);
+        // 只包住这一排按钮：壁纸模式下玻璃条跟着按钮宽度走，不横跨整行
+        actionBar.setMaxWidth(Region.USE_PREF_SIZE);
+
         heroPlay = new Button("启动游戏");
-        heroPlay.setGraphic(Icons.create(Icons.PLAY, 16.0));
+        heroPlay.setGraphic(Icons.create(Icons.PLAY, 18.0));
         heroPlay.setGraphicTextGap(9.0);
         heroPlay.getStyleClass().add("btn-play");
         // 独立类名：Snapshot 与「跑一局游戏」的自测要点名点它，别去摘 btn-play（那一类有好几颗）
         heroPlay.getStyleClass().add("hero-play");
-        heroPlay.setMinHeight(54.0);
-        heroPlay.setMaxWidth(Double.MAX_VALUE);
+        heroPlay.setMinWidth(184.0);
+        heroPlay.setMinHeight(52.0);
         heroPlay.setOnAction(e -> onLaunchClick());
-        Button folder = new Button("打开游戏目录");
-        folder.setGraphic(Icons.create(Icons.FOLDER, 16.0));
-        folder.setGraphicTextGap(9.0);
-        folder.getStyleClass().add("btn-ghost");
+
+        heroFolder = new Button("打开游戏目录");
+        heroFolder.setGraphic(Icons.create(Icons.FOLDER, 16.0));
+        heroFolder.setGraphicTextGap(9.0);
+        heroFolder.getStyleClass().add("btn-ghost");
         // 0.9.6 r3 B4：独立类名，供 theme.css 用限定选择器只放大这两颗按钮的字号。
-        folder.getStyleClass().add("hero-open-dir");
-        folder.setMinHeight(54.0);
-        folder.setMaxWidth(Double.MAX_VALUE);
-        // r4：原来这颗按钮没有 setOnAction，纯装饰 → 点了必然没反应。
-        // 复用管理页已验证的 runDiskOp(GameScanner.openFolder) 写法；但 Platform.reveal 对
-        // 不存在的路径会静默 return，所以先确保游戏目录在（只创建不删除），失败给可见提示。
-        folder.setOnAction(e -> {
-            if (currentGameId == null) {
-                toast("还没有当前游戏");
-                return;
-            }
-            Path dir;
-            try {
-                // r4：用 public 的 gameDirFor 自己拼出 UI 当前游戏目录（不依赖 openFolder
-                // 内部私有的 gameDir 解析），currentGameId 带加载器后缀时也按同一 id 落地。
-                dir = GameScanner.gameDirFor(currentGameId);
-                Files.createDirectories(dir);   // 只创建不删除：reveal 对不存在的路径会静默 return
-            } catch (IOException | RuntimeException ex) {
-                String msg = "打不开游戏目录（目录创建失败）：" + ex.getMessage();
-                toast(msg);
-                setConsoleStatus(msg);
-                return;
-            }
-            if (!Files.isDirectory(dir)) {
-                String msg = "打不开游戏目录（目录不可用）：" + dir;
-                toast(msg);
-                setConsoleStatus(msg);
-                return;
-            }
-            // 目录已确认存在，复用管理页已验证的 runDiskOp(GameScanner.openFolder) 写法。
-            // gameDirFor 与 openFolder 内部 gameDir 同源（都是 versionsDir().resolve(id)），
-            // 不存在「解析路径与 UI 当前目录不一致」；即便将来服务层改了解析规则导致
-            // openFolder 抛错，runDiskOp 也只记日志，下面的可见反馈仍保证按钮点了有反应。
-            runDiskOp(() -> GameScanner.openFolder(currentGameId), "打开文件夹");
-            String ok = "已打开游戏目录：" + dir;   // r4：点击后至少有一个可见反馈，绝不静默
-            toast(ok);
-            setConsoleStatus(ok);
-        });
-        buttons.getChildren().addAll(heroPlay, folder);
-        right.getChildren().add(buttons);
+        heroFolder.getStyleClass().add("hero-open-dir");
+        heroFolder.setMinHeight(52.0);
+        heroFolder.setOnAction(e -> openCurrentGameFolder());
+
+        heroAlt = new Button("去下载游戏");
+        heroAlt.getStyleClass().add("btn-ghost");
+        heroAlt.getStyleClass().add("hero-alt");
+        heroAlt.setGraphicTextGap(9.0);
+        heroAlt.setMinHeight(52.0);
+        heroAlt.setOnAction(e -> onHeroAlt());
+
+        actionBar.getChildren().addAll(heroPlay, heroFolder, heroAlt);
 
         heroLeft = left;
-        heroRight = right;
-
-        // 底部操作条：左端文案 + 中段弹簧 + 右端按钮，天然左右分置（HBox 没有 SPACE_BETWEEN 枚举）。
-        HBox actionBar = new HBox(10);
-        actionBar.getStyleClass().add("hero-actionbar");
-        actionBar.setAlignment(Pos.CENTER_LEFT);
-        Region barFiller = new Region();
-        HBox.setHgrow(barFiller, Priority.ALWAYS);
-        actionBar.getChildren().addAll(left, barFiller, right);
-
-        // 顶部弹簧把操作条顶到 hero 底部；hero 自身由 page 的 VBox.setVgrow 撑满剩余高度。
-        Region topSpacer = new Region();
-        VBox.setVgrow(topSpacer, Priority.ALWAYS);
-        hero.getChildren().addAll(topSpacer, actionBar);
-        // 0.9.4：hero 撑满 page 剩余高度，操作条才落到操作区底部。
-        VBox.setVgrow(hero, Priority.ALWAYS);
+        heroRight = actionBar;
+        hero.getChildren().addAll(topRow, actionBar);
 
         refreshHero();
         return hero;
     }
 
-    /**
-     * Hero 的文案与按钮一起由「现在有没有游戏」决定。
-     *
-     * 没有游戏时右侧整块（heroRight）都不挂：那块里本来就只有「启动游戏 / 打开游戏目录」两个按钮，
-     * 留着就是一个空壳容器 + 一个撑着 minWidth 的空洞，不如直接收掉，让左边文案占满整张卡。
-     */
-    private void refreshHero() {
+    /** 启动页快捷入口：四张带文字的卡片，点一下走侧栏同一套真实点击链（选中态与切页一起同步）。 */
+    private Node buildHomeQuickGrid() {
+        VBox wrap = new VBox(10);
+        wrap.getStyleClass().add("home-quick-wrap");
+        Label title = new Label("快捷入口");
+        title.getStyleClass().add("home-section-title");
+        HBox row = new HBox(12);
+        row.getStyleClass().add("home-quick-row");
+        row.getChildren().addAll(
+                quickCard("下载游戏", "挑版本、装整合包", Icons.NAV_DOWNLOAD, Page.DOWNLOAD, "home-quick-download"),
+                quickCard("游戏列表", "已装好的游戏", Icons.NAV_GAMES, Page.GAMELIST, "home-quick-gamelist"),
+                quickCard("游戏管理", "模组、光影、世界", Icons.NAV_MANAGE, Page.GAMEMGMT, "home-quick-gamemgmt"),
+                quickCard("多人联机", "开房间一起玩", Icons.NAV_MULTIPLAYER, Page.MULTIPLAYER, "home-quick-multiplayer"));
+        wrap.getChildren().addAll(title, row);
+        return wrap;
+    }
+
+    private VBox quickCard(String title, String desc, String icon, Page page, String ownClass) {
+        VBox card = new VBox(9);
+        card.getStyleClass().addAll("card", "quick-card", ownClass);
+        card.setPadding(new Insets(16, 16, 16, 16));
+        card.setMinWidth(0);
+        card.setPrefWidth(200);
+        card.setMaxWidth(Double.MAX_VALUE);
+        HBox.setHgrow(card, Priority.ALWAYS);
+        card.setCursor(Cursor.HAND);
+        card.setAccessibleText(title);
+
+        StackPane badge = new StackPane();
+        badge.getStyleClass().add("quick-badge");
+        badge.setMinSize(38, 38);
+        badge.setPrefSize(38, 38);
+        badge.setMaxSize(38, 38);
+        SVGPath iconNode = Icons.createNav(icon, 19);
+        iconNode.getStyleClass().add("quick-icon");
+        badge.getChildren().add(iconNode);
+
+        Label t = new Label(title);
+        t.getStyleClass().add("quick-title");
+        Label d = new Label(desc);
+        d.getStyleClass().add("quick-desc");
+        d.setWrapText(true);
+        card.getChildren().addAll(badge, t, d);
+        card.setOnMouseClicked(e -> {
+            HBox item = navItemByPage.get(page);
+            if (item != null && item.getOnMouseClicked() != null) {
+                item.getOnMouseClicked().handle(null);
+            } else {
+                showPage(page);
+            }
+        });
+        return card;
+    }
+
+    /** 「打开游戏目录」的点击处理（1.7.4 从 buildHero 内联拆成独立方法，逻辑逐行保持）。 */
+    private void openCurrentGameFolder() {
+        if (currentGameId == null) {
+            toast("还没有当前游戏");
+            return;
+        }
+        Path dir;
+        try {
+            // r4：用 public 的 gameDirFor 自己拼出 UI 当前游戏目录（不依赖 openFolder
+            // 内部私有的 gameDir 解析），currentGameId 带加载器后缀时也按同一 id 落地。
+            dir = GameScanner.gameDirFor(currentGameId);
+            Files.createDirectories(dir);   // 只创建不删除：reveal 对不存在的路径会静默 return
+        } catch (IOException | RuntimeException ex) {
+            String msg = "打不开游戏目录（目录创建失败）：" + ex.getMessage();
+            toast(msg);
+            setConsoleStatus(msg);
+            return;
+        }
+        if (!Files.isDirectory(dir)) {
+            String msg = "打不开游戏目录（目录不可用）：" + dir;
+            toast(msg);
+            setConsoleStatus(msg);
+            return;
+        }
+        // 目录已确认存在，复用管理页已验证的 runDiskOp(GameScanner.openFolder) 写法。
+        runDiskOp(() -> GameScanner.openFolder(currentGameId), "打开文件夹");
+        String ok = "已打开游戏目录：" + dir;   // r4：点击后至少有一个可见反馈，绝不静默
+        toast(ok);
+        setConsoleStatus(ok);
+    }
+
+    /** 启动页次按钮：没游戏→去下载页；有游戏但没账号→去账号页（每次按当前状态判定）。 */
+    private void onHeroAlt() {
         boolean hasGame = currentVersion != null && !currentVersion.isBlank();
         boolean hasAccount = accountStore.current() != null;
+        if (hasGame && !hasAccount) {
+            openAccountPage();
+        } else if (!hasGame) {
+            HBox navItemForDownload = navItemByPage.get(Page.DOWNLOAD);
+            if (navItemForDownload != null && navItemForDownload.getOnMouseClicked() != null) {
+                navItemForDownload.getOnMouseClicked().handle(null);   // 走侧栏真实点击链，顺带同步选中态
+            } else {
+                showPage(Page.DOWNLOAD);
+            }
+        }
+    }
+
+    /**
+     * Hero 的文案与按钮一起由「现在有没有游戏 / 账号」决定。
+     *
+     * <p>1.7.4：缺哪一项就只亮对应的那一步按钮（没游戏→去下载；没账号→去添加账号），
+     * 无账号不给启动键是硬规则，不再整块藏掉右侧。
+     */
+    private void refreshHero() {
+        if (heroTitle == null) return;
+        boolean hasGame = currentVersion != null && !currentVersion.isBlank();
+        boolean hasAccount = accountStore.current() != null;
+        boolean running = launchSession != null && launchSession.running();
         heroTitle.setText(hasGame ? currentVersion : "还没有游戏");
         if (!hasGame) {
-            heroDesc.setText("暂无游戏，可在「下载」页安装。");
+            heroEyebrow.setText("开始使用");
+            heroDesc.setText("还没有装游戏：去「下载」页挑一个版本，装好回来就能玩。");
         } else if (!hasAccount) {
-            heroDesc.setText("还没选账号：点右下角的账号卡打开账号页，添加一个离线账号才能进游戏。");
+            heroEyebrow.setText("还差一个账号");
+            heroDesc.setText("版本 " + currentVersion + " 已就绪，还差一个账号：点「去添加账号」建一个离线账号就能开玩。");
         } else {
-            heroDesc.setText("点「启动游戏」进入这个版本（当前账号：" + accountStore.current().name + "）。");
+            heroEyebrow.setText(running ? "游戏运行中" : "准备就绪");
+            heroDesc.setText("当前账号：" + accountStore.current().name + " · 点「启动游戏」进入 " + currentVersion + "。");
         }
-        // 既没游戏又没账号时，整块启动按钮收掉：无账号进不了游戏是硬规则
-        heroRight.setVisible(hasGame && hasAccount);
-        heroRight.setManaged(hasGame && hasAccount);
+        if (heroPlay != null) {
+            heroPlay.setVisible(hasGame && hasAccount);
+            heroPlay.setManaged(hasGame && hasAccount);
+        }
+        if (heroFolder != null) {
+            heroFolder.setVisible(hasGame);
+            heroFolder.setManaged(hasGame);
+        }
+        if (heroAlt != null) {
+            boolean showAlt = !hasGame || !hasAccount;
+            heroAlt.setVisible(showAlt);
+            heroAlt.setManaged(showAlt);
+            if (!hasGame) {
+                heroAlt.setText("去下载游戏");
+                heroAlt.setGraphic(Icons.create(Icons.NAV_DOWNLOAD, 17));
+            } else {
+                heroAlt.setText("去添加账号");
+                heroAlt.setGraphic(Icons.create(Icons.ACCOUNT, 17));
+            }
+        }
         refreshLaunchButton();
     }
 
@@ -19947,11 +20089,15 @@ public final class ShellView implements UpdateController.UpdateUi {
         heroPlay.getStyleClass().remove("btn-play-running");
         if (launching) {
             heroPlay.setText("启动中…");
-            heroPlay.setGraphic(Icons.create(Icons.PLAY, 22));
+            heroPlay.setGraphic(Icons.create(Icons.PLAY, 18));
         } else {
             heroPlay.setText(running ? "停止游戏" : "启动游戏");
-            heroPlay.setGraphic(Icons.create(running ? Icons.STOP : Icons.PLAY, 22));
+            heroPlay.setGraphic(Icons.create(running ? Icons.STOP : Icons.PLAY, 18));
             if (running) heroPlay.getStyleClass().add("btn-play-running");
+        }
+        if (heroEyebrow != null && currentVersion != null && !currentVersion.isBlank()
+                && accountStore.current() != null) {
+            heroEyebrow.setText(running ? "游戏运行中" : (launching ? "正在启动" : "准备就绪"));
         }
         if (consoleStop != null) consoleStop.setDisable(!running);
     }
@@ -20242,12 +20388,8 @@ public final class ShellView implements UpdateController.UpdateUi {
         double navWidth = narrowNav ? NAV_NARROW : NAV_WIDE;
         nav.setPrefWidth(navWidth);
         nav.setMinWidth(navWidth);
-        navSection.setVisible(!narrowNav);
-        userCard.setVisible(!narrowNav);
-        for (HBox item : navItems) {
-            item.setAlignment(narrowNav ? Pos.CENTER : Pos.CENTER_LEFT);
-            item.getChildren().get(1).setVisible(!narrowNav);
-        }
+        // 1.7.4：侧栏恒为图标条，窄窗口只把栏宽与内边距再收紧一档
+        nav.setPadding(new Insets(14, narrowNav ? 9 : 13, 14, narrowNav ? 9 : 13));
 
         boolean stack = width < STACK_BREAK;
         lowerWide.setVisible(!stack);
@@ -20258,8 +20400,12 @@ public final class ShellView implements UpdateController.UpdateUi {
         // 0.9.4：启动页改为单一底部操作条（buildHero 的 hero-actionbar），heroLeft/heroRight
         // 常驻该操作条，宽窄切换不再用 heroBodyWide/heroBodyNarrow 搬运节点——搬运会把
         // 节点从操作条里搬走，导致操作条空白。宽窄只调整两区自身的对齐。
-        heroLeft.setAlignment(stack ? Pos.TOP_LEFT : Pos.CENTER_LEFT);
-        heroRight.setAlignment(stack ? Pos.TOP_LEFT : Pos.CENTER_RIGHT);
+        if (heroLeft != null) {
+            heroLeft.setAlignment(stack ? Pos.TOP_LEFT : Pos.CENTER_LEFT);
+        }
+        if (heroRight != null) {
+            heroRight.setAlignment(Pos.CENTER_LEFT);
+        }
     }
 
     // ---------------------------------------------------- 1.4.2 QA 钩子（13 个，全部带 ForTests142 后缀）
@@ -20500,6 +20646,13 @@ public final class ShellView implements UpdateController.UpdateUi {
     }
 
     /** 让内容在超宽窗口里不无限铺开，同时保持水平居中。 */
+    // ---------------------------------------------------- 1.7.4 QA 钩子（带 ForTests174 后缀）
+
+    /** 当前显示的页面名（Page.name()）：真实点击侧栏 / 快捷入口后核对切页确实生效。 */
+    public String currentPageForTests174() {
+        return currentPage == null ? "" : currentPage.name();
+    }
+
     private static final class StackPage extends StackPane {
         StackPage(VBox page) {
             getChildren().add(page);
