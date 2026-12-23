@@ -101,11 +101,14 @@
     -fx-font-weight: 500;
 }
 
-/* ------------------------------------------------------------------ 侧边栏 */
+/* ------------------------------------------------------------------ 侧栏（1.7.4 窄图标栏）
+   参考 Axolotl 左栏：只留图标、选中态是实心主题绿圆角方块；栏本身浅色底 + 向右一层柔和阴影。
+   ★ 绿色系字面量（#237a44 / #37a85a 等）由 ThemeCss 运行时整表映射成用户主题色。 */
 .side-bar {
-    -fx-background-color: #ffffff;
-    -fx-border-color: transparent #eef1f6 transparent transparent;
+    -fx-background-color: #fbfcfd;
+    -fx-border-color: transparent #edf0f4 transparent transparent;
     -fx-border-width: 0 1px 0 0;
+    -fx-effect: dropshadow(gaussian, rgba(15, 23, 42, 0.12), 18, 0.0, 5, 0);
 }
 
 .nav-section {
@@ -118,19 +121,24 @@
 
 .nav-item {
     -fx-background-color: transparent;
-    -fx-background-radius: 10;
-    -fx-border-radius: 10;
+    -fx-background-radius: 14;
+    -fx-border-radius: 14;
     -fx-cursor: hand;
-    -fx-padding: 8 12 8 12;
-    -fx-spacing: 12;
+    -fx-padding: 0;
+    -fx-alignment: center;
 }
 
 .nav-item:hover {
-    -fx-background-color: #f6f8fb;
+    -fx-background-color: #edf1f5;
 }
 
 .nav-item.selected {
-    -fx-background-color: #e7f6ec;
+    -fx-background-color: #237a44;
+    -fx-effect: dropshadow(gaussian, rgba(35, 122, 68, 0.32), 10, 0.08, 0, 3);
+}
+
+.nav-item.selected:hover {
+    -fx-background-color: #1f6e3d;
 }
 
 .nav-item .nav-label {
@@ -145,23 +153,35 @@
 
 .nav-item .icon-path,
 .stat-icon .icon-path {
-    -fx-fill: #98a2b3;
+    -fx-fill: #475467;
 }
 
-.nav-item:hover .icon-path,
-.nav-item.selected .icon-path {
-    -fx-fill: #37a85a;
+.nav-item:hover .icon-path {
+    -fx-fill: #101828;
+}
+
+.nav-item.selected .icon-path,
+.nav-item.selected:hover .icon-path {
+    -fx-fill: #ffffff;
 }
 
 .user-card {
-    -fx-background-color: #f7f9fc;
+    -fx-background-color: transparent;
     -fx-background-radius: 14;
     -fx-border-radius: 14;
-    -fx-border-color: #eef1f6;
+    -fx-border-color: transparent;
     -fx-border-width: 1;
     -fx-cursor: hand;
-    /* 1.5：头像居左、名字在头像正下方靠左（旧版布局）；居中那版是 StackPane 被拉满宽度导致的 */
-    -fx-alignment: top-left;
+    -fx-alignment: center;
+}
+
+.user-card:hover {
+    -fx-background-color: #edf1f5;
+}
+
+.user-card.selected {
+    -fx-background-color: #e8f3ec;
+    -fx-border-color: #b9dfc7;
 }
 
 .avatar {
@@ -1352,8 +1372,10 @@
 }
 
 .dark .side-bar {
-    -fx-background-color: #141a22;
-    -fx-border-color: transparent #232a34 transparent transparent;
+    -fx-background-color: #121820;
+    -fx-border-color: transparent #202834 transparent transparent;
+    -fx-border-width: 0 1px 0 0;
+    -fx-effect: dropshadow(gaussian, rgba(0, 0, 0, 0.55), 18, 0.0, 5, 0);
 }
 
 .dark .status-bar {
@@ -1447,11 +1469,16 @@
 }
 
 .dark .nav-item:hover {
-    -fx-background-color: #1c232d;
+    -fx-background-color: #1c2430;
 }
 
 .dark .nav-item.selected {
-    -fx-background-color: #17351f;
+    -fx-background-color: #2f9a56;
+    -fx-effect: dropshadow(gaussian, rgba(0, 0, 0, 0.45), 10, 0.08, 0, 3);
+}
+
+.dark .nav-item.selected:hover {
+    -fx-background-color: #34a75e;
 }
 
 .dark .nav-item .nav-label {
@@ -1466,14 +1493,27 @@
     -fx-fill: #9aa7b8;
 }
 
-.dark .nav-item:hover .icon-path,
-.dark .nav-item.selected .icon-path {
-    -fx-fill: #37a85a;
+.dark .nav-item:hover .icon-path {
+    -fx-fill: #e9eef5;
+}
+
+.dark .nav-item.selected .icon-path,
+.dark .nav-item.selected:hover .icon-path {
+    -fx-fill: #ffffff;
 }
 
 .dark .user-card {
-    -fx-background-color: #1c232d;
-    -fx-border-color: #262d38;
+    -fx-background-color: transparent;
+    -fx-border-color: transparent;
+}
+
+.dark .user-card:hover {
+    -fx-background-color: #1c2430;
+}
+
+.dark .user-card.selected {
+    -fx-background-color: #17351f;
+    -fx-border-color: #2c5c3c;
 }
 
 .dark .avatar,
@@ -4126,15 +4166,10 @@
    整份做色值映射、生成一份新样式表追加到本文件之后（同名规则后者赢）。这么做的原因：
    全表 311 处 -fx-text-fill、200 多处绿色字面量，逐条补覆盖规则必然漏，整份映射才不会漏。 */
 
-/* ------------------------------------------------- 左侧功能栏：三种模式下都半透明
-   底下的 .frame（纯色背景）或壁纸蒙版负责兜底，字始终够对比度。
-   两种纯色模式下的半透明只差一档明度，与原来的实色 #ffffff / #141a22 几乎看不出区别。 */
-.side-bar {
-    -fx-background-color: rgba(255, 255, 255, 0.74);
-}
-.dark .side-bar {
-    -fx-background-color: rgba(20, 26, 34, 0.74);
-}
+/* ------------------------------------------------- 左侧功能栏（1.7.4 起为实底窄图标栏）
+   1.3.3 的半透明覆盖会把 1.7.4 的浅底与边缘阴影冲掉，这里不再覆盖底色：
+   浅色/深色底与右向柔和阴影统一由上面的 .side-bar / .dark .side-bar 给出；
+   壁纸模式仍由下方 .gbl-wallpaper .side-bar 的液态玻璃接管（1.6 参数一字未改）。 */
 
 /* ------------------------------------------------- 壁纸层与蒙版（1.3.5：蒙版透明）
    用户要「壁纸是原图，不要修改，也不要加滤镜」，所以蒙版这一层整条撤掉：
@@ -4402,6 +4437,8 @@
 .gbl-wallpaper .setting-title,
 .gbl-wallpaper .setting-desc,
 .gbl-wallpaper .hero-title,
+.gbl-wallpaper .hero-desc,
+.gbl-wallpaper .hero-eyebrow,
 .gbl-wallpaper .status-text {
     -fx-effect: dropshadow(gaussian, rgba(255, 255, 255, 0.72), 2.5, 0.15, 0, 0);
 }
@@ -4411,6 +4448,8 @@
 .dark.gbl-wallpaper .setting-title,
 .dark.gbl-wallpaper .setting-desc,
 .dark.gbl-wallpaper .hero-title,
+.dark.gbl-wallpaper .hero-desc,
+.dark.gbl-wallpaper .hero-eyebrow,
 .dark.gbl-wallpaper .status-text {
     -fx-effect: dropshadow(gaussian, rgba(0, 0, 0, 0.55), 2.5, 0.15, 0, 0);
 }
@@ -4440,6 +4479,20 @@
 }
 .gbl-wallpaper .chip-accent {
     -fx-text-fill: #0a3d1e;
+}
+.gbl-wallpaper .hero-eyebrow,
+.gbl-wallpaper .home-section-title {
+    -fx-text-fill: #0a3d1e;
+}
+.gbl-wallpaper .hero-desc {
+    -fx-text-fill: #2a3340;
+}
+.dark.gbl-wallpaper .hero-eyebrow,
+.dark.gbl-wallpaper .home-section-title {
+    -fx-text-fill: #d3dae3;
+}
+.dark.gbl-wallpaper .hero-desc {
+    -fx-text-fill: #c3cdd9;
 }
 .gbl-wallpaper .nav-item .nav-label {
     -fx-text-fill: #2a3340;
@@ -5024,3 +5077,178 @@
     -fx-text-alignment: center;
 }
 .dark .dlc-empty-hint { -fx-text-fill: #98a2b3; }
+
+
+/* ==================================================================== 1.7.4 启动页改版 + 窄图标栏
+   用户要求：左侧功能栏参考 Axolotl（窄图标栏、选中实心主题绿、边缘一点阴影）；启动页更好看。
+   绿色系字面量（#237a44 / #37a85a / #7ee2a0 等）会被 ThemeCss 映射成用户主题色；
+   浅色默认 + .dark 覆盖成对写。壁纸模式继续沿用 .gbl-wallpaper 的透明 hero + 玻璃操作条。 */
+
+.hero.card {
+    -fx-background-color: linear-gradient(to bottom right, #eff9f3 0%, #ffffff 48%, #ffffff 100%);
+    -fx-background-radius: 20;
+    -fx-border-color: #d9eee1;
+    -fx-border-width: 1;
+    -fx-border-radius: 20;
+    -fx-effect: dropshadow(three-pass-box, #0b1a2b1a, 22, 0.0, 0, 6);
+}
+
+.dark .hero.card {
+    -fx-background-color: linear-gradient(to bottom right, #1a2d22 0%, #171d26 52%, #171d26 100%);
+    -fx-background-radius: 20;
+    -fx-border-color: #263a2e;
+    -fx-border-width: 1;
+    -fx-border-radius: 20;
+    -fx-effect: dropshadow(three-pass-box, #00000059, 22, 0.0, 0, 6);
+}
+
+.hero-brow {
+    -fx-padding: 0 0 2 0;
+}
+
+.hero-eyebrow {
+    -fx-text-fill: #237a44;
+    -fx-font-size: 12px;
+    -fx-font-weight: bold;
+    -fx-letter-spacing: 0.4px;
+}
+
+.dark .hero-eyebrow {
+    -fx-text-fill: #7ee2a0;
+}
+
+.hero-art {
+    -fx-background-color: linear-gradient(to bottom right, #37a85a 0%, #237a44 100%);
+    -fx-background-radius: 30;
+    -fx-border-color: rgba(255, 255, 255, 0.36);
+    -fx-border-radius: 30;
+    -fx-border-width: 1;
+    -fx-effect: dropshadow(gaussian, rgba(35, 122, 68, 0.30), 24, 0.05, 0, 10);
+}
+
+.dark .hero-art {
+    -fx-background-color: linear-gradient(to bottom right, #43bd6c 0%, #2f9a56 100%);
+    -fx-effect: dropshadow(gaussian, rgba(0, 0, 0, 0.45), 24, 0.05, 0, 10);
+}
+
+.hero-art-logo {
+    -fx-fill: #ffffff;
+}
+
+/* 启动页操作条里的次要按钮（去下载 / 去添加账号）与主按钮同高同圆角 */
+.btn-ghost.hero-alt {
+    -fx-padding: 0 24 0 24;
+    -fx-background-radius: 14;
+    -fx-border-radius: 14;
+    -fx-border-color: #d7dfe9;
+}
+
+.dark .btn-ghost.hero-alt {
+    -fx-background-radius: 14;
+    -fx-border-radius: 14;
+    -fx-border-color: #3a4553;
+}
+
+.btn-ghost.hero-alt:pressed {
+    -fx-background-color: #f2f5f9;
+    -fx-border-color: #c9d2de;
+}
+
+.dark .btn-ghost.hero-alt:pressed {
+    -fx-background-color: #232b36;
+    -fx-border-color: #4a5666;
+}
+
+/* 快捷入口：四张带文字的卡片（窄图标栏旁给新用户看得懂的文字入口） */
+.home-quick-wrap {
+    -fx-spacing: 10;
+}
+
+.home-section-title {
+    -fx-text-fill: #667085;
+    -fx-font-size: 12px;
+    -fx-font-weight: bold;
+    -fx-padding: 4 2 0 2;
+}
+
+.dark .home-section-title {
+    -fx-text-fill: #a7b2c0;
+}
+
+.home-quick-row {
+    -fx-spacing: 12;
+}
+
+.quick-card {
+    -fx-cursor: hand;
+}
+
+.quick-card:hover {
+    -fx-background-color: #f8fcfa;
+    -fx-border-color: #b9dfc7;
+    -fx-effect: dropshadow(three-pass-box, #237a4426, 18, 0.0, 0, 6);
+    -fx-translate-y: -1px;
+}
+
+.quick-card:pressed {
+    -fx-background-color: #eff8f3;
+    -fx-translate-y: 0px;
+}
+
+.dark .quick-card:hover {
+    -fx-background-color: #1b2a22;
+    -fx-border-color: #2c5c3c;
+    -fx-effect: dropshadow(three-pass-box, #00000059, 18, 0.0, 0, 6);
+}
+
+.dark .quick-card:pressed {
+    -fx-background-color: #16231c;
+}
+
+.quick-badge {
+    -fx-background-color: #e7f6ec;
+    -fx-background-radius: 12;
+}
+
+.dark .quick-badge {
+    -fx-background-color: #17351f;
+}
+
+.quick-badge .icon-path {
+    -fx-fill: #237a44;
+}
+
+.dark .quick-badge .icon-path {
+    -fx-fill: #7ee2a0;
+}
+
+.quick-title {
+    -fx-text-fill: #101828;
+    -fx-font-size: 14px;
+    -fx-font-weight: bold;
+}
+
+.dark .quick-title {
+    -fx-text-fill: #e9eef5;
+}
+
+.quick-desc {
+    -fx-text-fill: #667085;
+    -fx-font-size: 12px;
+    -fx-line-spacing: 2px;
+}
+
+.dark .quick-desc {
+    -fx-text-fill: #a7b2c0;
+}
+
+/* 新手上手引导卡：跟新主视觉同一套浅绿底 + 描边，不再是一张普通灰白卡 */
+.first-run-guide {
+    -fx-background-color: linear-gradient(to bottom right, #f4fbf7 0%, #ffffff 60%);
+    -fx-border-color: #cfe9db;
+}
+
+.dark .first-run-guide {
+    -fx-background-color: linear-gradient(to bottom right, #17271e 0%, #171d26 60%);
+    -fx-border-color: #2a4a38;
+}
