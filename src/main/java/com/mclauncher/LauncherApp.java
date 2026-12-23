@@ -13,10 +13,10 @@ import java.nio.file.Path;
 public class LauncherApp extends Application {
 
     /** 版本号。界面状态栏与打包脚本的 APP_VERSION 都以此为准，改版本只改这一处。 */
-    public static final String VERSION = "1.7.3";
+    public static final String VERSION = "1.7.4";
 
     /** 构建批次号。用于自动更新判断新旧，用户无需关心。 */
-    public static final String BUILD = "1.7.3";
+    public static final String BUILD = "1.7.4";
 
     /** 界面展示版本号：带 v 前缀的完整版本号（如 v1.0.1），窗口标题与状态栏都用它。 */
     public static final String DISPLAY_VERSION = "v" + VERSION;
@@ -597,6 +597,9 @@ public class LauncherApp extends Application {
     /** 1.7.3：启动游戏时自动切换为高性能 GPU（仅限 GPU / 独显）偏好，退出游戏后自动恢复原值，无独显不切，设置里可关；参考 HMCL highPerformance。独立真实字符串常量（进 class 常量池），历史指纹一条不删不改。勿改这串字。 */
     public static final String FP_1_7_3 = "GBL 1.7.3 启动游戏自动切仅限GPU·退出恢复原值·设置可关";
     static { System.err.println("[app] " + FP_1_7_3); }
+    /** 1.7.4：左侧功能栏改成参考 Axolotl 的窄图标栏（选中实心主题绿圆角方块、栏边缘柔和阴影）+ 启动页改版（卡片主视觉 / 状态眉标 / 主题绿徽标 / 快捷入口卡）。独立真实字符串常量（进 class 常量池），历史指纹一条不删不改。勿改这串字。 */
+    public static final String FP_1_7_4 = "GBL 1.7.4 左侧图标栏实心主题绿·边缘阴影·启动页改版";
+    static { System.err.println("[app] " + FP_1_7_4); }
 
     private static final double MIN_WIDTH = 680;
     private static final double MIN_HEIGHT = 460;
