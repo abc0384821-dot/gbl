@@ -13,10 +13,10 @@ import java.nio.file.Path;
 public class LauncherApp extends Application {
 
     /** 版本号。界面状态栏与打包脚本的 APP_VERSION 都以此为准，改版本只改这一处。 */
-    public static final String VERSION = "1.7.6";
+    public static final String VERSION = "1.7.7";
 
     /** 构建批次号。用于自动更新判断新旧，用户无需关心。 */
-    public static final String BUILD = "1.7.6";
+    public static final String BUILD = "1.7.7";
 
     /** 界面展示版本号：带 v 前缀的完整版本号（如 v1.0.1），窗口标题与状态栏都用它。 */
     public static final String DISPLAY_VERSION = "v" + VERSION;
@@ -607,6 +607,12 @@ public class LauncherApp extends Application {
      *  左侧功能栏选中块改成录屏同款「液态拉伸形变」（圆→胶囊→收拢成圆），60 帧。 */
     public static final String FP_1_7_6 = "GBL 1.7.6 下载中心改版·左侧导航液态选中块";
     static { System.err.println("[app] " + FP_1_7_6); }
+    /** 1.7.7：左侧功能栏按钮特效升到真 60 帧（统一 AnimationTimer 每帧一次推进：液态胶囊果冻收拢 +
+     *  图标白色放大弹跳落位 + 白环爆闪 + 悬停光环缩放淡入）；深色分段控件对齐浅色（选中=同一颗主题色）；
+     *  下载中心两个下拉框回归 GBL 既有 .setting-select 风格。独立真实字符串常量（进 class 常量池），
+     *  历史指纹一条不删不改。勿改这串字。 */
+    public static final String FP_1_7_7 = "GBL 1.7.7 功能栏图标60帧动效·深色分段对齐浅色·下拉回归setting-select";
+    static { System.err.println("[app] " + FP_1_7_7); }
 
     private static final double MIN_WIDTH = 680;
     private static final double MIN_HEIGHT = 460;
