@@ -1182,6 +1182,14 @@ public final class ShellView implements UpdateController.UpdateUi {
     private Node navFxOld;
     /** 1.7.7：旧选中项离开阈值（收拢段 progress 0..1；无旧项为 -1）。 */
     private double navFxOldUncover = -1.0;
+    /** 1.7.8：本次点击要切页——先让新页做完 CSS/布局/预热再起跑导航动效（HMCL TransitionPane 的 postLayoutPulse 对齐）。 */
+    private boolean navFxDeferForPage;
+    /** 1.7.8：导航时钟待起跑（对齐期间为 true，真实起点由第一帧 handle 定）。 */
+    private boolean navFxPendingStart;
+    /** 1.7.8：待起跑令牌——stop / 新点击自增，旧 post-layout 回调据此放弃。 */
+    private long navFxStartToken;
+    /** 1.7.8：动效期间保活当前页的整页位图缓存（HMCL cacheDuringTransition 同款：动效只做位图合成）。 */
+    private Node navFxCachePage;
     /** 1.7.7：本次被胶囊扫过的中间项 → [拉伸段覆盖阈值, 收拢段离开阈值]（progress 0..1）。 */
     private final java.util.Map<HBox, double[]> navFxSwept = new java.util.LinkedHashMap<>();
     /** 1.7.7：每个导航项的动效部件（悬停光环 / 白环 / 爆闪环 / 图标本体）。 */
@@ -2219,7 +2227,7 @@ public final class ShellView implements UpdateController.UpdateUi {
             }
         });
         nav.heightProperty().addListener((obs, ov, nv) -> {
-            if (navFxTimer == null) {
+            if (navFxTimer == null && !navFxPendingStart) {
                 Platform.runLater(this::syncNavBlobStatic);
             }
         });
@@ -2326,6 +2334,7 @@ public final class ShellView implements UpdateController.UpdateUi {
         double haloTo = enter && !selected ? 1.0 : 0.0;
         double ringTo = enter && selected ? 1.0 : 0.0;
         if (!alive) {
+            p.halo.setCache(false);
             p.halo.setOpacity(haloTo);
             p.halo.setScaleX(haloTo > 0 ? 1.0 : 0.72);
             p.halo.setScaleY(haloTo > 0 ? 1.0 : 0.72);
@@ -2358,12 +2367,16 @@ public final class ShellView implements UpdateController.UpdateUi {
             if (haloTo == 0.0) {
                 p.halo.setScaleX(0.72);
                 p.halo.setScaleY(0.72);
+                p.halo.setCache(false);
             }
             if (ringTo == 0.0) {
                 p.ring.setScaleX(0.86);
                 p.ring.setScaleY(0.86);
             }
         });
+        // 1.7.8：悬停光环带高斯投影，动画期间缓存成位图只做缩放/透明度合成，别每帧重算阴影
+        p.halo.setCache(true);
+        p.halo.setCacheHint(CacheHint.SPEED);
         p.hoverAnim = tl;
         tl.playFromStart();
     }
@@ -2405,6 +2418,7 @@ public final class ShellView implements UpdateController.UpdateUi {
                     tp0.hoverAnim.stop();
                     tp0.hoverAnim = null;
                 }
+                tp0.halo.setCache(false);
                 tp0.halo.setOpacity(0.0);
                 tp0.halo.setScaleX(0.72);
                 tp0.halo.setScaleY(0.72);
@@ -2524,8 +2538,40 @@ public final class ShellView implements UpdateController.UpdateUi {
             }
         }
         // 起始帧：t=0 的状态当帧就位（与点击同一拍渲染）
-        navFxStartNanos = System.nanoTime();
         applyNavFx(0.0);
+        // 1.7.8：时钟起点不再在点击时取，而是第一帧 handle 的时刻（HMCL JFXAnimationTimer 的 startTime=-1）；
+        // 切页时再等新页做完这一拍再起跑，动画不再跳过开头那一段、也不与切页重活抢帧。
+        navFxStartNanos = -1L;
+        boolean defer = navFxDeferForPage;
+        navFxDeferForPage = false;
+        navFxPendingStart = true;
+        final long token = ++navFxStartToken;
+        Scene navScene = nav == null ? null : nav.getScene();
+        if (defer && navScene != null && navScene.getWindow() != null && navScene.getWindow().isShowing()) {
+            final Runnable[] listener = new Runnable[1];
+            listener[0] = () -> {
+                navScene.removePostLayoutPulseListener(listener[0]);
+                Platform.runLater(() -> beginNavFxClock(token));
+            };
+            Platform.runLater(() -> {
+                if (!navFxPendingStart || navFxStartToken != token) {
+                    return;
+                }
+                navScene.addPostLayoutPulseListener(listener[0]);
+                Platform.requestNextPulse();
+            });
+        } else {
+            beginNavFxClock(token);
+        }
+    }
+
+    /** 1.7.8：真正启动导航时钟（令牌不匹配 / 已被 stop / 已被新点击顶掉则放弃）。 */
+    private void beginNavFxClock(long token) {
+        if (!navFxPendingStart || navFxStartToken != token || navFxTimer == null) {
+            return;
+        }
+        navFxPendingStart = false;
+        navFxStartNanos = -1L;
         navFxTimer.start();
     }
 
@@ -2547,6 +2593,10 @@ public final class ShellView implements UpdateController.UpdateUi {
     private void navFxFrame(long now) {
         if (navFxTimer == null) {
             return;
+        }
+        // 1.7.8：第一帧 handle 才是 t0（HMCL JFXAnimationTimer 同款）——首帧必为 e=0，开头不跳段
+        if (navFxStartNanos < 0) {
+            navFxStartNanos = now;
         }
         double e = (now - navFxStartNanos) / 1_000_000.0;
         if (e < 0) {
@@ -2718,6 +2768,19 @@ public final class ShellView implements UpdateController.UpdateUi {
         navFxOld = null;
         navFxOldUncover = -1.0;
         navFxTo = null;
+        // 1.7.8：待起跑标记作废（令牌自增让旧 post-layout 回调放弃）；释放动效期整页位图缓存
+        navFxPendingStart = false;
+        navFxStartToken++;
+        navFxStartNanos = -1L;
+        releaseNavFxCache();
+    }
+
+    /** 1.7.8：放掉导航动效期间挂在当前页上的整页位图缓存（HMCL cacheDuringTransition 收尾同款）。 */
+    private void releaseNavFxCache() {
+        if (navFxCachePage != null) {
+            navFxCachePage.setCache(false);
+            navFxCachePage = null;
+        }
     }
 
     private void clearNavSwept() {
@@ -2760,7 +2823,7 @@ public final class ShellView implements UpdateController.UpdateUi {
 
     /** 1.7.6：把 blob 直接摆到当前选中项（首帧 / 窗口尺寸变化后 / 动效收尾）。 */
     private void syncNavBlobStatic() {
-        if (navBlob == null || navFxTimer != null || navBlobTarget == null) {
+        if (navBlob == null || navFxTimer != null || navFxPendingStart || navBlobTarget == null) {
             return;
         }
         Point2D c = navCenterOf(navBlobTarget);
@@ -2850,7 +2913,7 @@ public final class ShellView implements UpdateController.UpdateUi {
 
     /** 1.7.6 QA：选中块是否正在形变。 */
     public boolean navBlobActiveForTests176() {
-        return navFxTimer != null;
+        return navFxTimer != null || navFxPendingStart;
     }
 
     /** 1.7.6 QA：当前被胶囊扫过（图标压白）的中间项无障碍名，按 navItems 顺序用 / 连接。 */
@@ -2888,9 +2951,19 @@ public final class ShellView implements UpdateController.UpdateUi {
         lastNavFxForTests177 = "";
     }
 
-    /** 1.7.7 QA：动效是否进行中。 */
+    /** 1.7.7 QA：动效是否进行中（含已起跑与等切页那一拍跑完的待起跑态）。 */
     public boolean navFxActiveForTests177() {
-        return navFxTimer != null;
+        return navFxTimer != null || navFxPendingStart;
+    }
+
+    /** 1.7.8 QA：导航时钟是否处于等切页那一拍跑完的待起跑态。 */
+    public boolean navFxPendingForTests178() {
+        return navFxPendingStart;
+    }
+
+    /** 1.7.8 QA：动效期间是否挂着整页位图缓存（HMCL cacheDuringTransition）。 */
+    public boolean navFxCacheActiveForTests178() {
+        return navFxCachePage != null;
     }
 
     /** 1.7.7 QA：指定导航项（无障碍名）当前图标缩放；找不到返回 -1。 */
@@ -2980,6 +3053,8 @@ public final class ShellView implements UpdateController.UpdateUi {
     }
 
     private void selectNavItem(HBox target, Page page) {
+        // 1.7.8：要切页时先把导航时钟押到新页 CSS / 布局 / 预热那一拍之后（不与切页抢同一帧）
+        navFxDeferForPage = page != null && page != currentPage;
         playNavTap(target);
         for (HBox item : navItems) {
             item.getStyleClass().remove("selected");
@@ -3003,6 +3078,7 @@ public final class ShellView implements UpdateController.UpdateUi {
 
     /** 点左下角头像按钮打开账号页（侧边栏不再放账号入口，v0.5.3 起走这里）。 */
     private void openAccountPage() {
+        navFxDeferForPage = currentPage != Page.ACCOUNT;
         playNavTap(userCard);
         // 0.9.1：与 selectNavItem 同口径——已经在账号页就别再 showPage + fadeIn，
         // 否则一直点账号卡会一遍遍重播淡入，动画还会叠在一起抖。
@@ -4500,6 +4576,7 @@ public final class ShellView implements UpdateController.UpdateUi {
             fadeCacheOwner.setCache(false);
             fadeCacheOwner = null;
         }
+        releaseNavFxCache();
         if (settings.reduceMotion()) {
             page.setOpacity(1.0);
             return;
@@ -4522,9 +4599,15 @@ public final class ShellView implements UpdateController.UpdateUi {
                 new KeyFrame(Duration.millis(160), new KeyValue(page.opacityProperty(), 1.0)));
         fade.setOnFinished(e -> {
             page.setOpacity(1.0);
-            page.setCache(false);
             if (fadeCacheOwner == page) {
                 fadeCacheOwner = null;
+            }
+            // 1.7.8：导航胶囊动效还在跑就把这一页的位图缓存续到动效结束（HMCL cacheDuringTransition：
+            // 切页时页面静态成一张位图，每帧只做合成）；动效收尾由 releaseNavFxCache 统一关掉。
+            if (page != multiplayerPage && (navFxTimer != null || navFxPendingStart)) {
+                navFxCachePage = page;
+            } else {
+                page.setCache(false);
             }
         });
         pageFade = fade;
@@ -6654,6 +6737,8 @@ public final class ShellView implements UpdateController.UpdateUi {
         b.setOnAction(e -> {
             javafx.scene.control.ContextMenu menu = new javafx.scene.control.ContextMenu();
             menu.getStyleClass().add("dlc-menu");
+            // 1.7.8：弹层是独立 PopupControl（拿不到 shell 的 .dark），展开时按当前主题挂 theme.css + popup-dark.css
+            menu.setOnShown(ev0 -> GblMotion.paintPopups(GblMotion.isDarkActive()));
             Object[][] items = {
                     {"原版游戏（去下载页挑版本）", Page.DOWNLOAD},
                     {"模组", Page.MODS},
