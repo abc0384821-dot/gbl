@@ -13,10 +13,10 @@ import java.nio.file.Path;
 public class LauncherApp extends Application {
 
     /** 版本号。界面状态栏与打包脚本的 APP_VERSION 都以此为准，改版本只改这一处。 */
-    public static final String VERSION = "1.7.7";
+    public static final String VERSION = "1.7.8";
 
     /** 构建批次号。用于自动更新判断新旧，用户无需关心。 */
-    public static final String BUILD = "1.7.7";
+    public static final String BUILD = "1.7.8";
 
     /** 界面展示版本号：带 v 前缀的完整版本号（如 v1.0.1），窗口标题与状态栏都用它。 */
     public static final String DISPLAY_VERSION = "v" + VERSION;
@@ -613,6 +613,11 @@ public class LauncherApp extends Application {
      *  历史指纹一条不删不改。勿改这串字。 */
     public static final String FP_1_7_7 = "GBL 1.7.7 功能栏图标60帧动效·深色分段对齐浅色·下拉回归setting-select";
     static { System.err.println("[app] " + FP_1_7_7); }
+    /** 1.7.8：左侧功能栏动画照 HMCL 对齐（时钟首帧定 t0、切页后起跑、动效期整页位图缓存、悬停光环缓存）；
+     *  深色分段 / 新建下载 / 行内小按钮修复被 .dark .button 覆盖的胶囊圆角；新建下载分类菜单回归 GBL 菜单风格。
+     *  独立真实字符串常量（进 class 常量池），历史指纹一条不删不改。勿改这串字。 */
+    public static final String FP_1_7_8 = "GBL 1.7.8 功能栏AnimationTimer对齐HMCL·深色胶囊修复·新建下载菜单重做";
+    static { System.err.println("[app] " + FP_1_7_8); }
 
     private static final double MIN_WIDTH = 680;
     private static final double MIN_HEIGHT = 460;
