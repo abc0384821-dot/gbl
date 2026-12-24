@@ -13,10 +13,10 @@ import java.nio.file.Path;
 public class LauncherApp extends Application {
 
     /** 版本号。界面状态栏与打包脚本的 APP_VERSION 都以此为准，改版本只改这一处。 */
-    public static final String VERSION = "1.7.4";
+    public static final String VERSION = "1.7.5";
 
     /** 构建批次号。用于自动更新判断新旧，用户无需关心。 */
-    public static final String BUILD = "1.7.4";
+    public static final String BUILD = "1.7.5";
 
     /** 界面展示版本号：带 v 前缀的完整版本号（如 v1.0.1），窗口标题与状态栏都用它。 */
     public static final String DISPLAY_VERSION = "v" + VERSION;
@@ -600,6 +600,9 @@ public class LauncherApp extends Application {
     /** 1.7.4：左侧功能栏改成参考 Axolotl 的窄图标栏（选中实心主题绿圆角方块、栏边缘柔和阴影）+ 启动页改版（卡片主视觉 / 状态眉标 / 主题绿徽标 / 快捷入口卡）。独立真实字符串常量（进 class 常量池），历史指纹一条不删不改。勿改这串字。 */
     public static final String FP_1_7_4 = "GBL 1.7.4 左侧图标栏实心主题绿·边缘阴影·启动页改版";
     static { System.err.println("[app] " + FP_1_7_4); }
+    /** 1.7.5：主题色对齐所选色（出厂绿锚点映射，选中块/徽标/阴影同色）+ 调色盘去涟漪（色环/预设/HEX 零涟漪，左侧功能栏改专属轻弹动效不受「按钮特效」开关影响）+ 拖动色环只做本地预览、松手才落一次主题 + 全页面启动预热，消除首开页面卡顿。独立真实字符串常量（进 class 常量池），历史指纹一条不删不改。勿改这串字。 */
+    public static final String FP_1_7_5 = "GBL 1.7.5 主题色对齐所选·调色盘去涟漪·导航轻弹·全页预热";
+    static { System.err.println("[app] " + FP_1_7_5); }
 
     private static final double MIN_WIDTH = 680;
     private static final double MIN_HEIGHT = 460;
