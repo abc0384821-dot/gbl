@@ -1164,8 +1164,36 @@ public final class ShellView implements UpdateController.UpdateUi {
     private NavBlob navBlob;
     /** 1.7.6：选中块当前落点（导航项或底部账号卡）。 */
     private Node navBlobTarget;
-    /** 1.7.6：正在播的液态形变动画；null = 静止态。 */
-    private Timeline navBlobAnim;
+    /** 1.7.7：液态选中块 + 图标动效统一时钟（每个显示脉冲只跑一次，所有属性同一帧上屏）。 */
+    private javafx.animation.AnimationTimer navFxTimer;
+    /** 1.7.7：本次动效起点（System.nanoTime）。 */
+    private long navFxStartNanos;
+    /** 1.7.7：本次拉伸/收拢时长（ms；同项回弹时是 70/150）。 */
+    private double navFxStretchMs;
+    private double navFxSettleMs;
+    /** 1.7.7：是否「同项再点」的果冻回弹。 */
+    private boolean navFxBounce;
+    /** 1.7.7：胶囊前缘是否已经到达新落点（到达后目标图标才翻白并开始弹跳）。 */
+    private boolean navFxArrived;
+    /** 1.7.7：到达时刻（本次动效内的 ms）。 */
+    private double navFxArriveAt;
+    /** 1.7.7：本次动效的新/旧落点节点。 */
+    private Node navFxTo;
+    private Node navFxOld;
+    /** 1.7.7：旧选中项离开阈值（收拢段 progress 0..1；无旧项为 -1）。 */
+    private double navFxOldUncover = -1.0;
+    /** 1.7.7：本次被胶囊扫过的中间项 → [拉伸段覆盖阈值, 收拢段离开阈值]（progress 0..1）。 */
+    private final java.util.Map<HBox, double[]> navFxSwept = new java.util.LinkedHashMap<>();
+    /** 1.7.7：每个导航项的动效部件（悬停光环 / 白环 / 爆闪环 / 图标本体）。 */
+    private final java.util.Map<Node, NavParts> navParts = new java.util.IdentityHashMap<>();
+    /** 1.7.7 QA：导航图标动效累计触发次数与最近目标。 */
+    private static volatile int navFxCountForTests177 = 0;
+    private static volatile String lastNavFxForTests177 = "";
+    /** 1.7.7：图标弹跳 / 白环爆闪的尾段时长（ms），时钟总长 = 拉伸 + 收拢 + 尾段。 */
+    private static final double NAV_FX_TAIL_MS = 300.0;
+    /** 1.7.7：图标阻尼弹簧（弹跳）与白环爆闪（放大淡出）的时长（ms）。 */
+    private static final double NAV_FX_POP_MS = 280.0;
+    private static final double NAV_FX_RING_MS = 340.0;
     /** 1.3.1：右键菜单 catcher 跟随实际内容区，不再写死 INITIAL_WIDTH/HEIGHT。 */
     private Region menuCatcher;
     /** 0.9.8：同一批删除里连着调好几次「刷新游戏管理」时，合并成一次全量重建。 */
@@ -2191,7 +2219,7 @@ public final class ShellView implements UpdateController.UpdateUi {
             }
         });
         nav.heightProperty().addListener((obs, ov, nv) -> {
-            if (navBlobAnim == null) {
+            if (navFxTimer == null) {
                 Platform.runLater(this::syncNavBlobStatic);
             }
         });
@@ -2224,6 +2252,16 @@ public final class ShellView implements UpdateController.UpdateUi {
 
         SVGPath iconNode = Icons.createNav(icon, 22);   // 1.0.8：导航专用 even-odd 填充，细节能镂空
         iconNode.getStyleClass().add("nav-icon");
+        // 1.7.7：悬停白色光环（默认透明，鼠标进出时 150ms 缩放淡入淡出——照录屏里被托起的那团光）
+        Region halo = new Region();
+        halo.getStyleClass().add("nav-halo");
+        halo.setMouseTransparent(true);
+        halo.setMinSize(42, 42);
+        halo.setPrefSize(42, 42);
+        halo.setMaxSize(42, 42);
+        halo.setOpacity(0.0);
+        halo.setScaleX(0.72);
+        halo.setScaleY(0.72);
         // 1.7.6：选中项悬停时图标外那圈白色细环（平时透明，只占位不参与鼠标事件）
         Region ring = new Region();
         ring.getStyleClass().add("nav-ring");
@@ -2231,21 +2269,111 @@ public final class ShellView implements UpdateController.UpdateUi {
         ring.setMinSize(30, 30);
         ring.setPrefSize(30, 30);
         ring.setMaxSize(30, 30);
-        StackPane inner = new StackPane(ring, iconNode);
+        ring.setOpacity(0.0);
+        // 1.7.7：胶囊到达瞬间从图标外扩出去的白环（爆闪，340ms 放大淡出）
+        Region burst = new Region();
+        burst.getStyleClass().add("nav-burst");
+        burst.setMouseTransparent(true);
+        burst.setMinSize(30, 30);
+        burst.setPrefSize(30, 30);
+        burst.setMaxSize(30, 30);
+        burst.setOpacity(0.0);
+        burst.setScaleX(0.66);
+        burst.setScaleY(0.66);
+        StackPane inner = new StackPane(halo, ring, burst, iconNode);
         inner.setMinSize(46, 46);
         inner.setPrefSize(46, 46);
         inner.setMaxSize(46, 46);
         box.getChildren().add(inner);
+        NavParts parts = new NavParts();
+        parts.inner = inner;
+        parts.halo = halo;
+        parts.ring = ring;
+        parts.burst = burst;
+        parts.icon = iconNode;
+        navParts.put(box, parts);
+        box.setOnMouseEntered(e -> playNavHover(box, true));
+        box.setOnMouseExited(e -> playNavHover(box, false));
         Tooltip.install(box, navTip(text));
         return box;
     }
 
+    /** 1.7.7：单个导航项的动效部件（悬停光环 / 白环 / 爆闪环 / 图标本体）。 */
+    private static final class NavParts {
+        StackPane inner;
+        Region halo;
+        Region ring;
+        Region burst;
+        SVGPath icon;
+        Timeline hoverAnim;
+    }
+
     /**
-     * 1.7.6：左侧功能栏液态选中块。
-     *
-     * <p>唯一节点 {@link NavBlob} 垫在 nav 最底层，只改它的位置/尺寸（每帧一次 resizeRelocate），
-     * 不动任何布局、不换样式类、不挂 effect；点另一项时旧端固定、前缘 130ms 拉成胶囊把中间项
-     * 包住，再 260ms 把尾巴收拢到新项成圆；被包住的中间项图标瞬间压深，旧项白→深、新项深→白。
+     * 1.7.7：导航项鼠标进出——未选中项 150ms 弹出/收回白色光环；选中项 150ms 淡入白色细环。
+     * 只在未选中项亮光环，选中项的实心圆/胶囊由 nav-blob 画（与 1.7.6 CSS 同口径，改成可缓动的属性动画）。
+     */
+    private void playNavHover(HBox box, boolean enter) {
+        NavParts p = navParts.get(box);
+        if (p == null) {
+            return;
+        }
+        if (p.hoverAnim != null) {
+            p.hoverAnim.stop();
+            p.hoverAnim = null;
+        }
+        boolean selected = box.getStyleClass().contains("selected");
+        boolean alive = box.getScene() != null && GblMotion.allowed(box.getScene());
+        double haloTo = enter && !selected ? 1.0 : 0.0;
+        double ringTo = enter && selected ? 1.0 : 0.0;
+        if (!alive) {
+            p.halo.setOpacity(haloTo);
+            p.halo.setScaleX(haloTo > 0 ? 1.0 : 0.72);
+            p.halo.setScaleY(haloTo > 0 ? 1.0 : 0.72);
+            p.ring.setOpacity(ringTo);
+            p.ring.setScaleX(1.0);
+            p.ring.setScaleY(1.0);
+            return;
+        }
+        final double hx = p.halo.getScaleX();
+        final double rx = p.ring.getScaleX();
+        Timeline tl = new Timeline(
+                new KeyFrame(Duration.ZERO,
+                        new KeyValue(p.halo.opacityProperty(), p.halo.getOpacity()),
+                        new KeyValue(p.halo.scaleXProperty(), hx),
+                        new KeyValue(p.halo.scaleYProperty(), hx),
+                        new KeyValue(p.ring.opacityProperty(), p.ring.getOpacity()),
+                        new KeyValue(p.ring.scaleXProperty(), rx),
+                        new KeyValue(p.ring.scaleYProperty(), rx)),
+                new KeyFrame(Duration.millis(150),
+                        new KeyValue(p.halo.opacityProperty(), haloTo, Interpolator.EASE_OUT),
+                        new KeyValue(p.halo.scaleXProperty(), haloTo > 0 ? 1.0 : 0.86, GblMotion.EASE_BOTH),
+                        new KeyValue(p.halo.scaleYProperty(), haloTo > 0 ? 1.0 : 0.86, GblMotion.EASE_BOTH),
+                        new KeyValue(p.ring.opacityProperty(), ringTo, Interpolator.EASE_OUT),
+                        new KeyValue(p.ring.scaleXProperty(), ringTo > 0 ? 1.0 : 0.86, GblMotion.EASE_BOTH),
+                        new KeyValue(p.ring.scaleYProperty(), ringTo > 0 ? 1.0 : 0.86, GblMotion.EASE_BOTH)));
+        tl.setOnFinished(e -> {
+            if (p.hoverAnim == tl) {
+                p.hoverAnim = null;
+            }
+            if (haloTo == 0.0) {
+                p.halo.setScaleX(0.72);
+                p.halo.setScaleY(0.72);
+            }
+            if (ringTo == 0.0) {
+                p.ring.setScaleX(0.86);
+                p.ring.setScaleY(0.86);
+            }
+        });
+        p.hoverAnim = tl;
+        tl.playFromStart();
+    }
+
+    /**
+     * 1.7.7：左侧功能栏「液态胶囊 + 图标动效」总入口（照 Axolotl 录屏逐帧拆解）：
+     * 旧端固定、前缘 130ms 拉长到新项；前缘扫到新项中心时新图标翻白并放大弹跳落位（白环向外爆闪）；
+     * 260ms 尾巴带一点果冻过冲收拢成圆；胶囊扫过的中间项在罩住期间图标为白色，尾边越过即恢复深色；
+     * 旧选中项保持白色直到尾边离开它。同项再点是 70/150ms 的果冻回弹 + 图标二次弹跳。
+     * 所有属性在同一个 AnimationTimer 回调里推进（每显示脉冲一次、同一帧上屏），
      * 不读「按钮特效」开关，也不走涟漪。
      */
     private void playNavTap(Node target) {
@@ -2256,6 +2384,8 @@ public final class ShellView implements UpdateController.UpdateUi {
         lastNavTapForTests175 = target.getAccessibleText() == null ? "" : target.getAccessibleText();
         navBlobCountForTests176++;
         lastNavBlobForTests176 = lastNavTapForTests175;
+        navFxCountForTests177++;
+        lastNavFxForTests177 = lastNavTapForTests175;
         if (navBlob == null) {
             navBlobTarget = target;
             return;
@@ -2267,21 +2397,40 @@ public final class ShellView implements UpdateController.UpdateUi {
             return;
         }
         stopNavBlobAnim();
+        // 1.7.7：点击瞬间收起悬停白光环（它只是未选中的悬停态；胶囊从这一下开始长，光环再留着会盖住胶囊里的白图标）
+        if (target instanceof HBox th0) {
+            NavParts tp0 = navParts.get(th0);
+            if (tp0 != null) {
+                if (tp0.hoverAnim != null) {
+                    tp0.hoverAnim.stop();
+                    tp0.hoverAnim = null;
+                }
+                tp0.halo.setOpacity(0.0);
+                tp0.halo.setScaleX(0.72);
+                tp0.halo.setScaleY(0.72);
+            }
+        }
         final double D = NAV_BLOB_DIAMETER;
         final double tx = to.getX() - D / 2;
         final double ty = to.getY() - D / 2;
         boolean same = target == navBlobTarget && Math.abs(navBlob.x - tx) < 0.5 && Math.abs(navBlob.y - ty) < 0.5;
-        if (same && target.getScene() != null && GblMotion.allowed(target.getScene())) {
-            // 已选中项再点一下：给一个很轻的果冻回弹作反馈（不移动落点）
+        boolean alive = target.getScene() != null && GblMotion.allowed(target.getScene());
+        if (same) {
+            navBlobTarget = target;
+            if (!alive) {
+                clearNavSwept();
+                navBlob.setFrame(tx, ty, D, D);
+                return;
+            }
+            // 已选中项再点一下：果冻回弹 + 图标二次弹跳（不移动落点）
             navBlob.setStart(navBlob.x, navBlob.y, navBlob.w, navBlob.h);
             navBlob.setMid(navBlob.x + navBlob.w * 0.04, navBlob.y + navBlob.h * 0.04,
                     navBlob.w * 0.92, navBlob.h * 0.92);
             navBlob.setEnd(tx, ty, D, D);
-            navBlobTarget = target;
-            animateNavBlob(Duration.millis(70), Duration.millis(150), null, null);
+            startNavFx(null, target, 70.0, 150.0, true);
             return;
         }
-        if (target.getScene() == null || !GblMotion.allowed(target.getScene())) {
+        if (!alive) {
             clearNavSwept();
             navBlob.setFrame(tx, ty, D, D);
             navBlobTarget = target;
@@ -2307,74 +2456,290 @@ public final class ShellView implements UpdateController.UpdateUi {
             midW = D;
             midH = Math.max(h0, (y0 + h0) - ty);
         }
+        Node from = navBlobTarget;
         navBlob.setStart(x0, y0, w0, h0);
         navBlob.setMid(midX, midY, midW, midH);
         navBlob.setEnd(tx, ty, D, D);
         navBlobTarget = target;
-        // 被胶囊扫过的中间项图标压深（只加一次样式类，结束后统一清）
-        List<Node> swept = new ArrayList<>();
+        // 被胶囊扫过的中间项：只登记几何阈值，白/深切换在每帧里按胶囊边缘精确开关
+        navFxSwept.clear();
+        boolean down = cy1 >= cy0;
         for (HBox item : navItems) {
             if (item == target) {
                 continue;
             }
             Point2D c = navCenterOf(item);
-            if (c != null) {
-                double y = c.getY();
-                double lo = Math.min(cy0, cy1), hi = Math.max(cy0, cy1);
-                if (y > lo + 1 && y < hi - 1) {
-                    swept.add(item);
+            if (c == null) {
+                continue;
+            }
+            double y = c.getY();
+            if (y > Math.min(cy0, cy1) + 1 && y < Math.max(cy0, cy1) - 1) {
+                // 拉伸段：前缘扫到它中心的时刻 s∈[0,1]
+                double sCover = down
+                        ? (y - (y0 + h0)) / Math.max(1.0, (midY + midH) - (y0 + h0))
+                        : (y0 - y) / Math.max(1.0, y0 - midY);
+                sCover = Math.max(0.0, Math.min(1.0, sCover));
+                // 收拢段：尾边离开它中心的时刻 g∈[0,1]
+                double gUncover = down
+                        ? (y - midY) / Math.max(1.0, ty - midY)
+                        : ((midY + midH) - y) / Math.max(1.0, (midY + midH) - (ty + D));
+                gUncover = Math.max(0.0, Math.min(1.0, gUncover));
+                navFxSwept.put(item, new double[]{sCover, gUncover});
+            }
+        }
+        startNavFx(from, target, NAV_BLOB_STRETCH.toMillis(), NAV_BLOB_SETTLE.toMillis(), false);
+    }
+
+    /** 1.7.7：登记并启动一次导航动效（统一时钟 + 阈值 + 起始态当帧就位）。 */
+    private void startNavFx(Node from, Node to, double stretchMs, double settleMs, boolean bounce) {
+        ensureNavFxTimer();
+        navFxBounce = bounce;
+        navFxStretchMs = stretchMs;
+        navFxSettleMs = settleMs;
+        navFxArrived = false;
+        navFxArriveAt = 0.0;
+        navFxOld = from;
+        navFxTo = to;
+        navFxOldUncover = -1.0;
+        // 动效途中又点了当前正在飞向的同一项：从当前矩形直接续到终点，不重新压深图标，直接弹跳收尾
+        boolean selfRetarget = from != null && from == to;
+        if (selfRetarget) {
+            navFxArrived = true;
+        }
+        if (!bounce) {
+            // 目标项：胶囊还没到之前图标先压回深色；旧项：胶囊尾边离开前保持白色
+            if (!selfRetarget && to instanceof HBox th && navParts.containsKey(th)) {
+                setClass(th, "nav-arming", true);
+            }
+            if (from instanceof HBox fh && from != to && navParts.containsKey(fh)) {
+                setClass(fh, "nav-lingering", true);
+                double my = navBlob.my, mh = navBlob.mh, ey = navBlob.ey, eh = navBlob.eh;
+                double oldCy = navBlob.sy + navBlob.sh / 2;
+                if (ey + eh / 2 >= oldCy) {
+                    navFxOldUncover = Math.max(0.0, Math.min(1.0, (oldCy - my) / Math.max(1.0, ey - my)));
+                } else {
+                    navFxOldUncover = Math.max(0.0, Math.min(1.0,
+                            ((my + mh) - oldCy) / Math.max(1.0, (my + mh) - (ey + eh))));
                 }
             }
         }
-        for (Node n : swept) {
-            if (!n.getStyleClass().contains("nav-swept")) {
-                n.getStyleClass().add("nav-swept");
-            }
-        }
-        animateNavBlob(NAV_BLOB_STRETCH, NAV_BLOB_SETTLE, swept, target);
+        // 起始帧：t=0 的状态当帧就位（与点击同一拍渲染）
+        navFxStartNanos = System.nanoTime();
+        applyNavFx(0.0);
+        navFxTimer.start();
     }
 
-    /** 1.7.6：启动/更新唯一 blob 动画；每帧只改 NavBlob 的进度的单属性，内部换算成一个矩形。 */
-    private void animateNavBlob(Duration stretch, Duration settle, List<Node> swept, Node target) {
-        if (navBlobAnim != null) {
-            navBlobAnim.stop();
-            navBlobAnim = null;
+    private void ensureNavFxTimer() {
+        if (navFxTimer == null) {
+            navFxTimer = new javafx.animation.AnimationTimer() {
+                @Override
+                public void handle(long now) {
+                    navFxFrame(now);
+                }
+            };
         }
+    }
+
+    private double navFxTotalMs() {
+        return navFxStretchMs + navFxSettleMs + NAV_FX_TAIL_MS;
+    }
+
+    private void navFxFrame(long now) {
+        if (navFxTimer == null) {
+            return;
+        }
+        double e = (now - navFxStartNanos) / 1_000_000.0;
+        if (e < 0) {
+            e = 0;
+        }
+        if (e >= navFxTotalMs()) {
+            finishNavFx();
+            return;
+        }
+        applyNavFx(e);
+    }
+
+    /** 1.7.7：把时间 e(ms) 映射成这一帧的全部属性——胶囊矩形、图标弹跳、白环爆闪、图标颜色翻转。 */
+    private void applyNavFx(double e) {
         final NavBlob blob = navBlob;
-        final Node wantTarget = target;
-        blob.progress.set(0.0);
-        blob.applyProgress(0.0);
-        Timeline tl = new Timeline(
-                new KeyFrame(Duration.ZERO, new KeyValue(blob.progress, 0.0)),
-                new KeyFrame(stretch, new KeyValue(blob.progress, 0.45, NAV_BLOB_STRETCH_EASE)),
-                new KeyFrame(stretch.add(settle), new KeyValue(blob.progress, 1.0, NAV_BLOB_SETTLE_EASE)));
-        tl.setOnFinished(e -> {
-            blob.applyProgress(1.0);
-            blob.setFrame(blob.ex, blob.ey, blob.ew, blob.eh);
-            clearNavSwept();
-            if (navBlobAnim == tl) {
-                navBlobAnim = null;
+        if (blob == null) {
+            return;
+        }
+        final double stretch = navFxStretchMs;
+        final double settle = navFxSettleMs;
+        final double sx0 = blob.sx, sy0 = blob.sy, sw0 = blob.sw, sh0 = blob.sh;
+        final double mx0 = blob.mx, my0 = blob.my, mw0 = blob.mw, mh0 = blob.mh;
+        final double ex0 = blob.ex, ey0 = blob.ey, ew0 = blob.ew, eh0 = blob.eh;
+        double s;
+        double g;
+        double bx, by, bw, bh;
+        if (e <= stretch) {
+            s = stretch <= 0 ? 1.0 : clamp01(e / stretch);
+            s = NAV_BLOB_STRETCH_EASE.interpolate(0.0, 1.0, s);
+            g = 0.0;
+            bx = sx0 + (mx0 - sx0) * s;
+            by = sy0 + (my0 - sy0) * s;
+            bw = sw0 + (mw0 - sw0) * s;
+            bh = sh0 + (mh0 - sh0) * s;
+        } else {
+            s = 1.0;
+            double u = settle <= 0 ? 1.0 : clamp01((e - stretch) / settle);
+            double ve = NAV_BLOB_SETTLE_EASE.interpolate(0.0, 1.0, u);
+            // 尾边追到新项后带一点果冻过冲再收回（录屏里胶囊收拢成圆时会轻轻弹一下）
+            double over = navFxBounce ? 0.0 : 0.055 * Math.sin(Math.PI * Math.pow(u, 1.5));
+            g = ve + over;
+            bx = mx0 + (ex0 - mx0) * g;
+            by = my0 + (ey0 - my0) * g;
+            bw = mw0 + (ew0 - mw0) * g;
+            bh = mh0 + (eh0 - mh0) * g;
+        }
+        blob.setFrame(bx, by, bw, bh);
+
+        if (!navFxBounce) {
+            if (!navFxArrived && navFxTo instanceof HBox th) {
+                double oldCy = sy0 + sh0 / 2;
+                double newCy = ey0 + eh0 / 2;
+                double dist = Math.abs(newCy - oldCy);
+                // 前缘刚盖到新图标靠外那一侧（离图标边缘 ~12px）就翻白起跳——照录屏，白图标随胶囊一起出现
+                double sArrive = dist <= 0.001 ? 1.0 : clamp01(1.0 - (sh0 - 12.0) / dist);
+                if (s >= sArrive) {
+                    navFxArrived = true;
+                    navFxArriveAt = e;
+                    setClass(th, "nav-arming", false);
+                    NavParts p0 = navParts.get(th);
+                    if (p0 != null && th.isHover()) {
+                        p0.ring.setOpacity(1.0);
+                        p0.ring.setScaleX(1.0);
+                        p0.ring.setScaleY(1.0);
+                    }
+                }
             }
-            if (wantTarget != null) {
-                navBlobTarget = wantTarget;
+            // 胶囊扫过的中间项：罩住期间图标白色，尾边越过即恢复
+            for (java.util.Map.Entry<HBox, double[]> en : navFxSwept.entrySet()) {
+                double[] th2 = en.getValue();
+                boolean covered = e <= stretch ? s >= th2[0] : g < th2[1];
+                setClass(en.getKey(), "nav-swept", covered);
             }
-        });
-        navBlobAnim = tl;
-        GblMotion.playAligned(blob.getScene(), tl, () -> navBlobAnim == tl);
+            // 旧项：尾边离开前保持白色
+            if (navFxOld instanceof HBox oh && navFxOldUncover >= 0) {
+                setClass(oh, "nav-lingering", e <= stretch || g < navFxOldUncover);
+            }
+            if (navFxArrived) {
+                applyNavIconPop(navFxTo == null ? null : navParts.get(navFxTo), e - navFxArriveAt);
+            }
+        } else {
+            applyNavIconPop(navFxTo == null ? null : navParts.get(navFxTo), e - 40.0);
+        }
+    }
+
+    /** 1.7.7：图标弹跳（阻尼弹簧） + 白环爆闪（放大淡出）。ie 为到达后的毫秒数。 */
+    private void applyNavIconPop(NavParts p, double ie) {
+        if (p == null) {
+            return;
+        }
+        if (p.icon != null) {
+            double tt = ie / NAV_FX_POP_MS;
+            if (tt <= 0) {
+                p.icon.setScaleX(1.0);
+                p.icon.setScaleY(1.0);
+                p.icon.setRotate(0.0);
+            } else if (tt >= 1.0) {
+                p.icon.setScaleX(1.0);
+                p.icon.setScaleY(1.0);
+                p.icon.setRotate(0.0);
+            } else {
+                double decay = Math.exp(-4.2 * tt);
+                double osc = Math.sin(9.5 * tt);
+                double sc = 1.0 + 0.55 * decay * osc;
+                p.icon.setScaleX(sc);
+                p.icon.setScaleY(sc);
+                p.icon.setRotate(-10.0 * decay * osc);
+            }
+        }
+        if (p.burst != null) {
+            double bt = ie / NAV_FX_RING_MS;
+            if (bt <= 0 || bt >= 1.0) {
+                p.burst.setOpacity(0.0);
+                p.burst.setScaleX(0.66);
+                p.burst.setScaleY(0.66);
+            } else {
+                double q = 1.0 - bt;
+                p.burst.setOpacity(0.92 * q * q);
+                double bs = 0.66 + 1.02 * (1.0 - q * q * q);
+                p.burst.setScaleX(bs);
+                p.burst.setScaleY(bs);
+            }
+        }
+    }
+
+    private void finishNavFx() {
+        if (navBlob != null) {
+            navBlob.setFrame(navBlob.ex, navBlob.ey, navBlob.ew, navBlob.eh);
+        }
+        if (navFxTimer != null) {
+            navFxTimer.stop();
+            navFxTimer = null;
+        }
+        clearNavFxTransient();
+        syncNavBlobStatic();
     }
 
     private void stopNavBlobAnim() {
-        if (navBlobAnim != null) {
-            navBlobAnim.stop();
-            navBlobAnim = null;
+        if (navFxTimer != null) {
+            navFxTimer.stop();
+            navFxTimer = null;
         }
+        clearNavFxTransient();
+    }
+
+    /** 1.7.7：清掉动效中的所有瞬时样式类与图标/白环的临时变换（停下 / 重定位 / 结束时统一走这里）。 */
+    private void clearNavFxTransient() {
         clearNavSwept();
+        for (HBox item : navItems) {
+            item.getStyleClass().remove("nav-arming");
+            item.getStyleClass().remove("nav-lingering");
+        }
+        for (NavParts p : navParts.values()) {
+            if (p.icon != null) {
+                p.icon.setScaleX(1.0);
+                p.icon.setScaleY(1.0);
+                p.icon.setRotate(0.0);
+            }
+            if (p.burst != null) {
+                p.burst.setOpacity(0.0);
+                p.burst.setScaleX(0.66);
+                p.burst.setScaleY(0.66);
+            }
+        }
+        navFxSwept.clear();
+        navFxArrived = false;
+        navFxArriveAt = 0.0;
+        navFxBounce = false;
+        navFxOld = null;
+        navFxOldUncover = -1.0;
+        navFxTo = null;
     }
 
     private void clearNavSwept() {
         for (HBox item : navItems) {
             item.getStyleClass().remove("nav-swept");
         }
+    }
+
+    private static void setClass(Node n, String styleClass, boolean on) {
+        if (n == null) {
+            return;
+        }
+        boolean has = n.getStyleClass().contains(styleClass);
+        if (on && !has) {
+            n.getStyleClass().add(styleClass);
+        } else if (!on && has) {
+            n.getStyleClass().remove(styleClass);
+        }
+    }
+
+    private static double clamp01(double v) {
+        return v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v);
     }
 
     /** 1.7.6：某个导航节点中心在 nav 本地坐标里的位置（未上屏/未布局返回 null）。 */
@@ -2393,9 +2758,9 @@ public final class ShellView implements UpdateController.UpdateUi {
         return p;
     }
 
-    /** 1.7.6：把 blob 直接摆到当前选中项（首帧 / 窗口尺寸变化后）。 */
+    /** 1.7.6：把 blob 直接摆到当前选中项（首帧 / 窗口尺寸变化后 / 动效收尾）。 */
     private void syncNavBlobStatic() {
-        if (navBlob == null || navBlobAnim != null || navBlobTarget == null) {
+        if (navBlob == null || navFxTimer != null || navBlobTarget == null) {
             return;
         }
         Point2D c = navCenterOf(navBlobTarget);
@@ -2408,10 +2773,9 @@ public final class ShellView implements UpdateController.UpdateUi {
 
     /**
      * 1.7.6：液态选中块节点。一个 Region（圆角 999 → 正方形是圆，拉长就是胶囊），
-     * unmanaged，由父级 nav 直接绝对定位；进度 0→1 经内部三段矩形换算成一个矩形。
+     * unmanaged，由父级 nav 直接绝对定位；1.7.7 起由统一时钟每帧直接 setFrame。
      */
     private static final class NavBlob extends Region {
-        final javafx.beans.property.DoubleProperty progress = new javafx.beans.property.SimpleDoubleProperty(0.0);
         double sx, sy, sw, sh;
         double mx, my, mw, mh;
         double ex, ey, ew, eh;
@@ -2422,7 +2786,6 @@ public final class ShellView implements UpdateController.UpdateUi {
             getStyleClass().add("nav-blob");
             setManaged(false);
             setMouseTransparent(true);
-            progress.addListener((obs, ov, nv) -> applyProgress(nv == null ? 0.0 : nv.doubleValue()));
         }
 
         void setStart(double x0, double y0, double w0, double h0) {
@@ -2442,6 +2805,7 @@ public final class ShellView implements UpdateController.UpdateUi {
             resizeRelocate(fx, fy, fw, fh);
         }
 
+        /** 旧口径（0.45 换段）保留给回归调用；1.7.7 的逐帧几何由 applyNavFx 直接算。 */
         void applyProgress(double t) {
             double u;
             double ax, ay, aw, ah;
@@ -2486,10 +2850,10 @@ public final class ShellView implements UpdateController.UpdateUi {
 
     /** 1.7.6 QA：选中块是否正在形变。 */
     public boolean navBlobActiveForTests176() {
-        return navBlobAnim != null;
+        return navFxTimer != null;
     }
 
-    /** 1.7.6 QA：当前被胶囊扫过（图标压深）的中间项无障碍名，按 navItems 顺序用 / 连接。 */
+    /** 1.7.6 QA：当前被胶囊扫过（图标压白）的中间项无障碍名，按 navItems 顺序用 / 连接。 */
     public String navBlobSweptForTests176() {
         StringBuilder sb = new StringBuilder();
         for (HBox item : navItems) {
@@ -2501,6 +2865,92 @@ public final class ShellView implements UpdateController.UpdateUi {
             }
         }
         return sb.toString();
+    }
+
+    /** 1.7.7 QA：导航「胶囊 + 图标」动效总时长（ms，拉伸 + 收拢 + 图标尾段）。 */
+    public static double navFxTotalMillisForTests177() {
+        return NAV_BLOB_STRETCH.toMillis() + NAV_BLOB_SETTLE.toMillis() + NAV_FX_TAIL_MS;
+    }
+
+    /** 1.7.7 QA：导航图标动效累计触发次数。 */
+    public static int navFxCountForTests177() {
+        return navFxCountForTests177;
+    }
+
+    /** 1.7.7 QA：最近一次导航图标动效目标的无障碍名。 */
+    public static String lastNavFxForTests177() {
+        return lastNavFxForTests177;
+    }
+
+    /** 1.7.7 QA：清零导航图标动效计数。 */
+    public static void resetNavFxCountForTests177() {
+        navFxCountForTests177 = 0;
+        lastNavFxForTests177 = "";
+    }
+
+    /** 1.7.7 QA：动效是否进行中。 */
+    public boolean navFxActiveForTests177() {
+        return navFxTimer != null;
+    }
+
+    /** 1.7.7 QA：指定导航项（无障碍名）当前图标缩放；找不到返回 -1。 */
+    public double navFxIconScaleForTests177(String text) {
+        NavParts p = navPartsOf(text);
+        return p == null || p.icon == null ? -1.0 : p.icon.getScaleX();
+    }
+
+    /** 1.7.7 QA：指定导航项当前白环爆闪不透明度；找不到返回 -1。 */
+    public double navFxBurstOpacityForTests177(String text) {
+        NavParts p = navPartsOf(text);
+        return p == null || p.burst == null ? -1.0 : p.burst.getOpacity();
+    }
+
+    /** 1.7.7 QA：指定导航项当前悬停光环不透明度；找不到返回 -1。 */
+    public double navFxHaloOpacityForTests177(String text) {
+        NavParts p = navPartsOf(text);
+        return p == null || p.halo == null ? -1.0 : p.halo.getOpacity();
+    }
+
+    /** 1.7.7 QA：当前处于白色图标态的项（selected / 胶囊罩住 swept / 旧项 lingering 且未 arming），顺序用 / 连接。 */
+    public String navFxLitForTests177() {
+        StringBuilder sb = new StringBuilder();
+        for (HBox item : navItems) {
+            boolean lit = item.getStyleClass().contains("selected")
+                    || item.getStyleClass().contains("nav-swept")
+                    || item.getStyleClass().contains("nav-lingering");
+            if (lit && !item.getStyleClass().contains("nav-arming")) {
+                if (sb.length() > 0) {
+                    sb.append('/');
+                }
+                sb.append(item.getAccessibleText());
+            }
+        }
+        return sb.toString();
+    }
+
+    /** 1.7.7 QA：当前挂着的瞬时样式类（arming/lingering/swept），调试用。 */
+    public String navFxClassesForTests177() {
+        StringBuilder sb = new StringBuilder();
+        for (HBox item : navItems) {
+            for (String c : new String[]{"nav-arming", "nav-lingering", "nav-swept"}) {
+                if (item.getStyleClass().contains(c)) {
+                    if (sb.length() > 0) {
+                        sb.append(',');
+                    }
+                    sb.append(item.getAccessibleText()).append(':').append(c);
+                }
+            }
+        }
+        return sb.toString();
+    }
+
+    private NavParts navPartsOf(String text) {
+        for (HBox item : navItems) {
+            if (text != null && text.equals(item.getAccessibleText())) {
+                return navParts.get(item);
+            }
+        }
+        return null;
     }
 
     /** 1.7.5 QA：导航轻弹总时长（ms；1.7.6 起仍保留旧钩子给 1.7.5 探针，新动效时长看 navBlobDurationMillisForTests176）。 */
@@ -6282,11 +6732,15 @@ public final class ShellView implements UpdateController.UpdateUi {
     private javafx.scene.control.ComboBox<String> dlcSelectBox(double width) {
         javafx.scene.control.ComboBox<String> box = new javafx.scene.control.ComboBox<>();
         wireDarkPopup(box);
+        // 1.7.7：回归 GBL 以往下拉样式（.setting-select：圆角 10 / 34 高 / #e3e8ef 描边 / 选中浅绿底），
+        // 不再是 40 高 999 大胶囊；dlc-select 留作识别类名（供探针定位），不再自带样式。
+        box.getStyleClass().add("setting-select");
         box.getStyleClass().add("dlc-select");
-        box.setPrefWidth(width);
-        box.setMinWidth(width);
-        box.setMaxWidth(width);
-        box.setPrefHeight(40);
+        double w = Math.max(width, 150);
+        box.setPrefWidth(w);
+        box.setMinWidth(w);
+        box.setMaxWidth(w);
+        box.setPrefHeight(34);
         box.setFocusTraversable(false);
         return box;
     }
