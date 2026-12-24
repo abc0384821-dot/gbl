@@ -113,6 +113,12 @@ public final class ColorWheel extends Region {
     /** 用户改色回调（收到 {@code #rrggbb}）。拖拽过程中会连续回调，节流由调用方负责。 */
     private Consumer<String> onColorChanged;
 
+    /**
+     * 1.7.5：松手回调。拖动过程中 {@link #onColorChanged} 每动一下都会回调（只更新面板预览），
+     * 真正落主题由调用方在松手时做一次 —— 整窗换主题色要重算样式表，拖动中每次重算都会掉帧。
+     */
+    private Runnable onDragReleased;
+
     public ColorWheel() {
         getStyleClass().add("color-wheel");
         // Region 默认不排版子节点：两块画布都在 (0,0)，尺寸由构造参数定死，不需要 layout
@@ -130,7 +136,13 @@ public final class ColorWheel extends Region {
             applyMouse(e.getX(), e.getY());
         });
         setOnMouseDragged(e -> applyMouse(e.getX(), e.getY()));
-        setOnMouseReleased(e -> dragZone = null);
+        setOnMouseReleased(e -> {
+            dragZone = null;
+            // 1.7.5：拖完松手才通知「可以落主题了」（见 onDragReleased 字段注释）
+            if (onDragReleased != null) {
+                onDragReleased.run();
+            }
+        });
     }
 
     // ------------------------------------------------------------------ 对外
@@ -161,6 +173,11 @@ public final class ColorWheel extends Region {
 
     public void setOnColorChanged(Consumer<String> listener) {
         this.onColorChanged = listener;
+    }
+
+    /** 1.7.5：拖动结束（松手）回调；单击色环也会在松手时触发一次，保证「点一下」同样落主题。 */
+    public void setOnDragReleased(Runnable listener) {
+        this.onDragReleased = listener;
     }
 
     // ------------------------------------------------------------------ QA 钩子
