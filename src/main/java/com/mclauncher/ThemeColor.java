@@ -8,11 +8,10 @@ package com.mclauncher;
  *
  * <p>三条设计口径（改动前请先读）：
  * <ol>
- *   <li><b>主题色走色相替换，不改明度。</b>GBL 的绿不是一种绿，而是十几阶
- *       （{@code #17351f} 到 {@code #e7f6ec}）。把每一阶的<b>色相</b>换成用户选的那个色相、
- *       明度（L）与饱和（S）按比例保留，原来的明暗层次就整套保住了：
- *       浅色主题用的深绿阶自然变成"深的新颜色"，深色主题用的亮绿阶自然变成"亮的新颜色"——
- *       这就是需求里"同一个色相、浅色深一档、深色亮一档"，不需要为两套主题分别算。</li>
+ *   <li><b>主题色以出厂锚点绿 {@code #237a44} 对齐用户所选颜色。</b>GBL 的绿不是一种绿，而是十几阶
+ *       （{@code #17351f} 到 {@code #e7f6ec}）。1.7.5 起把锚点色 {@code #237a44} 精确映射成用户所选主题色，
+ *       比锚点更暗的绿阶按比例压向黑、更亮的按比例提向白，饱和按相对锚点的比例迁移——
+ *       选中块就是调色盘里那个颜色，悬停/按下的"深一档"与浅底/亮阶的"浅一档"同时保住。</li>
  *   <li><b>文字色只认蓝灰色阶。</b>theme.css 里 311 处 {@code -fx-text-fill} 中，正文/标题/次要提示
  *       用的是一族蓝灰（色相 212~220、饱和 0.09~0.47），而红/橙/蓝/紫那些是语义色（报错、警告、链接），
  *       不该跟着变。所以只映射蓝灰族，语义色原样保留。</li>
@@ -25,6 +24,16 @@ public final class ThemeColor {
 
     /** GBL 出厂主题色（深绿）。用户没自定义时一切照旧。 */
     public static final String DEFAULT_ACCENT = "#237a44";
+
+    /** 1.7.5：绿阶锚点（即 {@link #DEFAULT_ACCENT} 的 HSL），相对明度迁移都以它为 0 点。 */
+    private static final double[] BASE_GREEN_HSL = toHsl(parseHex(DEFAULT_ACCENT));
+
+    /**
+     * 1.7.5：近白主题色的锚点明度上限。预设里有 {@code #f8fafc}，若照原明度映射，
+     * 白底上的主题色文字/图标会直接消失；只夹近白（#db2777 的 L≈0.51、#ea580c≈0.46、
+     * #ca8a04≈0.40 都在上限内，选什么就是什么），其余颜色不动。
+     */
+    private static final double ACCENT_ANCHOR_L_MAX = 0.56;
 
     /** 浅色主题页面底色（对比度以它为背景算）。 */
     public static final int LIGHT_BG = 0xf7f9fc;
@@ -207,12 +216,25 @@ public final class ThemeColor {
     // ------------------------------------------------------------------ 主题色映射
 
     /**
-     * 把一阶 GBL 绿换成"新色相、原明暗"。
+     * 1.7.5：把一阶 GBL 绿换成用户主题色（以出厂锚点 {@code #237a44} 对齐所选颜色）。
+     *
+     * <p>1.3.3~1.7.4 的做法是"换色相、保留原绿阶的明度与饱和"——结果用户选 {@code #db2777}
+     * （L≈0.51），界面里实心主题色块却落在 {@code #237a44} 的明度（L≈0.31）上，变成
+     * {@code #79244a} 的暗紫红，和调色盘里看到的主题色"对不上"。1.7.5 起改成：
+     * <ul>
+     *   <li>锚点色（{@code #237a44}）精确映射成用户所选主题色本身——选中块、主按钮、徽标这些
+     *       "实心主题色面"看到的就是调色盘里那个颜色；</li>
+     *   <li>比锚点更暗的绿阶（{@code #17351f} / {@code #1f6e3d}）按比例压向黑，保留"按下 / 悬停更深一档"；</li>
+     *   <li>比锚点更亮的绿阶（{@code #37a85a} / {@code #7ee2a0} / {@code #e7f6ec}）按比例提向白，
+     *       浅绿底自然变成所选色系的浅底；</li>
+     *   <li>饱和按相对锚点的比例迁移，浅底仍是低饱和淡色，不会整屏荧光。</li>
+     * </ul>
+     * 所选 == 出厂绿时恒等（锚点回锚点、明度/饱和原样），出厂观感逐字节不变。
      *
      * @param greenHex  theme.css 里的原始绿阶，如 {@code #237a44}
-     * @param accentHex 用户选的主题色，如 {@code #2563eb}
-     * @param dark      当前是否深色主题。**当前实现下不影响结果**（色相替换后深浅两套自然对齐，
-     *                  见类注释第 3 条），参数保留是为了 QA 钩子签名稳定与日后按主题细分。
+     * @param accentHex 用户选的主题色，如 {@code #db2777}
+     * @param dark      当前是否深色主题。**当前实现下不影响结果**（一份表同时服务浅/深），
+     *                  参数保留是为了 QA 钩子签名稳定与日后按主题细分。
      * @return 替换后的 {@code #rrggbb}；输入非法或不是绿族时原样返回
      */
     public static String mapAccent(String greenHex, String accentHex, boolean dark) {
@@ -224,19 +246,25 @@ public final class ThemeColor {
         if (!isGreenFamily(g)) {
             return toHex(g);
         }
-        double[] gh = toHsl(g);
-        double[] ah = toHsl(a);
-        if (ah[1] < 0.12) {
-            // 无彩色兜底：用户选了纯黑/纯白/灰，色相没有意义。
-            // 这时不硬套色相，改成"保明度去饱和"——绿阶变成同明度的灰阶，
-            // 深浅层次与对比度和原来一模一样，界面不会坏。
-            return toHex(fromHsl(ah[0], Math.min(ah[1], 0.06), gh[2]));
+        String accentNorm = toHex(a);
+        if (DEFAULT_ACCENT.equals(accentNorm)) {
+            return toHex(g);   // 出厂绿：恒等，不引入 1/255 的舍入漂移
         }
-        // 目标色本身够鲜艳就少压一点饱和；目标是灰调（0.15~0.75）时按比例收敛，
-        // 免得用户选了浅蓝、界面上却蹦出一片荧光蓝。
-        double vib = 0.75 + 0.25 * clamp01((ah[1] - 0.15) / 0.60);
-        double s = clamp01(gh[1] * vib);
-        return toHex(fromHsl(ah[0], s, gh[2]));
+        double[] ah = toHsl(a);
+        double anchorL = Math.min(ah[2], ACCENT_ANCHOR_L_MAX);
+        if (g == parseHex(DEFAULT_ACCENT) && ah[2] <= ACCENT_ANCHOR_L_MAX) {
+            return accentNorm;   // 锚点色 → 精确等于所选主题色（不经过 HLS 往返舍入）
+        }
+        double[] gh = toHsl(g);
+        double baseL = BASE_GREEN_HSL[2];
+        double baseS = BASE_GREEN_HSL[1];
+        double outL = gh[2] <= baseL
+                ? anchorL * (gh[2] / baseL)
+                : anchorL + (gh[2] - baseL) * (1.0 - anchorL) / (1.0 - baseL);
+        double outS = ah[1] < 0.12
+                ? Math.min(ah[1], 0.06)
+                : clamp01(ah[1] * (gh[1] / baseS));
+        return toHex(fromHsl(ah[0], outS, outL));
     }
 
     // ------------------------------------------------------------------ 文字色映射
