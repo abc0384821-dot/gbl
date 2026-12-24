@@ -105,3 +105,31 @@
 }
 .combo-box-popup .scroll-bar:vertical .thumb   { -fx-min-height: 48px; }
 .combo-box-popup .scroll-bar:horizontal .thumb { -fx-min-width: 48px; }
+
+
+/* ==================================================================== 1.7.8 新建下载分类菜单（深色）
+   本表只在深色主题下挂到弹层 scene，规则不套 .dark 前缀（弹层根节点拿不到 shell 的 .dark）。 */
+.context-menu {
+    -fx-background-color: #171d26;
+    -fx-background-insets: 0;
+    -fx-background-radius: 12;
+    -fx-border-color: #2a323e;
+    -fx-border-radius: 12;
+    -fx-border-width: 1;
+    -fx-padding: 6 0 6 0;
+    -fx-effect: dropshadow(three-pass-box, #00000080, 18, 0.0, 0, 4);
+}
+.context-menu .menu-item {
+    -fx-padding: 9 14 9 14;
+    -fx-background-color: transparent;
+    -fx-background-insets: 0;
+    -fx-background-radius: 0;
+}
+.context-menu .menu-item:focused,
+.context-menu .menu-item:hover {
+    -fx-background-color: #1f2733;
+}
+.context-menu .menu-item .label {
+    -fx-text-fill: #e9eef5;
+    -fx-font-size: 13px;
+}
