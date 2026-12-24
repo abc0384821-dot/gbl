@@ -200,8 +200,11 @@ public final class ThemeRuntime {
     }
 
     /**
-     * 实时预览：拖动色环时高频调用，节流到 {@value #CSS_THROTTLE} 毫秒一次，
-     * 观感上是"立刻变"，但不会把整窗样式重算 60 次/秒。
+     * 实时预览：高频调用时节流到 {@value #CSS_THROTTLE} 毫秒重算一次。
+     *
+     * <p>1.7.5 起拖动色环不再走这里：整窗换样式表实测要 200~400ms（全场景 5600+ 节点重算），
+     * 拖动中每隔 140ms 来一次就是连续卡顿；现在拖动只做调色面板的本地预览，松手由
+     * {@code ShellView} 直接 {@link #reapply()} 一次。本方法保留给确实需要节流实时预览的调用方。
      */
     public void reapplyLive() {
         cssDirty = true;
@@ -477,38 +480,51 @@ public final class ThemeRuntime {
         appliedText = textKey;
         cssAppliedOnce = true;
 
-        for (String url : appliedSheets) {
-            scene.getStylesheets().remove(url);
+        // 1.7.5：先把新表算好。换主题色时旧表还在场景里就直接「原位替换」，
+        // 少一轮「先摘后挂」的整窗 CSS 重算（实测省约 25%~35%）；没有旧表 / 要回出厂态才走摘除。
+        String newUrl = null;
+        if (need) {
+            String base = ThemeCss.baseCss();
+            if (!base.isEmpty()) {
+                String mapped = ThemeCss.map(base, store.effectiveAccent(), store.effectiveText());
+                if (!mapped.isEmpty()) {
+                    newUrl = ThemeCss.writeRuntimeCss(mapped);
+                }
+            }
         }
-        appliedSheets.clear();
-        if (!need) {
-            // 出厂状态：一份样式表都不多挂，弹层也退回原样式表
+        if (newUrl == null) {
+            // 出厂状态 / 生成失败：摘掉旧表，弹层也退回原样式表
+            for (String url : appliedSheets) {
+                scene.getStylesheets().remove(url);
+            }
+            appliedSheets.clear();
             GblMotion.setExtraPopupStylesheets(null);
             return;
         }
-        String base = ThemeCss.baseCss();
-        if (base.isEmpty()) {
-            GblMotion.setExtraPopupStylesheets(null);
-            return;
+        boolean replaced = false;
+        if (!appliedSheets.isEmpty()) {
+            int idx = scene.getStylesheets().indexOf(appliedSheets.get(0));
+            if (idx >= 0) {
+                scene.getStylesheets().set(idx, newUrl);
+                appliedSheets.clear();
+                appliedSheets.add(newUrl);
+                replaced = true;
+            }
         }
-        String mapped = ThemeCss.map(base, store.effectiveAccent(), store.effectiveText());
-        if (mapped.isEmpty()) {
-            GblMotion.setExtraPopupStylesheets(null);
-            return;
+        if (!replaced) {
+            for (String url : appliedSheets) {
+                scene.getStylesheets().remove(url);
+            }
+            appliedSheets.clear();
+            // 追加在 theme.css 之后：同名规则后者赢，深浅两套分支都跟着一起变
+            scene.getStylesheets().add(newUrl);
+            appliedSheets.add(newUrl);
         }
-        String url = ThemeCss.writeRuntimeCss(mapped);
-        if (url == null) {
-            GblMotion.setExtraPopupStylesheets(null);
-            return;
-        }
-        // 追加在 theme.css 之后：同名规则后者赢，深浅两套分支都跟着一起变
-        scene.getStylesheets().add(url);
-        appliedSheets.add(url);
 
         // 弹层（ComboBox 下拉、右键菜单那类独立 Window）不认主 Scene 的样式表，
         // 单独生成一份映射后的 popup-dark.css 一起注册过去；没这份，下拉里还会是绿的。
         List<String> popupSheets = new ArrayList<>(2);
-        popupSheets.add(url);
+        popupSheets.add(newUrl);
         String popupBase = ThemeCss.popupDarkCss();
         if (!popupBase.isEmpty()) {
             String popupUrl = ThemeCss.writeRuntimeCss(
