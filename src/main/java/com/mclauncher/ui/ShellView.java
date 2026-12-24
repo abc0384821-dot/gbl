@@ -361,7 +361,7 @@ public final class ShellView implements UpdateController.UpdateUi {
      * 这是 0.9.8「凡是能点的都播」误伤详情大区块的根因。
      */
     private static final Set<String> RIPPLE_STYLE_CLASSES = Set.of(
-            "nav-item", "user-card", "tab-btn", "filter-chip", "mod-card",
+            "tab-btn", "filter-chip", "mod-card",
             "menu-item", "comp-card", "skin-cell");
     /** 1.0.8：这些类名（版本列表行 / 前置依赖卡 / 弹层背景）永不播涟漪，命中即整下跳过。 */
     private static final Set<String> NO_RIPPLE_STYLE_CLASSES = Set.of(
@@ -372,7 +372,12 @@ public final class ShellView implements UpdateController.UpdateUi {
             // 1.5.3：圆形单选标记（账号 / 游戏列表）同样不要涟漪 —— 用户要「只要原来的圆形按钮特效」。
             // scene 的 MOUSE_PRESSED 过滤器先于节点处理器跑，光删 playNodeRipple 调用不够；
             // 禁区命中会中断整条向上查找，点圆点（环 / 点两枚 Circle）零涟漪。
-            "radio-dot");
+            "radio-dot",
+            // 1.7.5：左侧功能栏（导航项 / 底部头像）改用专属「轻弹」动效，不要涟漪；
+            // 禁区命中会中断向上查找，点图标本身也零涟漪。
+            "nav-item", "user-card",
+            // 1.7.5：调色盘（色环 / 预设色点 / HEX 输入框）点了不要涟漪 —— 用户明确要求去掉。
+            "color-wheel", "color-preset", "color-hex-field");
     /**
      * 1.0.8：依赖卡逐 id 兜底共用的有界线程池（4 daemon 线程）——
      * 几十个前置项目也只排队，不会一页开几十条线程把机器拖慢。
@@ -1128,6 +1133,19 @@ public final class ShellView implements UpdateController.UpdateUi {
      * 不再每帧改 Circle.radius 重生成几何，60fps 下明显更稳。
      */
     private final Set<Animation> activeRipples = new HashSet<>();
+    /**
+     * 1.7.5：左侧功能栏点击专属动效「轻弹」总时长（按下压 → 回弹略过 → 落定）。
+     * 与涟漪无关：不读「按钮特效」开关，只走自己的 Timeline。
+     */
+    private static final Duration NAV_TAP_DURATION = Duration.millis(280);
+    /** 1.7.5：每条导航项当前在播的轻弹动画（同一项连点先停旧的，不让两条 Timeline 抢同一组 scale）。 */
+    private final java.util.Map<Node, Timeline> navTaps = new java.util.HashMap<>();
+    /** 1.7.5 QA：导航轻弹累计触发次数（自测每例开头清零）。 */
+    private static volatile int navTapCountForTests175 = 0;
+    /** 1.7.5 QA：最近一次导航轻弹触发项的无障碍名（导航项文案 / 账号）。 */
+    private static volatile String lastNavTapForTests175 = "";
+    /** 1.7.5：全部页面是否已经预热过一轮（首开某页的一次性布局/皮肤开销提前到启动空闲帧）。 */
+    private boolean pageWarmedForTests175 = false;
     /** 1.3.1：右键菜单 catcher 跟随实际内容区，不再写死 INITIAL_WIDTH/HEIGHT。 */
     private Region menuCatcher;
     /** 0.9.8：同一批删除里连着调好几次「刷新游戏管理」时，合并成一次全量重建。 */
@@ -1345,6 +1363,8 @@ public final class ShellView implements UpdateController.UpdateUi {
         // 传 root 而不是 shell：shell 挂着投影，Node.snapshot 会把 effect 的 extent 一起拍进来
         // （尺寸被撑大 52px），四角就变成了「投影里」而不是「圆角外」，验收结论会跟着歪
         Snapshot.maybeDumpSequence(root);
+        // 1.7.5：首帧上屏后（开场层已在壳上）预热全部页面，之后首次切页不再有一次性布局/渲染卡顿
+        Platform.runLater(() -> Platform.runLater(this::warmUpPagesOnce));
         return scene;
     }
 
@@ -2174,7 +2194,81 @@ public final class ShellView implements UpdateController.UpdateUi {
         return box;
     }
 
+    /**
+     * 1.7.5：左侧功能栏专属点击动效「轻弹」——不用涟漪、不受「按钮特效」开关影响
+     * （用户要求自己设计，关掉按钮特效也照播，所以这里刻意不读 settings.buttonEffects()）。
+     *
+     * <p>只动 transform 级属性（scaleX / scaleY），不碰布局、不换样式类、不挂 effect：
+     * 每帧零重排、零 CSS 重算，并踩在 60Hz 脉冲上起播（{@link GblMotion#playAligned}）。
+     * 曲线：按下压到 0.90 → 回弹越过 1 到 1.045 → 落回 1.0，280ms 收干净。
+     * 命中即整下跳过涟漪（nav-item / user-card 在 NO_RIPPLE_STYLE_CLASSES 里），两种特效绝不同时出现。
+     */
+    private void playNavTap(Node target) {
+        if (target == null) {
+            return;
+        }
+        Timeline stale = navTaps.remove(target);
+        if (stale != null) {
+            stale.stop();
+        }
+        target.setScaleX(1.0);
+        target.setScaleY(1.0);
+        Interpolator press = Interpolator.SPLINE(0.4, 0.0, 0.8, 0.5);
+        Interpolator release = Interpolator.SPLINE(0.18, 0.8, 0.35, 1.0);
+        Timeline tap = new Timeline(
+                new KeyFrame(Duration.ZERO,
+                        new KeyValue(target.scaleXProperty(), 1.0),
+                        new KeyValue(target.scaleYProperty(), 1.0)),
+                new KeyFrame(Duration.millis(90),
+                        new KeyValue(target.scaleXProperty(), 0.90, press),
+                        new KeyValue(target.scaleYProperty(), 0.90, press)),
+                new KeyFrame(Duration.millis(190),
+                        new KeyValue(target.scaleXProperty(), 1.045, release),
+                        new KeyValue(target.scaleYProperty(), 1.045, release)),
+                new KeyFrame(NAV_TAP_DURATION,
+                        new KeyValue(target.scaleXProperty(), 1.0, Interpolator.EASE_BOTH),
+                        new KeyValue(target.scaleYProperty(), 1.0, Interpolator.EASE_BOTH)));
+        tap.setOnFinished(e -> {
+            target.setScaleX(1.0);
+            target.setScaleY(1.0);
+            if (navTaps.get(target) == tap) {
+                navTaps.remove(target);
+            }
+        });
+        navTaps.put(target, tap);
+        navTapCountForTests175++;
+        lastNavTapForTests175 = target.getAccessibleText() == null ? "" : target.getAccessibleText();
+        GblMotion.playAligned(target.getScene(), tap, () -> navTaps.get(target) == tap);
+    }
+
+    /** 1.7.5 QA：导航轻弹总时长（ms）。 */
+    public static double navTapDurationMillisForTests175() {
+        return NAV_TAP_DURATION.toMillis();
+    }
+
+    /** 1.7.5 QA：导航轻弹累计触发次数。 */
+    public static int navTapCountForTests175() {
+        return navTapCountForTests175;
+    }
+
+    /** 1.7.5 QA：最近一次导航轻弹触发项的无障碍名（导航项文案 / 账号）。 */
+    public static String lastNavTapForTests175() {
+        return lastNavTapForTests175;
+    }
+
+    /** 1.7.5 QA：清零导航轻弹计数（每例开头调用）。 */
+    public static void resetNavTapCountForTests175() {
+        navTapCountForTests175 = 0;
+        lastNavTapForTests175 = "";
+    }
+
+    /** 1.7.5 QA：全部页面是否已预热过一轮。 */
+    public boolean pageWarmedForTests175() {
+        return pageWarmedForTests175;
+    }
+
     private void selectNavItem(HBox target, Page page) {
+        playNavTap(target);
         for (HBox item : navItems) {
             item.getStyleClass().remove("selected");
         }
@@ -2197,6 +2291,7 @@ public final class ShellView implements UpdateController.UpdateUi {
 
     /** 点左下角头像按钮打开账号页（侧边栏不再放账号入口，v0.5.3 起走这里）。 */
     private void openAccountPage() {
+        playNavTap(userCard);
         // 0.9.1：与 selectNavItem 同口径——已经在账号页就别再 showPage + fadeIn，
         // 否则一直点账号卡会一遍遍重播淡入，动画还会叠在一起抖。
         if (currentPage == Page.ACCOUNT) {
@@ -3062,6 +3157,45 @@ public final class ShellView implements UpdateController.UpdateUi {
             GblMotion.playAligned(bubble.getScene(), fade);
         });
         life.play();
+    }
+
+    /**
+     * 1.7.5：首次切页前把全部页面预热一轮（只做一次）。
+     *
+     * <p>实测首开「下载」页有一次 50~60ms 的卡顿：页面第一次参与布局、滚动条皮肤与文字/位图缓存
+     * 都是现搭的。这里在启动空档把全部页面显示一帧（CSS + 布局 + 渲染），下一拍立刻按当前页复位
+     * 可见性——一次性成本挪到开场层后面，之后任意切页只剩 16ms 一拍。
+     */
+    private void warmUpPagesOnce() {
+        if (pageWarmedForTests175 || pages == null || pages.getChildren().isEmpty() || shell == null) {
+            return;
+        }
+        pageWarmedForTests175 = true;
+        final Node[] all = {homePage, downloadPage, gameListPage, gameManagePage, consolePage, multiplayerPage, settingsPage,
+                accountPage,
+                modsPage, modpacksPage, resourcePacksPage, shadersPage, worldsPage,
+                dlCenterPage};
+        for (Node n : all) {
+            if (n != null) {
+                n.setVisible(true);
+                n.setManaged(true);
+            }
+        }
+        root.applyCss();
+        root.layout();
+        // 让这一拍把全部页面渲染一遍，下一拍再按「此刻的当前页」复位可见性（期间用户点了导航也不会盖掉）
+        Platform.runLater(() -> Platform.runLater(() -> {
+            Page cur = currentPage;
+            for (int i = 0; i < all.length; i++) {
+                Node n = all[i];
+                if (n == null) {
+                    continue;
+                }
+                boolean on = cur != null && cur.ordinal() == i;
+                n.setVisible(on);
+                n.setManaged(on);
+            }
+        }));
     }
 
     private void showPage(Page page) {
@@ -17989,11 +18123,11 @@ public final class ShellView implements UpdateController.UpdateUi {
                 return;
             }
             textPicker = new ColorPickerPanel("文字颜色",
-                    "拖动色环或输入 HEX，界面会立刻跟着变。标题、正文、次要提示各取一级明度。",
+                    "拖动色环或输入 HEX，选好后界面立刻跟着变。标题、正文、次要提示各取一级明度。",
                     themeStore.customText() ? themeStore.textColor() : defaultTextHex(),
                     hex -> {
                         themeStore = themeStore.withText(hex);
-                        applyAppearance(true);
+                        applyAppearanceLive();
                     },
                     () -> {
                         themeStore = themeStore.withText(null);
@@ -18004,6 +18138,8 @@ public final class ShellView implements UpdateController.UpdateUi {
                         textPickerHost.setVisible(false);
                         textPickerHost.setManaged(false);
                     });
+            // 1.7.5：松手 / 点预设 / HEX 回车才真正落主题（拖动中只做面板本地预览，保 60 帧）
+            textPicker.setOnCommit(hex -> applyAppearance(false));
             textPickerHost.getChildren().add(textPicker);
             return;
         }
@@ -18011,11 +18147,11 @@ public final class ShellView implements UpdateController.UpdateUi {
             return;
         }
         accentPicker = new ColorPickerPanel("主题色",
-                "选一个颜色，界面上所有绿色都会换成它；深浅主题各取对应的明暗档。",
+                "选一个颜色，界面上所有绿色都会换成它；选好后立刻生效，深浅主题各取对应的明暗档。",
                 themeStore.effectiveAccent(),
                 hex -> {
                     themeStore = themeStore.withAccent(hex);
-                    applyAppearance(true);
+                    applyAppearanceLive();
                 },
                 () -> {
                     themeStore = themeStore.withAccent(null);
@@ -18026,6 +18162,8 @@ public final class ShellView implements UpdateController.UpdateUi {
                     accentPickerHost.setVisible(false);
                     accentPickerHost.setManaged(false);
                 });
+        // 1.7.5：松手 / 点预设 / HEX 回车才真正落主题（拖动中只做面板本地预览，保 60 帧）
+        accentPicker.setOnCommit(hex -> applyAppearance(false));
         accentPickerHost.getChildren().add(accentPicker);
     }
 
@@ -18085,6 +18223,19 @@ public final class ShellView implements UpdateController.UpdateUi {
         } else {
             toast("壁纸已应用");
         }
+    }
+
+    /**
+     * 1.7.5：拖动色环 / 输入 HEX 过程中的实时回读：只更新内存里的外观配置与设置页色点/取值，
+     * <b>不换整窗样式表</b>——整窗换色要重算 5600+ 节点的 CSS（实测 200~400ms），拖动中反复重算必然掉帧。
+     * 真正落主题等松手 / 点预设 / HEX 回车时由 {@link #applyAppearance(boolean)} 做一次。
+     */
+    private void applyAppearanceLive() {
+        if (themeRuntime != null) {
+            themeRuntime.setStore(themeStore);
+        }
+        refreshAppearanceUi();
+        commitThemeStore();
     }
 
     /** 外观改动落到运行时（{@code live = true} 走节流，用于拖色环的实时预览）。 */
