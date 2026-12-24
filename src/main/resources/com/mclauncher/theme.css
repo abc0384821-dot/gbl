@@ -5823,3 +5823,65 @@
     -fx-border-radius: 16;
     -fx-border-color: #262d38;
 }
+
+
+/* ==================================================================== 1.7.8 深色胶囊按钮 / 新建下载菜单
+   深色 .dark .button（2 个类，theme.css 前部）会把单类自定义按钮的圆角 / 描边 / 底色
+   覆盖成默认 8px 圆角矩形：深色下分段页签、新建下载、下载中心行内小按钮变成圆角矩形且带描边。
+   这里用「深色 + 同等以上优先级且靠后」的规则还原成 GBL 胶囊。 */
+.dark .dlc-seg-btn {
+    -fx-background-color: transparent;
+    -fx-background-radius: 999;
+    -fx-border-color: transparent;
+    -fx-border-radius: 999;
+    -fx-border-width: 0;
+}
+.dark .dlc-seg-btn:hover { -fx-background-color: #293647; }
+.dark .dlc-seg-btn.selected { -fx-background-color: #237a44; }
+.dark .dlc-seg-btn.selected:hover { -fx-background-color: #2f8f50; }
+.dark .dlc-ibtn {
+    -fx-background-color: transparent;
+    -fx-background-radius: 999;
+    -fx-border-color: transparent;
+    -fx-border-radius: 999;
+    -fx-border-width: 0;
+}
+.dark .dlc-ibtn:hover { -fx-background-color: #243040; }
+.dark .dlc-ibtn.dlc-new-btn { -fx-background-color: #2f9a56; }
+.dark .dlc-ibtn.dlc-new-btn:hover { -fx-background-color: #34a75e; }
+.dark .dlc-ibtn.dlc-new-btn:pressed { -fx-background-color: #26834a; }
+.dark .dlc-link-btn {
+    -fx-background-color: transparent;
+    -fx-background-radius: 8;
+    -fx-border-color: transparent;
+    -fx-border-radius: 8;
+    -fx-border-width: 0;
+}
+.dark .dlc-btn { -fx-background-radius: 10; -fx-border-radius: 10; }
+
+/* 1.7.8：「新建下载」分类菜单从原生 ContextMenu 默认皮肤改成 GBL 行菜单同款
+   （白底圆角卡 / 悬停浅灰底；深色覆盖见 popup-dark.css，弹层挂表由 GblMotion.paintPopups 负责） */
+.context-menu {
+    -fx-background-color: #ffffff;
+    -fx-background-insets: 0;
+    -fx-background-radius: 12;
+    -fx-border-color: #e4e9f0;
+    -fx-border-radius: 12;
+    -fx-border-width: 1;
+    -fx-padding: 6 0 6 0;
+    -fx-effect: dropshadow(three-pass-box, #0b1a2b40, 18, 0.0, 0, 4);
+}
+.context-menu .menu-item {
+    -fx-padding: 9 14 9 14;
+    -fx-background-color: transparent;
+    -fx-background-insets: 0;
+    -fx-background-radius: 0;
+}
+.context-menu .menu-item:focused,
+.context-menu .menu-item:hover {
+    -fx-background-color: #f2f5f9;
+}
+.context-menu .menu-item .label {
+    -fx-text-fill: #101828;
+    -fx-font-size: 13px;
+}
