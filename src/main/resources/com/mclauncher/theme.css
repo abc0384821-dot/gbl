@@ -128,10 +128,26 @@
     -fx-alignment: center;
 }
 
-/* 1.7.6：未选中悬停——白色圆形光环（像录屏里被托起的一团光） */
+/* 1.7.7：悬停光环改由项内 .nav-halo 承担（150ms 弹出/收回，见 ShellView.playNavHover）；项本体保持透明 */
 .nav-item:hover {
+    -fx-background-color: transparent;
+    -fx-effect: null;
+}
+
+/* 1.7.7：悬停白色光环（默认透明，鼠标进出由代码驱动缩放淡入淡出——录屏里被托起的那团光） */
+.nav-halo {
     -fx-background-color: #ffffff;
-    -fx-effect: dropshadow(gaussian, rgba(15, 23, 42, 0.10), 10, 0.0, 0, 2);
+    -fx-background-radius: 999;
+    -fx-effect: dropshadow(gaussian, rgba(15, 23, 42, 0.16), 12, 0.0, 0, 2);
+}
+
+/* 1.7.7：胶囊到达瞬间从图标外扩出去的白环（爆闪；透明度/缩放每帧由统一时钟写） */
+.nav-burst {
+    -fx-background-color: transparent;
+    -fx-background-radius: 999;
+    -fx-border-color: #ffffff;
+    -fx-border-radius: 999;
+    -fx-border-width: 1.8;
 }
 
 /* 1.7.6：选中块的实心圆由底部 nav-blob 画（可拉伸成胶囊），项本身保持透明 */
@@ -164,9 +180,9 @@
     -fx-border-color: #ffffffe8;
 }
 
-/* 1.7.6：被拉伸中的胶囊扫过的中间项，图标瞬间压深（录屏里中间项变黑） */
+/* 1.7.7：被胶囊罩住的中间项图标翻白（照录屏：实心胶囊内部的图标是白色的，尾边越过即恢复深色） */
 .nav-item.nav-swept .icon-path {
-    -fx-fill: #101828;
+    -fx-fill: #ffffff;
 }
 
 .nav-item .nav-label {
@@ -190,6 +206,15 @@
 
 .nav-item.selected .icon-path,
 .nav-item.selected:hover .icon-path {
+    -fx-fill: #ffffff;
+}
+
+/* 1.7.7：胶囊到达前目标图标先保持深色（arming）；旧选中项在胶囊尾边离开前保持白色（lingering） */
+.nav-item.nav-arming .icon-path {
+    -fx-fill: #475467;
+}
+
+.nav-item.nav-lingering .icon-path {
     -fx-fill: #ffffff;
 }
 
@@ -1502,7 +1527,12 @@
 }
 
 .dark .nav-item:hover {
-    -fx-background-color: #1c2430;
+    -fx-background-color: transparent;
+    -fx-effect: null;
+}
+
+.dark .nav-halo {
+    -fx-background-color: #1f2836;
     -fx-effect: dropshadow(gaussian, rgba(0, 0, 0, 0.45), 10, 0.0, 0, 2);
 }
 
@@ -1525,7 +1555,7 @@
 }
 
 .dark .nav-item.nav-swept .icon-path {
-    -fx-fill: #0b1220;
+    -fx-fill: #ffffff;
 }
 
 .dark .nav-item .nav-label {
@@ -1546,6 +1576,14 @@
 
 .dark .nav-item.selected .icon-path,
 .dark .nav-item.selected:hover .icon-path {
+    -fx-fill: #ffffff;
+}
+
+.dark .nav-item.nav-arming .icon-path {
+    -fx-fill: #9aa7b8;
+}
+
+.dark .nav-item.nav-lingering .icon-path {
     -fx-fill: #ffffff;
 }
 
@@ -5340,12 +5378,14 @@
 .dlc-seg-btn.selected:hover { -fx-background-color: #2f8f50; }
 .dlc-seg-btn.selected .dlc-seg-icon { -fx-fill: #ffffff; }
 .dlc-seg-btn.selected .dlc-seg-text { -fx-text-fill: #ffffff; }
-.dark .dlc-seg { -fx-background-color: #1b2430; }
-.dark .dlc-seg-btn:hover { -fx-background-color: #243040; }
-.dark .dlc-seg-btn .dlc-seg-icon { -fx-fill: #9aa7b8; }
-.dark .dlc-seg-btn .dlc-seg-text { -fx-text-fill: #c3cdd9; }
-.dark .dlc-seg-btn.selected { -fx-background-color: #2f9a56; }
-.dark .dlc-seg-btn.selected:hover { -fx-background-color: #34a75e; }
+/* 1.7.7：深色分段控件对齐浅色层次——选中=与浅色同一颗主题色（#237a44，ThemeCss 精确映射到所选主题色），
+   未选文字提亮加粗、图标提亮、胶囊底在深色底上清晰可辨，不再用「深色提亮一档」的 #2f9a56。 */
+.dark .dlc-seg { -fx-background-color: #1e2836; }
+.dark .dlc-seg-btn:hover { -fx-background-color: #293647; }
+.dark .dlc-seg-btn .dlc-seg-icon { -fx-fill: #b6c2d2; }
+.dark .dlc-seg-btn .dlc-seg-text { -fx-text-fill: #eef2f7; }
+.dark .dlc-seg-btn.selected { -fx-background-color: #237a44; }
+.dark .dlc-seg-btn.selected:hover { -fx-background-color: #2f8f50; }
 .dark .dlc-seg-btn.selected .dlc-seg-icon { -fx-fill: #ffffff; }
 .dark .dlc-seg-btn.selected .dlc-seg-text { -fx-text-fill: #ffffff; }
 
@@ -5419,27 +5459,8 @@
     -fx-faint-focus-color: transparent;
     -fx-highlight-fill: #237a4433;
 }
-.dlc-select {
-    -fx-background-color: #ffffff;
-    -fx-background-radius: 999;
-    -fx-border-color: #e4e8ef;
-    -fx-border-radius: 999;
-    -fx-border-width: 1;
-    -fx-padding: 0 10 0 14;
-    -fx-min-height: 40;
-    -fx-pref-height: 40;
-    -fx-max-height: 40;
-    -fx-font-size: 12.5px;
-}
-.dlc-select:hover { -fx-border-color: #cfd7e3; }
-.dlc-select .list-cell {
-    -fx-background-color: transparent;
-    -fx-text-fill: #344054;
-    -fx-font-size: 12.5px;
-    -fx-padding: 0;
-}
-.dlc-select .arrow-button { -fx-background-color: transparent; -fx-padding: 0 2 0 4; }
-.dlc-select .arrow { -fx-background-color: #667085; }
+/* 1.7.7：下载中心两个下拉框回归 GBL 既有 .setting-select 风格（圆角 10 / 34 高 / #e3e8ef 描边 / #98a2b3 箭头），
+   原 .dlc-select 的 999 大胶囊样式已撤；弹层沿用全局 .combo-box-popup 规则。 */
 .dark .dlc-search {
     -fx-background-color: #171d26;
     -fx-border-color: #2b3542;
@@ -5447,13 +5468,6 @@
 .dark .dlc-search:hover { -fx-border-color: #3a4757; }
 .dark .dlc-search-icon { -fx-fill: #7d8a9b; }
 .dark .dlc-search-field { -fx-text-fill: #e9eef5; -fx-prompt-text-fill: #7d8a9b; }
-.dark .dlc-select {
-    -fx-background-color: #171d26;
-    -fx-border-color: #2b3542;
-}
-.dark .dlc-select:hover { -fx-border-color: #3a4757; }
-.dark .dlc-select .list-cell { -fx-text-fill: #d6dfea; }
-.dark .dlc-select .arrow { -fx-background-color: #9aa7b8; }
 
 /* 链接式文字按钮 */
 .dlc-link-btn {
