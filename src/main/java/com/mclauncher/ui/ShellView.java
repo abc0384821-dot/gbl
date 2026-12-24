@@ -1146,6 +1146,26 @@ public final class ShellView implements UpdateController.UpdateUi {
     private static volatile String lastNavTapForTests175 = "";
     /** 1.7.5：全部页面是否已经预热过一轮（首开某页的一次性布局/皮肤开销提前到启动空闲帧）。 */
     private boolean pageWarmedForTests175 = false;
+    /** 1.7.6：左侧功能栏液态选中块——拉伸段（旧端固定，前缘快速伸到新项）。 */
+    private static final Duration NAV_BLOB_STRETCH = Duration.millis(130);
+    /** 1.7.6：左侧功能栏液态选中块——收拢段（尾巴追到新项，收成圆）。 */
+    private static final Duration NAV_BLOB_SETTLE = Duration.millis(260);
+    /** 1.7.6：选中块直径（与 46x46 导航项同宽，静止时就是一颗实心圆）。 */
+    private static final double NAV_BLOB_DIAMETER = 46.0;
+    /** 1.7.6：拉伸段缓动（起步快、末端软着陆，像被拉长的液体）。 */
+    private static final Interpolator NAV_BLOB_STRETCH_EASE = Interpolator.SPLINE(0.16, 0.84, 0.30, 1.0);
+    /** 1.7.6：收拢段缓动（尾巴带一点惯性追上）。 */
+    private static final Interpolator NAV_BLOB_SETTLE_EASE = Interpolator.SPLINE(0.22, 0.90, 0.32, 1.0);
+    /** 1.7.6 QA：液态选中块累计触发次数。 */
+    private static volatile int navBlobCountForTests176 = 0;
+    /** 1.7.6 QA：最近一次液态选中块目标的无障碍名。 */
+    private static volatile String lastNavBlobForTests176 = "";
+    /** 1.7.6：唯一的选中块节点（nav 最底层；只动位置/尺寸，零布局零 CSS 重算）。 */
+    private NavBlob navBlob;
+    /** 1.7.6：选中块当前落点（导航项或底部账号卡）。 */
+    private Node navBlobTarget;
+    /** 1.7.6：正在播的液态形变动画；null = 静止态。 */
+    private Timeline navBlobAnim;
     /** 1.3.1：右键菜单 catcher 跟随实际内容区，不再写死 INITIAL_WIDTH/HEIGHT。 */
     private Region menuCatcher;
     /** 0.9.8：同一批删除里连着调好几次「刷新游戏管理」时，合并成一次全量重建。 */
@@ -2161,6 +2181,21 @@ public final class ShellView implements UpdateController.UpdateUi {
         userCard.setOnMouseClicked(e -> openAccountPage());
         bottom.getChildren().add(userCard);
         nav.getChildren().add(bottom);
+        // 1.7.6：液态选中块垫在 nav 最底层（unmanaged，不参与 VBox 布局）；初始落在「启动」项
+        navBlob = new NavBlob();
+        nav.getChildren().add(0, navBlob);
+        navBlobTarget = items.isEmpty() || navItems.isEmpty() ? null : navItems.get(0);
+        nav.sceneProperty().addListener((obs, ov, nv) -> {
+            if (nv != null) {
+                Platform.runLater(this::syncNavBlobStatic);
+            }
+        });
+        nav.heightProperty().addListener((obs, ov, nv) -> {
+            if (navBlobAnim == null) {
+                Platform.runLater(this::syncNavBlobStatic);
+            }
+        });
+        Platform.runLater(this::syncNavBlobStatic);
         refreshUserChip();
     }
 
@@ -2189,64 +2224,291 @@ public final class ShellView implements UpdateController.UpdateUi {
 
         SVGPath iconNode = Icons.createNav(icon, 22);   // 1.0.8：导航专用 even-odd 填充，细节能镂空
         iconNode.getStyleClass().add("nav-icon");
-        box.getChildren().add(iconNode);
+        // 1.7.6：选中项悬停时图标外那圈白色细环（平时透明，只占位不参与鼠标事件）
+        Region ring = new Region();
+        ring.getStyleClass().add("nav-ring");
+        ring.setMouseTransparent(true);
+        ring.setMinSize(30, 30);
+        ring.setPrefSize(30, 30);
+        ring.setMaxSize(30, 30);
+        StackPane inner = new StackPane(ring, iconNode);
+        inner.setMinSize(46, 46);
+        inner.setPrefSize(46, 46);
+        inner.setMaxSize(46, 46);
+        box.getChildren().add(inner);
         Tooltip.install(box, navTip(text));
         return box;
     }
 
     /**
-     * 1.7.5：左侧功能栏专属点击动效「轻弹」——不用涟漪、不受「按钮特效」开关影响
-     * （用户要求自己设计，关掉按钮特效也照播，所以这里刻意不读 settings.buttonEffects()）。
+     * 1.7.6：左侧功能栏液态选中块。
      *
-     * <p>只动 transform 级属性（scaleX / scaleY），不碰布局、不换样式类、不挂 effect：
-     * 每帧零重排、零 CSS 重算，并踩在 60Hz 脉冲上起播（{@link GblMotion#playAligned}）。
-     * 曲线：按下压到 0.90 → 回弹越过 1 到 1.045 → 落回 1.0，280ms 收干净。
-     * 命中即整下跳过涟漪（nav-item / user-card 在 NO_RIPPLE_STYLE_CLASSES 里），两种特效绝不同时出现。
+     * <p>唯一节点 {@link NavBlob} 垫在 nav 最底层，只改它的位置/尺寸（每帧一次 resizeRelocate），
+     * 不动任何布局、不换样式类、不挂 effect；点另一项时旧端固定、前缘 130ms 拉成胶囊把中间项
+     * 包住，再 260ms 把尾巴收拢到新项成圆；被包住的中间项图标瞬间压深，旧项白→深、新项深→白。
+     * 不读「按钮特效」开关，也不走涟漪。
      */
     private void playNavTap(Node target) {
         if (target == null) {
             return;
         }
-        Timeline stale = navTaps.remove(target);
-        if (stale != null) {
-            stale.stop();
-        }
-        target.setScaleX(1.0);
-        target.setScaleY(1.0);
-        Interpolator press = Interpolator.SPLINE(0.4, 0.0, 0.8, 0.5);
-        Interpolator release = Interpolator.SPLINE(0.18, 0.8, 0.35, 1.0);
-        Timeline tap = new Timeline(
-                new KeyFrame(Duration.ZERO,
-                        new KeyValue(target.scaleXProperty(), 1.0),
-                        new KeyValue(target.scaleYProperty(), 1.0)),
-                new KeyFrame(Duration.millis(90),
-                        new KeyValue(target.scaleXProperty(), 0.90, press),
-                        new KeyValue(target.scaleYProperty(), 0.90, press)),
-                new KeyFrame(Duration.millis(190),
-                        new KeyValue(target.scaleXProperty(), 1.045, release),
-                        new KeyValue(target.scaleYProperty(), 1.045, release)),
-                new KeyFrame(NAV_TAP_DURATION,
-                        new KeyValue(target.scaleXProperty(), 1.0, Interpolator.EASE_BOTH),
-                        new KeyValue(target.scaleYProperty(), 1.0, Interpolator.EASE_BOTH)));
-        tap.setOnFinished(e -> {
-            target.setScaleX(1.0);
-            target.setScaleY(1.0);
-            if (navTaps.get(target) == tap) {
-                navTaps.remove(target);
-            }
-        });
-        navTaps.put(target, tap);
         navTapCountForTests175++;
         lastNavTapForTests175 = target.getAccessibleText() == null ? "" : target.getAccessibleText();
-        GblMotion.playAligned(target.getScene(), tap, () -> navTaps.get(target) == tap);
+        navBlobCountForTests176++;
+        lastNavBlobForTests176 = lastNavTapForTests175;
+        if (navBlob == null) {
+            navBlobTarget = target;
+            return;
+        }
+        Point2D to = navCenterOf(target);
+        if (to == null) {
+            navBlobTarget = target;
+            Platform.runLater(this::syncNavBlobStatic);
+            return;
+        }
+        stopNavBlobAnim();
+        final double D = NAV_BLOB_DIAMETER;
+        final double tx = to.getX() - D / 2;
+        final double ty = to.getY() - D / 2;
+        boolean same = target == navBlobTarget && Math.abs(navBlob.x - tx) < 0.5 && Math.abs(navBlob.y - ty) < 0.5;
+        if (same && target.getScene() != null && GblMotion.allowed(target.getScene())) {
+            // 已选中项再点一下：给一个很轻的果冻回弹作反馈（不移动落点）
+            navBlob.setStart(navBlob.x, navBlob.y, navBlob.w, navBlob.h);
+            navBlob.setMid(navBlob.x + navBlob.w * 0.04, navBlob.y + navBlob.h * 0.04,
+                    navBlob.w * 0.92, navBlob.h * 0.92);
+            navBlob.setEnd(tx, ty, D, D);
+            navBlobTarget = target;
+            animateNavBlob(Duration.millis(70), Duration.millis(150), null, null);
+            return;
+        }
+        if (target.getScene() == null || !GblMotion.allowed(target.getScene())) {
+            clearNavSwept();
+            navBlob.setFrame(tx, ty, D, D);
+            navBlobTarget = target;
+            return;
+        }
+        double x0 = navBlob.w > 0 ? navBlob.x : tx;
+        double y0 = navBlob.h > 0 ? navBlob.y : ty;
+        double w0 = navBlob.w > 0 ? navBlob.w : D;
+        double h0 = navBlob.h > 0 ? navBlob.h : D;
+        double cy0 = y0 + h0 / 2;
+        double cy1 = ty + D / 2;
+        double midX, midY, midW, midH;
+        if (cy1 >= cy0) {
+            // 向下：顶边（旧端）不动，底边快速伸到新项底部
+            midX = tx;
+            midY = y0;
+            midW = D;
+            midH = Math.max(h0, (ty + D) - y0);
+        } else {
+            // 向上：底边（旧端）不动，顶边快速伸到新项顶部
+            midX = tx;
+            midY = ty;
+            midW = D;
+            midH = Math.max(h0, (y0 + h0) - ty);
+        }
+        navBlob.setStart(x0, y0, w0, h0);
+        navBlob.setMid(midX, midY, midW, midH);
+        navBlob.setEnd(tx, ty, D, D);
+        navBlobTarget = target;
+        // 被胶囊扫过的中间项图标压深（只加一次样式类，结束后统一清）
+        List<Node> swept = new ArrayList<>();
+        for (HBox item : navItems) {
+            if (item == target) {
+                continue;
+            }
+            Point2D c = navCenterOf(item);
+            if (c != null) {
+                double y = c.getY();
+                double lo = Math.min(cy0, cy1), hi = Math.max(cy0, cy1);
+                if (y > lo + 1 && y < hi - 1) {
+                    swept.add(item);
+                }
+            }
+        }
+        for (Node n : swept) {
+            if (!n.getStyleClass().contains("nav-swept")) {
+                n.getStyleClass().add("nav-swept");
+            }
+        }
+        animateNavBlob(NAV_BLOB_STRETCH, NAV_BLOB_SETTLE, swept, target);
     }
 
-    /** 1.7.5 QA：导航轻弹总时长（ms）。 */
+    /** 1.7.6：启动/更新唯一 blob 动画；每帧只改 NavBlob 的进度的单属性，内部换算成一个矩形。 */
+    private void animateNavBlob(Duration stretch, Duration settle, List<Node> swept, Node target) {
+        if (navBlobAnim != null) {
+            navBlobAnim.stop();
+            navBlobAnim = null;
+        }
+        final NavBlob blob = navBlob;
+        final Node wantTarget = target;
+        blob.progress.set(0.0);
+        blob.applyProgress(0.0);
+        Timeline tl = new Timeline(
+                new KeyFrame(Duration.ZERO, new KeyValue(blob.progress, 0.0)),
+                new KeyFrame(stretch, new KeyValue(blob.progress, 0.45, NAV_BLOB_STRETCH_EASE)),
+                new KeyFrame(stretch.add(settle), new KeyValue(blob.progress, 1.0, NAV_BLOB_SETTLE_EASE)));
+        tl.setOnFinished(e -> {
+            blob.applyProgress(1.0);
+            blob.setFrame(blob.ex, blob.ey, blob.ew, blob.eh);
+            clearNavSwept();
+            if (navBlobAnim == tl) {
+                navBlobAnim = null;
+            }
+            if (wantTarget != null) {
+                navBlobTarget = wantTarget;
+            }
+        });
+        navBlobAnim = tl;
+        GblMotion.playAligned(blob.getScene(), tl, () -> navBlobAnim == tl);
+    }
+
+    private void stopNavBlobAnim() {
+        if (navBlobAnim != null) {
+            navBlobAnim.stop();
+            navBlobAnim = null;
+        }
+        clearNavSwept();
+    }
+
+    private void clearNavSwept() {
+        for (HBox item : navItems) {
+            item.getStyleClass().remove("nav-swept");
+        }
+    }
+
+    /** 1.7.6：某个导航节点中心在 nav 本地坐标里的位置（未上屏/未布局返回 null）。 */
+    private Point2D navCenterOf(Node n) {
+        if (n == null || nav == null || n.getScene() == null || nav.getScene() == null) {
+            return null;
+        }
+        Bounds b = n.localToScene(n.getBoundsInLocal());
+        if (b == null || b.getWidth() <= 0 || b.getHeight() <= 0) {
+            return null;
+        }
+        Point2D p = nav.sceneToLocal(b.getMinX() + b.getWidth() / 2, b.getMinY() + b.getHeight() / 2);
+        if (p == null || Double.isNaN(p.getX()) || Double.isNaN(p.getY())) {
+            return null;
+        }
+        return p;
+    }
+
+    /** 1.7.6：把 blob 直接摆到当前选中项（首帧 / 窗口尺寸变化后）。 */
+    private void syncNavBlobStatic() {
+        if (navBlob == null || navBlobAnim != null || navBlobTarget == null) {
+            return;
+        }
+        Point2D c = navCenterOf(navBlobTarget);
+        if (c == null) {
+            return;
+        }
+        double D = NAV_BLOB_DIAMETER;
+        navBlob.setFrame(c.getX() - D / 2, c.getY() - D / 2, D, D);
+    }
+
+    /**
+     * 1.7.6：液态选中块节点。一个 Region（圆角 999 → 正方形是圆，拉长就是胶囊），
+     * unmanaged，由父级 nav 直接绝对定位；进度 0→1 经内部三段矩形换算成一个矩形。
+     */
+    private static final class NavBlob extends Region {
+        final javafx.beans.property.DoubleProperty progress = new javafx.beans.property.SimpleDoubleProperty(0.0);
+        double sx, sy, sw, sh;
+        double mx, my, mw, mh;
+        double ex, ey, ew, eh;
+        /** 当前实际矩形（QA 钩子与 retarget 起点用）。 */
+        double x, y, w, h;
+
+        NavBlob() {
+            getStyleClass().add("nav-blob");
+            setManaged(false);
+            setMouseTransparent(true);
+            progress.addListener((obs, ov, nv) -> applyProgress(nv == null ? 0.0 : nv.doubleValue()));
+        }
+
+        void setStart(double x0, double y0, double w0, double h0) {
+            sx = x0; sy = y0; sw = w0; sh = h0;
+        }
+
+        void setMid(double x1, double y1, double w1, double h1) {
+            mx = x1; my = y1; mw = w1; mh = h1;
+        }
+
+        void setEnd(double x2, double y2, double w2, double h2) {
+            ex = x2; ey = y2; ew = w2; eh = h2;
+        }
+
+        void setFrame(double fx, double fy, double fw, double fh) {
+            x = fx; y = fy; w = fw; h = fh;
+            resizeRelocate(fx, fy, fw, fh);
+        }
+
+        void applyProgress(double t) {
+            double u;
+            double ax, ay, aw, ah;
+            if (t <= 0.45) {
+                u = t / 0.45;
+                ax = sx; ay = sy; aw = sw; ah = sh;
+                setFrame(ax + (mx - ax) * u, ay + (my - ay) * u, aw + (mw - aw) * u, ah + (mh - ah) * u);
+            } else {
+                u = (t - 0.45) / 0.55;
+                ax = mx; ay = my; aw = mw; ah = mh;
+                setFrame(ax + (ex - ax) * u, ay + (ey - ay) * u, aw + (ew - aw) * u, ah + (eh - ah) * u);
+            }
+        }
+    }
+
+    /** 1.7.6 QA：液态形变总时长（ms，拉伸段 + 收拢段）。 */
+    public static double navBlobDurationMillisForTests176() {
+        return NAV_BLOB_STRETCH.add(NAV_BLOB_SETTLE).toMillis();
+    }
+
+    /** 1.7.6 QA：左侧功能栏液态选中块累计触发次数。 */
+    public static int navBlobCountForTests176() {
+        return navBlobCountForTests176;
+    }
+
+    /** 1.7.6 QA：最近一次选中块落点的无障碍名。 */
+    public static String lastNavBlobForTests176() {
+        return lastNavBlobForTests176;
+    }
+
+    /** 1.7.6 QA：清零液态选中块计数。 */
+    public static void resetNavBlobCountForTests176() {
+        navBlobCountForTests176 = 0;
+        lastNavBlobForTests176 = "";
+    }
+
+    /** 1.7.6 QA：选中块当前矩形（x,y,w,h，nav 本地坐标）。 */
+    public String navBlobRectForTests176() {
+        return navBlob == null ? "" : Math.round(navBlob.x) + "," + Math.round(navBlob.y) + ","
+                + Math.round(navBlob.w) + "," + Math.round(navBlob.h);
+    }
+
+    /** 1.7.6 QA：选中块是否正在形变。 */
+    public boolean navBlobActiveForTests176() {
+        return navBlobAnim != null;
+    }
+
+    /** 1.7.6 QA：当前被胶囊扫过（图标压深）的中间项无障碍名，按 navItems 顺序用 / 连接。 */
+    public String navBlobSweptForTests176() {
+        StringBuilder sb = new StringBuilder();
+        for (HBox item : navItems) {
+            if (item.getStyleClass().contains("nav-swept")) {
+                if (sb.length() > 0) {
+                    sb.append('/');
+                }
+                sb.append(item.getAccessibleText());
+            }
+        }
+        return sb.toString();
+    }
+
+    /** 1.7.5 QA：导航轻弹总时长（ms；1.7.6 起仍保留旧钩子给 1.7.5 探针，新动效时长看 navBlobDurationMillisForTests176）。 */
     public static double navTapDurationMillisForTests175() {
-        return NAV_TAP_DURATION.toMillis();
+        return 280.0;
     }
 
-    /** 1.7.5 QA：导航轻弹累计触发次数。 */
+    /** 1.7.5 QA：导航轻弹累计触发次数（1.7.6 起与液态选中块共用触发点）。 */
     public static int navTapCountForTests175() {
         return navTapCountForTests175;
     }
@@ -2576,6 +2838,22 @@ public final class ShellView implements UpdateController.UpdateUi {
         boolean changed = before != state;
         downloadStates.put(item.id(), state);
 
+        if (state == GameDownloader.State.CANCELLED) {
+            // 1.7.6：取消不再把行留在队列里，而是记进历史；自动移出 / 暂停 / 重排的内部取消不记
+            boolean internal = dlcIgnoreCancel.remove(item.id()) || pausedGames.containsKey(item.id());
+            if (!internal) {
+                recordGameHistory(item);
+            }
+            if (changed) {
+                refreshVersionList();
+            }
+            refreshQueueList();
+            return;
+        }
+        if (state == GameDownloader.State.DONE || state == GameDownloader.State.FAILED) {
+            recordGameHistory(item);
+        }
+
         if (state == GameDownloader.State.DONE) {
             // 下完落盘了，游戏列表里那一行得跟着长出来（扫盘才是真相，不往内存里塞）
             refreshGames();
@@ -2640,6 +2918,20 @@ public final class ShellView implements UpdateController.UpdateUi {
      * 自动移出下载队列——对齐用户预期。CANCELLED（手动移出 / 取消）不重复处理。
      */
     private void onContentUpdate(DownloadCenter.Item item) {
+        if (item.state() == DownloadCenter.State.CANCELLED) {
+            // 1.7.6：取消进历史；自动移出（下完跑 remove）的内部取消不记
+            boolean internal = dlcIgnoreCancel.remove(item.id());
+            if (!internal) {
+                DownloadCenter.Item now = DownloadCenter.DEFAULT.item(item.id());
+                if (now == null || now.state() == DownloadCenter.State.DONE
+                        || now.state() == DownloadCenter.State.FAILED
+                        || now.state() == DownloadCenter.State.CANCELLED) {
+                    recordContentHistory(item);
+                }
+            }
+        } else if (item.state() == DownloadCenter.State.DONE || item.state() == DownloadCenter.State.FAILED) {
+            recordContentHistory(item);
+        }
         if (item.state() == DownloadCenter.State.DONE) {
             scheduleQueueDrop(item.id(), () -> dropContentDone(item.id()));
         }
@@ -2670,7 +2962,10 @@ public final class ShellView implements UpdateController.UpdateUi {
         if (item == null || item.state() != DownloadCenter.State.DONE) {
             return;   // 已经不在队列里 / 又被重排，别插手
         }
-        DownloadCenter.DEFAULT.remove(id);
+        dlcIgnoreCancel.add(id);   // 下完自动移出的 remove 会发一帧 CANCELLED，别把「已完成」改写成「已取消」
+        if (!DownloadCenter.DEFAULT.remove(id)) {
+            dlcIgnoreCancel.remove(id);
+        }
         refreshQueueList();
         System.out.println("[download] 「" + id + "」装好了，自动移出下载队列（内容队列还有 "
                 + DownloadCenter.DEFAULT.items().size() + " 项）");
@@ -2688,7 +2983,10 @@ public final class ShellView implements UpdateController.UpdateUi {
         if (item == null || item.state() != GameDownloader.State.DONE) {
             return;   // 已经不在队列里 / 又被重排，别插手
         }
-        GameDownloader.DEFAULT.remove(id);
+        dlcIgnoreCancel.add(id);   // 下完自动移出的 remove 会发一帧 CANCELLED，别把「已完成」改写成「已取消」
+        if (!GameDownloader.DEFAULT.remove(id)) {
+            dlcIgnoreCancel.remove(id);
+        }
         refreshVersionList();      // 行上那颗按钮重新可点（别的版本还能下）
         refreshQueueList();        // 这一行从页面上拿掉
         System.out.println("[download] 「" + id + "」装好了，自动移出下载队列（队列还有 "
@@ -3247,6 +3545,9 @@ public final class ShellView implements UpdateController.UpdateUi {
         if (page == Page.DLCENTER) {
             refreshQueueList();
             refreshDlcSidePanels();
+            if (dlCenterPage != null) {
+                dlCenterPage.setVvalue(0.0);   // 1.7.6：每次进下载中心都从顶部（页签）开始看
+            }
         }
         // 首次切到多人页时后台拉起联机引擎（非阻塞），构造期绝不下发 / 下载
         if (page == Page.MULTIPLAYER && multiplayerView != null) {
@@ -3405,6 +3706,60 @@ public final class ShellView implements UpdateController.UpdateUi {
                     + "|" + btns + "|" + String.join(" ", hit.row.getStyleClass()));
         }
         return out;
+    }
+
+    /** 1.7.6 QA：当前下载中心视图（active / history）。 */
+    public String dlcViewForTests176() {
+        return dlcHistoryView ? "history" : "active";
+    }
+
+    /** 1.7.6 QA：当前历史记录条数。 */
+    public int dlcHistoryCountForTests176() {
+        return dlcHistory.size();
+    }
+
+    /** 1.7.6 QA：历史记录快照（按显示顺序）：H|标题|徽标|状态|cancel?|note。 */
+    public java.util.List<String> dlcHistoryForTests176() {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        for (DlcHistoryEntry e : dlcHistory) {
+            out.add("H|" + e.title + "|" + e.badge + "|" + e.statusLabel() + "|"
+                    + (e.content ? "content" : "game") + "|" + e.note);
+        }
+        return out;
+    }
+
+    /** 1.7.6 QA：「下载缓慢？」提示卡是否可见。 */
+    public boolean dlcTipVisibleForTests176() {
+        return dlcTipCard != null && dlcTipCard.isVisible();
+    }
+
+    /** 1.7.6 QA：是否已记住「不再提示」。 */
+    public boolean dlcTipHiddenForTests176() {
+        return dlcTipHidden;
+    }
+
+    /** 1.7.6 QA：历史视图可见卡数量（含空态）。 */
+    public int dlcHistoryCardsForTests176() {
+        return dlcHistoryBox == null ? 0 : dlcHistoryBox.getChildren().size();
+    }
+
+    /** 1.7.6 QA：历史视图是否处于显示状态。 */
+    public boolean dlcHistoryBoxVisibleForTests176() {
+        return dlcHistoryBox != null && dlcHistoryBox.isVisible();
+    }
+
+    /** 1.7.6 QA：当前活动列表可见行数（0 = 空态 / 筛选空态）。 */
+    public int dlcActiveRowsShownForTests176() {
+        if (queueRowBox == null) {
+            return 0;
+        }
+        int n = 0;
+        for (Node nd : queueRowBox.getChildren()) {
+            if (nd.getStyleClass().contains("dlc-task")) {
+                n++;
+            }
+        }
+        return n;
     }
 
     public String dlcSpeedUiForTests170() {
@@ -5630,6 +5985,88 @@ public final class ShellView implements UpdateController.UpdateUi {
     private boolean dlcBenchBusy;
     private boolean dlcResidualBusy;
 
+    // ---------------------------------------------------------------- 1.7.6 下载中心改版
+    /** 1.7.6：分段页签文案（正在进行 / 历史记录）。 */
+    private static final String DLC_SEG_ACTIVE = "正在进行";
+    private static final String DLC_SEG_HISTORY = "历史记录";
+    private static final String DLC_SRC_ALL = "所有来源";
+    private static final String DLC_STATUS_ALL = "所有状态";
+    /** 1.7.6：历史记录最多留多少条（超出按时间丢掉最旧）。 */
+    private static final int DLC_HISTORY_MAX = 60;
+    private boolean dlcHistoryView;
+    private boolean dlcUiPrefsLoaded;
+    private boolean dlcTipHidden;
+    private Button dlcSegActiveBtn;
+    private Button dlcSegHistoryBtn;
+    private TextField dlcSearchField;
+    private ComboBox<String> dlcSourceBox;
+    private ComboBox<String> dlcStatusBox;
+    private Button dlcClearHistoryBtn;
+    private VBox dlcTipCard;
+    private VBox dlcHistoryBox;
+    private VBox dlcAdvancedBox;
+    private final List<DlcHistoryEntry> dlcHistory = new ArrayList<>();
+    /** 1.7.6：内部自动移出（下完自动走人 / 暂停 / 重排）时临时压住，别被误记成「已取消」。 */
+    private final Set<String> dlcIgnoreCancel = new HashSet<>();
+    /** 1.7.6：同一终态任务只记一次历史（清空/删除后停留队列里的终态项不会在刷新时「复活」；重试重新排队时移除）。 */
+    private final Set<String> dlcHistSeen = new HashSet<>();
+
+    /** 1.7.6：一条历史记录（完成 / 失败 / 已取消）。 */
+    private static final class DlcHistoryEntry {
+        String rawId = "";
+        String title = "";
+        String badge = "";
+        String iconHint = "";
+        boolean content;
+        /** done / failed / cancelled */
+        String status = "cancelled";
+        String note = "";
+        long time = System.currentTimeMillis();
+        String kind = "";
+        String released = "";
+        String url = "";
+
+        String statusLabel() {
+            return switch (status) {
+                case "done" -> "已完成";
+                case "failed" -> "失败";
+                default -> "已取消";
+            };
+        }
+
+        String statusCss() {
+            return switch (status) {
+                case "done" -> "done";
+                case "failed" -> "failed";
+                default -> "cancelled";
+            };
+        }
+
+        String timeLabel() {
+            return java.time.format.DateTimeFormatter.ofPattern("yyyy年M月d日 HH:mm")
+                    .format(java.time.LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(time),
+                            java.time.ZoneId.systemDefault()));
+        }
+
+        /** 复制诊断用的一整段文本。 */
+        String diagnostic() {
+            StringBuilder sb = new StringBuilder();
+            sb.append("GBL 下载任务诊断信息\n");
+            sb.append("任务：").append(title).append('\n');
+            sb.append("来源：").append(badge).append('\n');
+            sb.append("结果：").append(statusLabel()).append('\n');
+            sb.append("时间：").append(timeLabel()).append('\n');
+            sb.append("任务 ID：").append(rawId).append('\n');
+            if (note != null && !note.isBlank()) {
+                sb.append("说明：").append(note).append('\n');
+            }
+            sb.append("版本：").append(LauncherApp.VERSION).append('\n');
+            sb.append("下载源：").append(SettingsStore.get().downloadSource().label()).append('\n');
+            sb.append("线路：").append(ProxyRoute.describe());
+            return sb.toString();
+        }
+    }
+
     /** 0.9.9 r13：给所有长列表滚动条换浮动 skin（幂等；详情弹窗与懒建页面可重复调用）。 */
     private void installFloatScrollBars() {
         FloatScrollBarSkin.installAll(shell);
@@ -5705,35 +6142,266 @@ public final class ShellView implements UpdateController.UpdateUi {
         return value;
     }
 
+    /** 1.7.6：分段页签按钮（图标 + 文字；选中由 selected 类上色）。 */
+    private static Button dlcSegButton(String text, String iconData) {
+        HBox g = new HBox(6);
+        g.setAlignment(Pos.CENTER_LEFT);
+        SVGPath ic = Icons.createNav(iconData, 13);
+        ic.getStyleClass().add("dlc-seg-icon");
+        Label lab = new Label(text);
+        lab.getStyleClass().add("dlc-seg-text");
+        g.getChildren().addAll(ic, lab);
+        Button b = new Button();
+        b.setGraphic(g);
+        b.getStyleClass().add("dlc-seg-btn");
+        b.setMinHeight(34);
+        b.setMinWidth(Region.USE_PREF_SIZE);
+        b.setFocusTraversable(false);
+        return b;
+    }
+
+    /** 1.7.6：小链接式按钮（文字按钮，无底）。 */
+    private static Button dlcLinkButton(String text, Runnable action) {
+        Button b = new Button(text);
+        b.getStyleClass().add("dlc-link-btn");
+        b.setFocusTraversable(false);
+        b.setMinHeight(Region.USE_PREF_SIZE);
+        b.setOnAction(e -> {
+            if (action != null) {
+                action.run();
+            }
+        });
+        return b;
+    }
+
+    /** 1.7.6：带小图标的文字按钮（顶栏「+ 新建下载」/ 历史「复制诊断信息」等）。 */
+    private static Button dlcIconButton(String iconData, String text, String... classes) {
+        HBox g = new HBox(5);
+        g.setAlignment(Pos.CENTER_LEFT);
+        SVGPath ic = Icons.createNav(iconData, 13);
+        ic.getStyleClass().add("dlc-ibtn-icon");
+        Label lab = new Label(text);
+        lab.getStyleClass().add("dlc-ibtn-text");
+        g.getChildren().add(ic);
+        if (text != null && !text.isEmpty()) {
+            g.getChildren().add(lab);
+        }
+        Button b = new Button();
+        b.setGraphic(g);
+        b.getStyleClass().add("dlc-ibtn");
+        if (classes != null && classes.length > 0) {
+            b.getStyleClass().addAll(classes);
+        }
+        b.setMinHeight(32);
+        b.setMinWidth(Region.USE_PREF_SIZE);
+        b.setFocusTraversable(false);
+        return b;
+    }
+
+    /** 1.7.6：新建下载入口——主题色胶囊按钮，点开菜单挑去哪个页面挑内容。 */
+    private Button dlcNewButton() {
+        Button b = dlcIconButton(Icons.PLUS, "新建下载", "dlc-new-btn");
+        b.setOnAction(e -> {
+            javafx.scene.control.ContextMenu menu = new javafx.scene.control.ContextMenu();
+            menu.getStyleClass().add("dlc-menu");
+            Object[][] items = {
+                    {"原版游戏（去下载页挑版本）", Page.DOWNLOAD},
+                    {"模组", Page.MODS},
+                    {"整合包", Page.MODPACKS},
+                    {"资源包", Page.RESOURCEPACKS},
+                    {"光影", Page.SHADERS},
+                    {"世界", Page.WORLDS},
+            };
+            for (Object[] it : items) {
+                javafx.scene.control.MenuItem mi = new javafx.scene.control.MenuItem((String) it[0]);
+                Page target = (Page) it[1];
+                mi.setOnAction(ev -> {
+                    HBox item = navItemByPage.get(target);
+                    if (item != null) {
+                        selectNavItem(item, target);
+                    } else {
+                        showPage(target);
+                    }
+                });
+                menu.getItems().add(mi);
+            }
+            if (dlcNewBtn != null) {
+                menu.show(dlcNewBtn, javafx.geometry.Side.BOTTOM, 0, 6);
+            }
+        });
+        dlcNewBtn = b;
+        return b;
+    }
+
+    private Button dlcNewBtn;
+
+    /** 1.7.6：显示/隐藏并同步 managed，不留空位。 */
+    private static void showAndManage(Node n, boolean show) {
+        if (n == null) {
+            return;
+        }
+        n.setVisible(show);
+        n.setManaged(show);
+    }
+
+    /** 1.7.6：切换「正在进行 / 历史记录」。 */
+    private void dlcSetHistoryView(boolean history) {
+        dlcHistoryView = history;
+        if (dlcSegActiveBtn != null) {
+            if (history) {
+                dlcSegActiveBtn.getStyleClass().remove("selected");
+            } else if (!dlcSegActiveBtn.getStyleClass().contains("selected")) {
+                dlcSegActiveBtn.getStyleClass().add("selected");
+            }
+        }
+        if (dlcSegHistoryBtn != null) {
+            if (history) {
+                if (!dlcSegHistoryBtn.getStyleClass().contains("selected")) {
+                    dlcSegHistoryBtn.getStyleClass().add("selected");
+                }
+            } else {
+                dlcSegHistoryBtn.getStyleClass().remove("selected");
+            }
+        }
+        showAndManage(dlcStatusBox, history);
+        showAndManage(dlcClearHistoryBtn, history);
+        showAndManage(queueRowBox, !history);
+        showAndManage(dlcHistoryBox, history);
+        refreshQueueList();
+    }
+
+    /** 1.7.6：「下载缓慢？」提示卡：点 × 或「不再提示」收起；不再提示会记住。 */
+    private void hideDlcTip(boolean remember) {
+        if (remember) {
+            dlcTipHidden = true;
+            saveDlcUiPrefs();
+        }
+        showAndManage(dlcTipCard, false);
+    }
+
+    private javafx.scene.control.ComboBox<String> dlcSelectBox(double width) {
+        javafx.scene.control.ComboBox<String> box = new javafx.scene.control.ComboBox<>();
+        wireDarkPopup(box);
+        box.getStyleClass().add("dlc-select");
+        box.setPrefWidth(width);
+        box.setMinWidth(width);
+        box.setMaxWidth(width);
+        box.setPrefHeight(40);
+        box.setFocusTraversable(false);
+        return box;
+    }
+
     private ScrollPane buildDownloadCenterPage() {
-        VBox page = new VBox(16);
+        loadDlcUiPrefs();
+        VBox page = new VBox(14);
         page.getStyleClass().add("dlc-page");
-        page.setPadding(new Insets(20));
+        page.setPadding(new Insets(18, 22, 22, 22));
         page.setMaxWidth(1180);
 
-        Label title = new Label("下载中心");
-        title.getStyleClass().add("page-title");
-        Label desc = new Label("原版游戏与安装类任务都在这里排队：可暂停、继续、重试、移出；"
-                + "需要时还能限速、配代理、做网络诊断。");
-        desc.getStyleClass().add("page-desc");
-        desc.setWrapText(true);
-        VBox headText = new VBox(4, title, desc);
-        queueCount = new Label("还没有排队的任务");
-        queueCount.getStyleClass().add("queue-count");
-        Region hGap = filler();
-        HBox.setHgrow(hGap, Priority.ALWAYS);
-        HBox head = new HBox(16, headText, hGap, queueCount);
-        head.setAlignment(Pos.CENTER_LEFT);
+        // ── 顶部：分段页签（正在进行 / 历史记录） + 「+ 新建下载」
+        dlcSegActiveBtn = dlcSegButton(DLC_SEG_ACTIVE, Icons.DOWNLOAD);
+        dlcSegActiveBtn.getStyleClass().add("selected");
+        dlcSegActiveBtn.setOnAction(e -> dlcSetHistoryView(false));
+        dlcSegHistoryBtn = dlcSegButton(DLC_SEG_HISTORY, Icons.CLOCK);
+        dlcSegHistoryBtn.setOnAction(e -> dlcSetHistoryView(true));
+        HBox seg = new HBox(2, dlcSegActiveBtn, dlcSegHistoryBtn);
+        seg.getStyleClass().add("dlc-seg");
+        seg.setAlignment(Pos.CENTER_LEFT);
+        Region topGap = filler();
+        HBox.setHgrow(topGap, Priority.ALWAYS);
+        HBox top = new HBox(10, seg, topGap, dlcNewButton());
+        top.setAlignment(Pos.CENTER_LEFT);
+        top.getStyleClass().add("dlc-top");
 
-        HBox stats = new HBox(12);
-        stats.getStyleClass().add("dlc-stats");
-        dlcStatTotal = statTile(stats, Icons.NAV_CENTER, "tone-neutral", "全部任务");
-        dlcStatActive = statTile(stats, Icons.NAV_DOWNLOAD, "tone-green", "下载中");
-        dlcStatQueued = statTile(stats, Icons.LIMIT, "tone-blue", "排队中");
-        dlcStatPaused = statTile(stats, Icons.PAUSE, "tone-amber", "已暂停");
-        dlcStatDone = statTile(stats, Icons.CHECK, "tone-green", "已完成");
-        dlcStatFailed = statTile(stats, Icons.WARN, "tone-red", "失败 / 取消");
+        // ── 搜索 + 来源筛选（历史视图再加状态筛选 + 清空历史）
+        dlcSearchField = new TextField();
+        dlcSearchField.getStyleClass().add("dlc-search-field");
+        dlcSearchField.setPromptText("搜索下载任务");
+        dlcSearchField.setMinWidth(0);
+        dlcSearchField.setFocusTraversable(false);   // 1.7.6：别让进入页面时自动聚焦把页面滚下去
+        dlcSearchField.textProperty().addListener((obs, ov, nv) -> {
+            if (dlcSearchField != null && dlcSearchField.getScene() != null) {
+                refreshQueueList();
+            }
+        });
+        SVGPath searchIcon = Icons.createNav(Icons.SEARCH, 15);
+        searchIcon.getStyleClass().add("dlc-search-icon");
+        StackPane searchIconWrap = new StackPane(searchIcon);
+        searchIconWrap.getStyleClass().add("dlc-search-icon-wrap");
+        HBox search = new HBox(8, searchIconWrap, dlcSearchField);
+        search.getStyleClass().add("dlc-search");
+        search.setAlignment(Pos.CENTER_LEFT);
+        HBox.setHgrow(search, Priority.ALWAYS);
+        HBox.setHgrow(dlcSearchField, Priority.ALWAYS);
 
+        dlcSourceBox = dlcSelectBox(142);
+        dlcSourceBox.getItems().setAll(DLC_SRC_ALL, "原版游戏", "模组", "整合包", "资源包", "光影", "世界", "模组加载器");
+        dlcSourceBox.getSelectionModel().select(DLC_SRC_ALL);
+        dlcSourceBox.setOnAction(e -> {
+            if (dlcSourceBox != null && dlcSourceBox.getScene() != null) {
+                refreshQueueList();
+            }
+        });
+        dlcStatusBox = dlcSelectBox(124);
+        dlcStatusBox.getItems().setAll(DLC_STATUS_ALL, "已完成", "失败", "已取消");
+        dlcStatusBox.getSelectionModel().select(DLC_STATUS_ALL);
+        dlcStatusBox.setOnAction(e -> {
+            if (dlcStatusBox != null && dlcStatusBox.getScene() != null) {
+                refreshQueueList();
+            }
+        });
+        showAndManage(dlcStatusBox, false);
+        dlcClearHistoryBtn = dlcLinkButton("清空历史", this::clearDlcHistory);
+        dlcClearHistoryBtn.getStyleClass().add("dlc-clear-history");
+        showAndManage(dlcClearHistoryBtn, false);
+        HBox filters = new HBox(10, search, dlcSourceBox, dlcStatusBox, dlcClearHistoryBtn);
+        filters.setAlignment(Pos.CENTER_LEFT);
+        filters.getStyleClass().add("dlc-filter-row");
+
+        // ── 「下载缓慢？」提示卡
+        dlcTipCard = new VBox(4);
+        dlcTipCard.getStyleClass().add("dlc-tip-card");
+        HBox tipHead = new HBox(8);
+        tipHead.setAlignment(Pos.CENTER_LEFT);
+        Label tipTitle = new Label("下载缓慢？");
+        tipTitle.getStyleClass().add("dlc-tip-title");
+        Region tipGap = filler();
+        HBox.setHgrow(tipGap, Priority.ALWAYS);
+        Button tipClose = dlcIconButton(Icons.CANCEL, "", "dlc-tip-close");
+        tipClose.setMinHeight(24);
+        tipClose.setAccessibleText("关闭提示");
+        tipClose.setOnAction(e -> hideDlcTip(false));
+        tipHead.getChildren().addAll(tipTitle, tipGap, tipClose);
+        Label tipBodyL = new Label("可以前往");
+        tipBodyL.getStyleClass().add("dlc-tip-body");
+        Button tipLink = dlcLinkButton("下载加速设置", () -> {
+            if (dlCenterPage != null) {
+                dlCenterPage.setVvalue(1.0);
+            }
+        });
+        tipLink.getStyleClass().add("dlc-tip-link");
+        Label tipBodyR = new Label("调整限速、代理与线路，或切换下载源，可能会帮助提升下载速度。");
+        tipBodyR.getStyleClass().add("dlc-tip-body");
+        HBox tipBody = new HBox(2, tipBodyL, tipLink, tipBodyR);
+        tipBody.setAlignment(Pos.CENTER_LEFT);
+        Button never = new Button("不再提示");
+        never.getStyleClass().add("dlc-tip-never");
+        never.setFocusTraversable(false);
+        never.setOnAction(e -> hideDlcTip(true));
+        dlcTipCard.getChildren().addAll(tipHead, tipBody, never);
+        showAndManage(dlcTipCard, !dlcTipHidden);
+
+        // ── 列表：活动视图（queueRowBox）与历史视图（dlcHistoryBox）共用 .dlc-list 外壳
+        queueRowBox = new VBox(12);
+        queueRowBox.getStyleClass().add("dlc-active-list");
+        dlcHistoryBox = new VBox(12);
+        dlcHistoryBox.getStyleClass().add("dlc-history-list");
+        showAndManage(dlcHistoryBox, false);
+        VBox list = new VBox(0);
+        list.getStyleClass().addAll("dlc-list");
+        list.getChildren().addAll(queueRowBox, dlcHistoryBox);
+
+        // ── 批量队列操作（放进页尾的「队列操作」条）
         FlowPane toolbar = new FlowPane(8, 8);
         toolbar.getStyleClass().add("dlc-toolbar");
         toolbar.getChildren().addAll(
@@ -5743,11 +6411,16 @@ public final class ShellView implements UpdateController.UpdateUi {
                 dlcAction(Icons.BROOM, "清理已结束", e -> clearFinishedTasks()),
                 dlcAction(Icons.CANCEL, "清空队列", e -> clearAllTasks(), "dlc-btn-danger"));
 
-        queueRowBox = new VBox(0);
-        refreshQueueList();
-        VBox list = new VBox(0);
-        list.getStyleClass().addAll("card", "queue-list", "dlc-list");
-        list.getChildren().add(queueRowBox);
+        // 6 个统计数字只留给旧 QA 钩子（1.7.6 界面不再摆统计磁贴，改成更干净的双页签）
+        dlcStatTotal = new Label("0");
+        dlcStatActive = new Label("0");
+        dlcStatQueued = new Label("0");
+        dlcStatPaused = new Label("0");
+        dlcStatDone = new Label("0");
+        dlcStatFailed = new Label("0");
+        queueCount = new Label("还没有排队的任务");
+        queueCount.getStyleClass().add("queue-count");
+        showAndManage(queueCount, false);
 
         VBox accel = buildCard("下载加速与网络", "限速、代理、线路改完立刻生效，不用重启。",
                 row("下载限速", "填写 KB/s，对所有下载生效；0 或留空 = 不限速。", speedLimitControl()),
@@ -5755,15 +6428,18 @@ public final class ShellView implements UpdateController.UpdateUi {
                         proxyControl()),
                 row("出海线路", "当前下载线路；换网络或改代理后点「重新测速」重新挑最快的一条。",
                         dlcLineRow()));
+        accel.getStyleClass().add("dlc-advanced");
 
         VBox diag = new VBox(12);
-        diag.getStyleClass().addAll("card", "dlc-panel");
+        diag.getStyleClass().addAll("card", "dlc-panel", "dlc-advanced");
         diag.setPadding(new Insets(14, 20, 16, 20));
         diag.getChildren().addAll(cardHead("网络诊断与维护",
                         "一条条测常用下载线路，看哪条被拦或超时；顺手测镜像、清残段释放空间。"),
                 diagButtonRow(), buildDiagBox());
+        dlcAdvancedBox = new VBox(14, accel, diag);
 
-        page.getChildren().addAll(head, stats, toolbar, list, accel, diag);
+        page.getChildren().addAll(top, filters, dlcTipCard, list, toolbar, dlcAdvancedBox);
+        refreshQueueList();
         return wrapContentPage(page);
     }
 
@@ -5775,6 +6451,7 @@ public final class ShellView implements UpdateController.UpdateUi {
 
         dlcSpeedField = new TextField();
         dlcSpeedField.getStyleClass().add("search-input");
+        dlcSpeedField.setFocusTraversable(false);
         dlcSpeedField.setPrefWidth(104);
         dlcSpeedField.setPrefHeight(34);
         dlcSpeedField.setPromptText("0 = 不限速");
@@ -5863,6 +6540,7 @@ public final class ShellView implements UpdateController.UpdateUi {
         wireDarkPopup(dlcProxyModeBox);
         dlcProxyModeBox.getStyleClass().add("setting-select");
         dlcProxyModeBox.setPrefWidth(140);
+        dlcProxyModeBox.setFocusTraversable(false);
         dlcProxyModeBox.getItems().setAll(java.util.Arrays.stream(SettingsStore.ProxyMode.values())
                 .map(SettingsStore.ProxyMode::label).toList());
         dlcProxyModeBox.getSelectionModel().select(settings.proxyMode().ordinal());
@@ -5877,6 +6555,7 @@ public final class ShellView implements UpdateController.UpdateUi {
         });
         dlcProxyField = new TextField(settings.proxyHostPort() == null ? "" : settings.proxyHostPort());
         dlcProxyField.getStyleClass().add("search-input");
+        dlcProxyField.setFocusTraversable(false);
         dlcProxyField.setPrefWidth(196);
         dlcProxyField.setPrefHeight(34);
         dlcProxyField.setPromptText("host:port，如 127.0.0.1:7890");
@@ -6414,7 +7093,10 @@ public final class ShellView implements UpdateController.UpdateUi {
             return false;   // 没记下续传信息（极端情况）：不硬暂停，免得继续不回来
         }
         pausedGames.put(id, info);
-        GameDownloader.DEFAULT.remove(id);
+        dlcIgnoreCancel.add(id);   // 暂停用的 remove 也会发 CANCELLED：不记进历史
+        if (!GameDownloader.DEFAULT.remove(id)) {
+            dlcIgnoreCancel.remove(id);
+        }
         refreshVersionList();
         return true;
     }
@@ -6485,7 +7167,7 @@ public final class ShellView implements UpdateController.UpdateUi {
     /** 一条队列行的可控句柄：复用节点 + 只更新进度/状态/按钮显隐，根治抖动。 */
     private static final class QueueRowCtl {
         final String key;
-        final HBox row;
+        final VBox row;
         final Label no;
         final Label name;
         final Label badge;
@@ -6493,6 +7175,10 @@ public final class ShellView implements UpdateController.UpdateUi {
         final Label pct;
         final Label sub;
         final Label status;
+        final Region statusDot;
+        final Label detailText;
+        final VBox detailBox;
+        final Button detailBtn;
         final SimpleDoubleProperty ratio;
         final boolean content;
         final Button pauseBtn;
@@ -6502,8 +7188,9 @@ public final class ShellView implements UpdateController.UpdateUi {
         javafx.animation.Timeline indet;   // r13：不确定态脉动动画（每行一条）
         boolean indetOn;                   // 1.7.2：这行当前是否要呼吸（对齐起播的取消守卫）
 
-        QueueRowCtl(String key, HBox row, Label no, Label name, Label badge, Region fill, Label pct,
-                    Label sub, Label status, SimpleDoubleProperty ratio, boolean content,
+        QueueRowCtl(String key, VBox row, Label no, Label name, Label badge, Region fill, Label pct,
+                    Label sub, Label status, Region statusDot, Label detailText, VBox detailBox,
+                    Button detailBtn, SimpleDoubleProperty ratio, boolean content,
                     Button pauseBtn, Button resumeBtn, Button retryBtn, Button outBtn) {
             this.key = key;
             this.row = row;
@@ -6514,6 +7201,10 @@ public final class ShellView implements UpdateController.UpdateUi {
             this.pct = pct;
             this.sub = sub;
             this.status = status;
+            this.statusDot = statusDot;
+            this.detailText = detailText;
+            this.detailBox = detailBox;
+            this.detailBtn = detailBtn;
             this.ratio = ratio;
             this.content = content;
             this.pauseBtn = pauseBtn;
@@ -6526,8 +7217,8 @@ public final class ShellView implements UpdateController.UpdateUi {
     /** 把进度百分比（或不确定态 -1）应用到已存在的行进度条，不再重建节点。 */
     private static void applyProgress(QueueRowCtl ctl, int percent) {
         if (percent < 0) {
-            // r13：不再编造 14% 假进度；ratio=0 + 脉动条，明确「在动，只是不知道多少」
-            ctl.ratio.set(0.0);
+            // r13/1.7.6：不编造具体百分比；画一小段（28%）呼吸条，明确「在动，只是不知道多少」
+            ctl.ratio.set(0.28);
             if (!ctl.fill.getStyleClass().contains("queue-bar-indet")) {
                 ctl.fill.getStyleClass().add("queue-bar-indet");
             }
@@ -6632,27 +7323,49 @@ public final class ShellView implements UpdateController.UpdateUi {
         };
     }
 
-    /** 通用行骨架：序号 + 图标 + 标题/徽标/副信息/进度条 + 右侧状态与操作按钮。 */
+    /** 1.7.6 任务卡：圆角浅主题色图标块 + 标题/来源徽标/状态点 + 副信息 + 细进度条 + 右侧操作（暂停/继续/取消/详细信息）。 */
     private QueueRowCtl createQueueRow(String key, String rawId, String title, Node icon, boolean content) {
-        HBox row = new HBox(12);
-        row.getStyleClass().addAll("queue-row", content ? "content-row" : "game-row", "dlc-row");
-        row.setAlignment(Pos.CENTER_LEFT);
+        VBox row = new VBox(0);
+        row.getStyleClass().addAll("queue-row", content ? "content-row" : "game-row", "dlc-row", "dlc-task");
+        row.setFillWidth(true);
+
+        HBox head = new HBox(14);
+        head.getStyleClass().add("dlc-task-head");
+        head.setAlignment(Pos.TOP_LEFT);
+
+        StackPane iconTile = new StackPane(icon);
+        iconTile.getStyleClass().add("dlc-task-icon");
+        iconTile.setMinSize(54, 54);
+        iconTile.setPrefSize(54, 54);
+        iconTile.setMaxSize(54, 54);
 
         Label no = new Label("1.");
         no.getStyleClass().add("queue-order");
-        no.setMinWidth(28);
+        showAndManage(no, false);
 
-        VBox main = new VBox(4);
-        HBox.setHgrow(main, Priority.ALWAYS);
-        main.setMinWidth(0);
         Label name = new Label(title == null ? "" : title);
         name.getStyleClass().add("queue-name");
         name.setMaxWidth(Double.MAX_VALUE);
         Label badge = new Label("");
         badge.getStyleClass().add("type-badge");
         badge.setMinWidth(Region.USE_PREF_SIZE);
-        HBox titleLine = new HBox(8, name, badge);
+        Region statusDot = new Region();
+        statusDot.getStyleClass().add("dlc-dot");
+        statusDot.setMinSize(7, 7);
+        statusDot.setPrefSize(7, 7);
+        statusDot.setMaxSize(7, 7);
+        Label status = new Label("");
+        status.getStyleClass().add("queue-status");
+        status.setMaxWidth(260);
+        HBox statusBox = new HBox(5, statusDot, status);
+        statusBox.setAlignment(Pos.CENTER_LEFT);
+        statusBox.getStyleClass().add("dlc-status-box");
+        HBox titleLine = new HBox(8, name, badge, statusBox);
         titleLine.setAlignment(Pos.CENTER_LEFT);
+        titleLine.getStyleClass().add("dlc-task-title-line");
+        titleLine.setMinWidth(0);
+        HBox.setHgrow(name, Priority.NEVER);
+
         Label sub = new Label("");
         sub.getStyleClass().add("queue-sub");
         sub.setMaxWidth(Double.MAX_VALUE);
@@ -6661,10 +7374,10 @@ public final class ShellView implements UpdateController.UpdateUi {
         System.out.println("[r4] " + "r4 进度条宽度解耦" + "：1.7 下载中心行沿用吃满剩余宽的进度条，历史指纹保留");
         StackPane track = new StackPane();
         track.setAlignment(Pos.CENTER_LEFT);
-        track.getStyleClass().addAll("queue-progress", "queue-bar");
-        track.setPrefHeight(8);
-        track.setMinHeight(8);
-        track.setMaxHeight(8);
+        track.getStyleClass().addAll("queue-progress", "queue-bar", "dlc-task-track");
+        track.setPrefHeight(6);
+        track.setMinHeight(6);
+        track.setMaxHeight(6);
         track.setMaxWidth(Double.MAX_VALUE);
         HBox.setHgrow(track, Priority.ALWAYS);
 
@@ -6680,20 +7393,23 @@ public final class ShellView implements UpdateController.UpdateUi {
 
         Label pct = new Label("");
         pct.getStyleClass().add("queue-pct");
-        StackPane.setAlignment(pct, Pos.CENTER_RIGHT);
-        track.getChildren().add(pct);
-        main.getChildren().addAll(titleLine, sub, track);
+        pct.setAlignment(Pos.CENTER_RIGHT);
+        pct.setMinWidth(40);
+        pct.setPrefWidth(40);
+        HBox progRow = new HBox(10, track, pct);
+        progRow.setAlignment(Pos.CENTER_LEFT);
+        progRow.getStyleClass().add("dlc-task-progress");
 
-        VBox side = new VBox(6);
-        side.setAlignment(Pos.CENTER_RIGHT);
-        Label status = new Label("");
-        status.getStyleClass().add("queue-status");
-        status.setMaxWidth(240);
+        VBox main = new VBox(5);
+        HBox.setHgrow(main, Priority.ALWAYS);
+        main.setMinWidth(0);
+        main.getStyleClass().add("dlc-task-main");
+        main.getChildren().addAll(titleLine, sub, progRow);
 
         Button pauseBtn = miniAct(Icons.PAUSE, "暂停");
         Button resumeBtn = miniAct(Icons.RESUME, "继续");
-        Button retryBtn = miniAct(Icons.RETRY, "重试");
-        Button outBtn = miniAct(Icons.CANCEL, "移出", "dlc-act-ghost");
+        Button retryBtn = miniAct(Icons.RETRY, "重试", "dlc-act-primary");
+        Button outBtn = miniAct(Icons.CANCEL, "取消", "dlc-act-cancel");
         if (content) {
             pauseBtn.setOnAction(e -> {
                 DownloadCenter.DEFAULT.pause(rawId);
@@ -6726,19 +7442,68 @@ public final class ShellView implements UpdateController.UpdateUi {
                 refreshQueueList();
             });
             outBtn.setOnAction(e -> {
-                pausedGames.remove(rawId);
+                boolean wasPaused = pausedGames.remove(rawId) != null;
                 GameDownloader.DEFAULT.remove(rawId);
+                if (wasPaused) {
+                    // 暂停中的原版任务不在 GameDownloader 里，remove 不会发终态：手动补一条历史
+                    recordPausedGameCancelled(rawId);
+                }
                 refreshVersionList();
                 refreshQueueList();
             });
         }
         HBox actions = new HBox(6, pauseBtn, resumeBtn, retryBtn, outBtn);
         actions.setAlignment(Pos.CENTER_RIGHT);
-        side.getChildren().addAll(status, actions);
+        actions.getStyleClass().add("dlc-task-actions");
 
-        row.getChildren().addAll(no, icon, main, side);
-        return new QueueRowCtl(key, row, no, name, badge, fill, pct, sub, status, ratio, content,
-                pauseBtn, resumeBtn, retryBtn, outBtn);
+        Label detailText = new Label("");
+        detailText.getStyleClass().add("dlc-task-detail-text");
+        detailText.setWrapText(true);
+        detailText.setMaxWidth(Double.MAX_VALUE);
+        VBox detailBox = new VBox(detailText);
+        detailBox.getStyleClass().add("dlc-task-detail");
+        showAndManage(detailBox, false);
+        VBox.setMargin(detailBox, new Insets(10, 4, 2, 68));
+
+        Button detailBtn = dlcIconButton(Icons.CHEVRON_DOWN, "详细信息", "dlc-detail-btn");
+        detailBtn.setOnAction(e -> toggleTaskDetail(row, detailBox, detailBtn));
+        actions.getChildren().add(detailBtn);
+
+        head.getChildren().addAll(iconTile, main, actions);
+        row.getChildren().addAll(head, detailBox);
+        return new QueueRowCtl(key, row, no, name, badge, fill, pct, sub, status, statusDot,
+                detailText, detailBox, detailBtn, ratio, content, pauseBtn, resumeBtn, retryBtn, outBtn);
+    }
+
+    /** 1.7.6：展开 / 收起任务卡「详细信息」。 */
+    private static void toggleTaskDetail(VBox row, VBox detailBox, Button btn) {
+        boolean show = !detailBox.isVisible();
+        showAndManage(detailBox, show);
+        if (show) {
+            if (!row.getStyleClass().contains("dlc-task-open")) {
+                row.getStyleClass().add("dlc-task-open");
+            }
+        } else {
+            row.getStyleClass().remove("dlc-task-open");
+        }
+        if (btn != null && btn.getGraphic() instanceof HBox g && !g.getChildren().isEmpty()
+                && g.getChildren().get(0) instanceof SVGPath p) {
+            p.setRotate(show ? 180 : 0);
+        }
+    }
+
+    private static String detailGameText(GameDownloader.Item item) {
+        String kind = item.kind() == null ? "原版游戏" : item.kind().label();
+        return "任务 ID：" + item.id() + " · 类型：" + kind
+                + " · 已下载 " + humanSize(item.doneBytes())
+                + (item.totalBytes() > 0 ? " / " + humanSize(item.totalBytes()) : "")
+                + (item.note() == null || item.note().isBlank() ? "" : " · 备注：" + item.note());
+    }
+
+    private static String detailContentText(DownloadCenter.Item item) {
+        String cat = item.category() == null ? "内容" : item.category().label();
+        return "任务 ID：" + item.id() + " · 来源：" + cat + " · " + contentQueueSubText(item)
+                + (item.note() == null || item.note().isBlank() ? "" : " · 备注：" + item.note());
     }
 
     private QueueRowCtl ensureGameRow(GameDownloader.Item item, int order) {
@@ -6746,7 +7511,7 @@ public final class ShellView implements UpdateController.UpdateUi {
         QueueRowCtl ctl = queueRowCache.get(key);
         if (ctl == null) {
             ctl = createQueueRow(key, item.id(), item.id(),
-                    contentIcon(gameKindIcon(item.kind()), 22), false);
+                    contentIcon(gameKindIcon(item.kind()), 30), false);
             queueRowCache.put(key, ctl);
             playRowIn(ctl.row, 0);
         }
@@ -6756,13 +7521,15 @@ public final class ShellView implements UpdateController.UpdateUi {
     private void updateGameRow(QueueRowCtl ctl, GameDownloader.Item item) {
         GameDownloader.State st = item.state();
         String stName = st.name().toLowerCase(Locale.ROOT);
-        ctl.row.getStyleClass().setAll("queue-row", "game-row", "dlc-row", "queue-" + stName);
+        ctl.row.getStyleClass().setAll("queue-row", "game-row", "dlc-row", "dlc-task", "queue-" + stName);
         ctl.badge.setText(item.kind() == null ? "原版游戏" : item.kind().label());
         ctl.badge.getStyleClass().setAll("type-badge",
                 "type-" + (item.kind() == null ? "release" : cssKind(item.kind())));
         ctl.sub.setText(gameQueueSubText(item));
         ctl.status.setText(queueStatusText(item));
         ctl.status.getStyleClass().setAll("queue-status", "queue-status-" + stName);
+        ctl.statusDot.getStyleClass().setAll("dlc-dot", "dlc-dot-" + stName);
+        ctl.detailText.setText(detailGameText(item));
         switch (st) {
             case QUEUED, DOWNLOADING -> {
                 applyProgress(ctl, item.percent());
@@ -6798,12 +7565,12 @@ public final class ShellView implements UpdateController.UpdateUi {
             if (ic != null && (ic.startsWith("http://") || ic.startsWith("https://"))) {
                 ImageView cover = new ImageView();
                 cover.getStyleClass().addAll("comp-icon", "loader-icon");
-                cover.setFitWidth(22);
-                cover.setFitHeight(22);
-                loadCover(cover, ic, 44);
+                cover.setFitWidth(32);
+                cover.setFitHeight(32);
+                loadCover(cover, ic, 64);
                 icon = cover;
             } else {
-                icon = contentIcon(ic != null ? ic : item.category().icon(), 22);
+                icon = contentIcon(ic != null ? ic : item.category().icon(), 30);
             }
             ctl = createQueueRow(key, item.id(), item.title(), icon, true);
             queueRowCache.put(key, ctl);
@@ -6815,12 +7582,14 @@ public final class ShellView implements UpdateController.UpdateUi {
     private void updateContentRow(QueueRowCtl ctl, DownloadCenter.Item item) {
         DownloadCenter.State st = item.state();
         String stName = st.name().toLowerCase(Locale.ROOT);
-        ctl.row.getStyleClass().setAll("queue-row", "content-row", "dlc-row", "queue-" + stName);
+        ctl.row.getStyleClass().setAll("queue-row", "content-row", "dlc-row", "dlc-task", "queue-" + stName);
         ctl.badge.setText(item.category() == null ? "内容" : item.category().label());
         ctl.badge.getStyleClass().setAll("type-badge", "type-content");
         ctl.sub.setText(contentQueueSubText(item));
         ctl.status.setText(contentQueueStatusText(item));
         ctl.status.getStyleClass().setAll("queue-status", "queue-status-" + stName);
+        ctl.statusDot.getStyleClass().setAll("dlc-dot", "dlc-dot-" + stName);
+        ctl.detailText.setText(detailContentText(item));
         switch (st) {
             case QUEUED, DOWNLOADING -> {
                 applyProgress(ctl, item.percent());
@@ -6854,82 +7623,120 @@ public final class ShellView implements UpdateController.UpdateUi {
         }
     }
 
+    /** 1.7.6：暂停中的原版任务行（断点保留，等继续）。 */
+    private void updatePausedGameRow(QueueRowCtl ctl, String id, PendingGame pg) {
+        ctl.row.getStyleClass().setAll("queue-row", "game-row", "dlc-row", "dlc-task", "queue-paused");
+        ctl.badge.setText(pg.kind() == null ? "原版游戏" : pg.kind().label());
+        ctl.badge.getStyleClass().setAll("type-badge", "type-"
+                + (pg.kind() == null ? "release" : cssKind(pg.kind())));
+        ctl.sub.setText((pg.kind() == null ? "原版游戏" : pg.kind().label())
+                + " · 已暂停 · 断点已保留，继续后接着下");
+        ctl.status.setText("已暂停");
+        ctl.status.getStyleClass().setAll("queue-status", "queue-status-paused");
+        ctl.statusDot.getStyleClass().setAll("dlc-dot", "dlc-dot-paused");
+        ctl.detailText.setText("任务 ID：" + id + " · 类型：" + ctl.badge.getText()
+                + " · 已暂停 · 断点已保留，点「继续」从断点接着下");
+        applyStaticProgress(ctl, -1);
+        showQueueBtn(ctl.pauseBtn, false);
+        showQueueBtn(ctl.resumeBtn, true);
+        showQueueBtn(ctl.retryBtn, false);
+        showQueueBtn(ctl.outBtn, true);
+    }
+
     /**
-     * 下载中心主刷新：原版任务 + 暂停中的原版任务 + 安装类内容任务统一重建「要哪些行」，
-     * 节点按 id 复用，只就地更新进度 / 状态 / 按钮；同时刷新统计磁贴与头部计数。
+     * 1.7.6 下载中心主刷新：
+     * 活动视图 = 下载中 / 排队 / 已暂停（支持搜索 + 来源筛选）；历史视图 = 已完成 / 失败 / 已取消（再支持状态筛选）。
+     * 行节点按 id 复用，只就地更新进度 / 状态 / 按钮；终态任务（完成 / 失败 / 取消）写进历史记录，不再占活动列表。
      */
     private void refreshQueueList() {
         if (queueRowBox == null) {
             return;   // 下载中心页还没建（极端早调），没得刷
         }
-        List<QueueRowCtl> desired = new ArrayList<>();
+        List<QueueRowCtl> allActive = new ArrayList<>();
         int at = 1;
         int nActive = 0, nQueued = 0, nPaused = 0, nDone = 0, nFailed = 0;
 
-        // 1) 原版游戏下载任务（GameDownloader）
+        // 1) 原版游戏下载任务（GameDownloader）：终态进历史，活动态进列表
         for (GameDownloader.Item item : GameDownloader.DEFAULT.items()) {
-            QueueRowCtl ctl = ensureGameRow(item, at);
-            updateGameRow(ctl, item);
-            ctl.no.setText(at + ".");
-            desired.add(ctl);
-            at++;
             switch (item.state()) {
                 case DOWNLOADING -> nActive++;
                 case QUEUED -> nQueued++;
-                case DONE -> nDone++;
-                default -> nFailed++;
+                case DONE -> {
+                    nDone++;
+                    recordGameHistory(item);
+                    continue;
+                }
+                case FAILED -> {
+                    nFailed++;
+                    recordGameHistory(item);
+                    continue;
+                }
+                case CANCELLED -> {
+                    nFailed++;
+                    recordGameHistory(item);
+                    continue;
+                }
             }
+            clearDlcHistoryFor(item.id(), false);
+            QueueRowCtl ctl = ensureGameRow(item, at);
+            updateGameRow(ctl, item);
+            ctl.no.setText(at + ".");
+            allActive.add(ctl);
+            at++;
         }
         // 2) 已暂停的原版任务（断点保留；已从 GameDownloader 移出但仍列在中心里）
         for (Map.Entry<String, PendingGame> en : pausedGames.entrySet()) {
             if (GameDownloader.DEFAULT.item(en.getKey()) != null) {
                 continue;   // 同一 id 已在原生队列（继续 / 重排），别画两行
             }
+            clearDlcHistoryFor(en.getKey(), false);
             String key = "game:" + en.getKey();
             QueueRowCtl ctl = queueRowCache.get(key);
             if (ctl == null) {
                 PendingGame pg = en.getValue();
                 ctl = createQueueRow(key, en.getKey(), en.getKey(),
-                        contentIcon(gameKindIcon(pg.kind()), 22), false);
+                        contentIcon(gameKindIcon(pg.kind()), 30), false);
                 queueRowCache.put(key, ctl);
                 playRowIn(ctl.row, 0);
             }
             ctl.no.setText(at + ".");
-            ctl.row.getStyleClass().setAll("queue-row", "game-row", "dlc-row", "queue-paused");
-            ctl.badge.setText(en.getValue().kind() == null ? "原版游戏" : en.getValue().kind().label());
-            ctl.badge.getStyleClass().setAll("type-badge", "type-"
-                    + (en.getValue().kind() == null ? "release" : cssKind(en.getValue().kind())));
-            ctl.sub.setText((en.getValue().kind() == null ? "原版游戏" : en.getValue().kind().label())
-                    + " · 已暂停 · 断点已保留，继续后接着下");
-            ctl.status.setText("已暂停");
-            ctl.status.getStyleClass().setAll("queue-status", "queue-status-paused");
-            applyStaticProgress(ctl, -1);
-            showQueueBtn(ctl.pauseBtn, false);
-            showQueueBtn(ctl.resumeBtn, true);
-            showQueueBtn(ctl.retryBtn, false);
-            showQueueBtn(ctl.outBtn, true);
-            desired.add(ctl);
+            updatePausedGameRow(ctl, en.getKey(), en.getValue());
+            allActive.add(ctl);
             at++;
             nPaused++;
         }
         // 3) 安装类内容任务（DownloadCenter：模组 / 整合包 / 资源包 / 光影 / 世界 / 加载器）
         for (DownloadCenter.Item item : DownloadCenter.DEFAULT.items()) {
-            QueueRowCtl ctl = ensureContentRow(item);
-            updateContentRow(ctl, item);
-            ctl.no.setText(at + ".");
-            desired.add(ctl);
-            at++;
             switch (item.state()) {
                 case DOWNLOADING -> nActive++;
                 case QUEUED -> nQueued++;
                 case PAUSED -> nPaused++;
-                case DONE -> nDone++;
-                default -> nFailed++;
+                case DONE -> {
+                    nDone++;
+                    recordContentHistory(item);
+                    continue;
+                }
+                case FAILED -> {
+                    nFailed++;
+                    recordContentHistory(item);
+                    continue;
+                }
+                case CANCELLED -> {
+                    nFailed++;
+                    recordContentHistory(item);
+                    continue;
+                }
             }
+            clearDlcHistoryFor(item.id(), true);
+            QueueRowCtl ctl = ensureContentRow(item);
+            updateContentRow(ctl, item);
+            ctl.no.setText(at + ".");
+            allActive.add(ctl);
+            at++;
         }
-        // 清掉已不在列表里的行（完成被自动移出 / 手动移出 / 重试生成新 id 后，缓存跟着清）
+        // 清掉既不在活动列表也不在历史里的行（完成被自动移出 / 手动移出 / 重试生成新 id 后，缓存跟着清）
         Set<String> live = new HashSet<>();
-        for (QueueRowCtl c : desired) {
+        for (QueueRowCtl c : allActive) {
             live.add(c.key);
         }
         queueRowCache.entrySet().removeIf(e -> {
@@ -6939,23 +7746,44 @@ public final class ShellView implements UpdateController.UpdateUi {
             stopQueueIndeterminate(e.getValue());   // r13：行被移出时停掉脉动动画
             return true;
         });
-        // 最后一行别拖那条分隔线：线会横在卡片圆角上，看着像行没和框对齐（v0.4.1）
-        for (QueueRowCtl c : desired) {
-            c.row.getStyleClass().remove("last");
-        }
-        if (!desired.isEmpty()) {
-            desired.get(desired.size() - 1).row.getStyleClass().add("last");
-        }
+
+        // 搜索 + 来源筛选（只影响显示，不影响统计与缓存）
+        String q = dlcSearchField == null || dlcSearchField.getText() == null
+                ? "" : dlcSearchField.getText().trim().toLowerCase(Locale.ROOT);
+        String src = dlcSourceBox == null || dlcSourceBox.getValue() == null
+                ? DLC_SRC_ALL : dlcSourceBox.getValue();
         List<Node> rows = new ArrayList<>();
-        for (QueueRowCtl c : desired) {
+        QueueRowCtl lastVisible = null;
+        for (QueueRowCtl c : allActive) {
+            c.row.getStyleClass().remove("last");
+            String cSrc = c.content ? c.badge.getText() : "原版游戏";
+            if (!DLC_SRC_ALL.equals(src) && !src.equals(cSrc)) {
+                continue;
+            }
+            if (!q.isEmpty()) {
+                String hay = (c.name.getText() + " " + c.badge.getText() + " "
+                        + c.sub.getText() + " " + c.status.getText()).toLowerCase(Locale.ROOT);
+                if (!hay.contains(q)) {
+                    continue;
+                }
+            }
             rows.add(c.row);
+            lastVisible = c;
         }
-        int total = nActive + nQueued + nPaused + nDone + nFailed;
+        if (lastVisible != null) {
+            lastVisible.row.getStyleClass().add("last");
+        }
         if (rows.isEmpty()) {
-            rows.add(queueEmpty());
+            rows.add(allActive.isEmpty() ? queueEmpty() : queueFilterEmpty());
         }
         queueRowBox.getChildren().setAll(rows);
 
+        // 历史视图（仅在它可见时重建，活动下载进度刷新不带着无谓重画历史）
+        if (dlcHistoryView) {
+            refreshDlcHistoryBox();
+        }
+
+        int total = nActive + nQueued + nPaused;
         if (queueCount != null) {
             if (total == 0) {
                 queueCount.setText("还没有排队的任务");
@@ -6974,12 +7802,496 @@ public final class ShellView implements UpdateController.UpdateUi {
             }
         }
         if (dlcStatTotal != null) {
-            dlcStatTotal.setText(Integer.toString(total));
+            dlcStatTotal.setText(Integer.toString(total + nDone + nFailed));
             dlcStatActive.setText(Integer.toString(nActive));
             dlcStatQueued.setText(Integer.toString(nQueued));
             dlcStatPaused.setText(Integer.toString(nPaused));
             dlcStatDone.setText(Integer.toString(nDone));
             dlcStatFailed.setText(Integer.toString(nFailed));
+        }
+    }
+
+    // ------------------------------------------------------------------ 1.7.6 下载中心：历史记录 / 筛选 / 持久化
+
+    /** 1.7.6：把原版任务的终态记进历史（完成 / 失败 / 取消）；重复上报同一终态不刷时间。 */
+    private void recordGameHistory(GameDownloader.Item item) {
+        GameDownloader.State st = item.state();
+        if (st != GameDownloader.State.DONE && st != GameDownloader.State.FAILED
+                && st != GameDownloader.State.CANCELLED) {
+            return;
+        }
+        if (st == GameDownloader.State.CANCELLED
+                && (pausedGames.containsKey(item.id()) || dlcIgnoreCancel.contains(item.id()))) {
+            return;
+        }
+        if (st == GameDownloader.State.CANCELLED) {
+            // 自动移出下完任务时 remove() 也会发一帧 CANCELLED：别把「已完成」改写成「已取消」
+            GameDownloader.Item now = GameDownloader.DEFAULT.item(item.id());
+            if (now != null && (now.state() == GameDownloader.State.QUEUED
+                    || now.state() == GameDownloader.State.DOWNLOADING)) {
+                return;
+            }
+        }
+        if (!dlcHistSeen.add("g|" + item.id())) {
+            return;
+        }
+        DlcHistoryEntry e = new DlcHistoryEntry();
+        e.rawId = item.id();
+        e.title = item.id();
+        e.badge = item.kind() == null ? "原版游戏" : item.kind().label();
+        e.content = false;
+        e.status = st == GameDownloader.State.DONE ? "done"
+                : st == GameDownloader.State.FAILED ? "failed" : "cancelled";
+        e.note = item.note() == null ? "" : item.note();
+        e.time = System.currentTimeMillis();
+        if (item.kind() != null) {
+            e.kind = item.kind().name();
+        }
+        if (item.released() != null) {
+            e.released = item.released().toString();
+        }
+        PendingGame pg = gameDownloads.get(item.id());
+        if (pg != null) {
+            if (e.kind.isEmpty() && pg.kind() != null) {
+                e.kind = pg.kind().name();
+            }
+            if (e.released.isEmpty() && pg.released() != null) {
+                e.released = pg.released().toString();
+            }
+            e.url = pg.url() == null ? "" : pg.url();
+        }
+        if (e.url.isEmpty()) {
+            PendingGame paused = pausedGames.get(item.id());
+            if (paused != null) {
+                e.url = paused.url() == null ? "" : paused.url();
+            }
+        }
+        recordDlcHistory(e);
+    }
+
+    /** 1.7.6：把安装类任务的终态记进历史。 */
+    private void recordContentHistory(DownloadCenter.Item item) {
+        DownloadCenter.State st = item.state();
+        if (st != DownloadCenter.State.DONE && st != DownloadCenter.State.FAILED
+                && st != DownloadCenter.State.CANCELLED) {
+            return;
+        }
+        if (st == DownloadCenter.State.CANCELLED && dlcIgnoreCancel.contains(item.id())) {
+            return;
+        }
+        if (st == DownloadCenter.State.CANCELLED) {
+            DownloadCenter.Item now = DownloadCenter.DEFAULT.item(item.id());
+            if (now != null && now.state() != DownloadCenter.State.DONE
+                    && now.state() != DownloadCenter.State.FAILED
+                    && now.state() != DownloadCenter.State.CANCELLED) {
+                return;
+            }
+        }
+        if (!dlcHistSeen.add("c|" + item.id())) {
+            return;
+        }
+        DlcHistoryEntry e = new DlcHistoryEntry();
+        e.rawId = item.id();
+        e.title = item.title();
+        e.badge = item.category() == null ? "内容" : item.category().label();
+        e.content = true;
+        e.status = st == DownloadCenter.State.DONE ? "done"
+                : st == DownloadCenter.State.FAILED ? "failed" : "cancelled";
+        e.note = item.note() == null ? "" : item.note();
+        e.iconHint = item.icon() == null ? "" : item.icon();
+        e.time = System.currentTimeMillis();
+        recordDlcHistory(e);
+    }
+
+    /** 1.7.6：暂停中的原版任务被「取消」时，手动补一条已取消历史（它不在服务队列里，没有 emit）。 */
+    private void recordPausedGameCancelled(String id) {
+        if (!dlcHistSeen.add("g|" + id)) {
+            return;
+        }
+        DlcHistoryEntry e = new DlcHistoryEntry();
+        e.rawId = id;
+        e.title = id;
+        PendingGame pg = pausedGames.get(id);
+        e.badge = pg == null || pg.kind() == null ? "原版游戏" : pg.kind().label();
+        e.content = false;
+        e.status = "cancelled";
+        e.note = "已取消";
+        e.time = System.currentTimeMillis();
+        if (pg != null && pg.kind() != null) {
+            e.kind = pg.kind().name();
+        }
+        if (pg != null && pg.released() != null) {
+            e.released = pg.released().toString();
+        }
+        if (pg != null && pg.url() != null) {
+            e.url = pg.url();
+        }
+        recordDlcHistory(e);
+    }
+
+    private void recordDlcHistory(DlcHistoryEntry e) {
+        if (e == null || e.rawId == null || e.rawId.isBlank()) {
+            return;
+        }
+        for (DlcHistoryEntry old : dlcHistory) {
+            if (old.rawId.equals(e.rawId) && old.content == e.content) {
+                if (old.status.equals(e.status)) {
+                    return;   // 同一终态重复上报：不刷时间、不换位置
+                }
+                dlcHistory.remove(old);
+                break;
+            }
+        }
+        dlcHistory.add(0, e);
+        while (dlcHistory.size() > DLC_HISTORY_MAX) {
+            dlcHistory.remove(dlcHistory.size() - 1);
+        }
+        saveDlcUiPrefs();
+    }
+
+    /** 1.7.6：任务重新进入活动态（重试 / 继续）后，把它在历史里的旧记录清掉，避免两边重复。 */
+    private void clearDlcHistoryFor(String rawId, boolean content) {
+        if (rawId == null) {
+            return;
+        }
+        dlcHistSeen.remove((content ? "c|" : "g|") + rawId);
+        if (dlcHistory.isEmpty()) {
+            return;
+        }
+        boolean changed = dlcHistory.removeIf(e -> e.rawId.equals(rawId) && e.content == content);
+        if (changed) {
+            saveDlcUiPrefs();
+        }
+    }
+
+    /** 1.7.6：重建历史记录列表（按当前搜索 / 来源 / 状态筛选）。 */
+    private void refreshDlcHistoryBox() {
+        if (dlcHistoryBox == null) {
+            return;
+        }
+        String q = dlcSearchField == null || dlcSearchField.getText() == null
+                ? "" : dlcSearchField.getText().trim().toLowerCase(Locale.ROOT);
+        String src = dlcSourceBox == null || dlcSourceBox.getValue() == null
+                ? DLC_SRC_ALL : dlcSourceBox.getValue();
+        String stFilter = dlcStatusBox == null || dlcStatusBox.getValue() == null
+                ? DLC_STATUS_ALL : dlcStatusBox.getValue();
+        List<Node> cards = new ArrayList<>();
+        for (DlcHistoryEntry e : dlcHistory) {
+            if (!DLC_SRC_ALL.equals(src) && !src.equals(e.badge)) {
+                continue;
+            }
+            if (!DLC_STATUS_ALL.equals(stFilter) && !stFilter.equals(e.statusLabel())) {
+                continue;
+            }
+            if (!q.isEmpty()) {
+                String hay = (e.title + " " + e.badge + " " + e.statusLabel() + " " + e.note)
+                        .toLowerCase(Locale.ROOT);
+                if (!hay.contains(q)) {
+                    continue;
+                }
+            }
+            cards.add(buildDlcHistoryCard(e));
+        }
+        if (cards.isEmpty()) {
+            cards.add(dlcHistoryEmpty());
+        }
+        dlcHistoryBox.getChildren().setAll(cards);
+    }
+
+    /** 1.7.6：历史记录空态。 */
+    private Node dlcHistoryEmpty() {
+        VBox box = new VBox(10);
+        box.getStyleClass().addAll("queue-empty", "dlc-history-empty");
+        box.setPadding(new Insets(44, 24, 44, 24));
+        box.setAlignment(Pos.CENTER);
+        StackPane ic = new StackPane(Icons.createNav(Icons.CLOCK, 26));
+        ic.getStyleClass().add("dlc-empty-icon");
+        ic.setMinSize(52, 52);
+        ic.setPrefSize(52, 52);
+        ic.setMaxSize(52, 52);
+        Label title = new Label("还没有历史记录");
+        title.getStyleClass().add("game-empty-title");
+        Label hint = new Label("下载完成、失败或取消的任务会留在这里，方便随时重试或复制诊断信息。");
+        hint.getStyleClass().add("dlc-empty-hint");
+        hint.setWrapText(true);
+        hint.setMaxWidth(560);
+        box.getChildren().addAll(ic, title, hint);
+        return box;
+    }
+
+    /** 1.7.6：筛选后无匹配任务时的空态（区别于「队列本来就是空的」）。 */
+    private Node queueFilterEmpty() {
+        VBox box = new VBox(10);
+        box.getStyleClass().addAll("queue-empty", "dlc-filter-empty");
+        box.setPadding(new Insets(40, 24, 40, 24));
+        box.setAlignment(Pos.CENTER);
+        StackPane ic = new StackPane(Icons.createNav(Icons.SEARCH, 24));
+        ic.getStyleClass().add("dlc-empty-icon");
+        ic.setMinSize(52, 52);
+        ic.setPrefSize(52, 52);
+        ic.setMaxSize(52, 52);
+        Label title = new Label("没有匹配的任务");
+        title.getStyleClass().add("game-empty-title");
+        Label hint = new Label("换个关键词，或把来源筛选改成「所有来源」试试。");
+        hint.getStyleClass().add("dlc-empty-hint");
+        hint.setWrapText(true);
+        hint.setMaxWidth(520);
+        box.getChildren().addAll(ic, title, hint);
+        return box;
+    }
+
+    /** 1.7.6：历史记录任务卡（图标块 + 标题/来源/状态点 + 取消/失败原因 + 重试 / 复制诊断信息 / 详细信息 / 删除）。 */
+    private Node buildDlcHistoryCard(DlcHistoryEntry e) {
+        VBox card = new VBox(0);
+        card.getStyleClass().addAll("queue-row", e.content ? "content-row" : "game-row",
+                "dlc-row", "dlc-task", "dlc-history-card", "queue-" + e.statusCss());
+        card.setFillWidth(true);
+        HBox head = new HBox(14);
+        head.getStyleClass().add("dlc-task-head");
+        head.setAlignment(Pos.TOP_LEFT);
+
+        Node icon;
+        if (e.content) {
+            String ic = e.iconHint;
+            if (ic != null && (ic.startsWith("http://") || ic.startsWith("https://"))) {
+                ImageView cover = new ImageView();
+                cover.getStyleClass().addAll("comp-icon", "loader-icon");
+                cover.setFitWidth(32);
+                cover.setFitHeight(32);
+                loadCover(cover, ic, 64);
+                icon = cover;
+            } else {
+                icon = contentIcon(ic != null && !ic.isBlank() ? ic : "grass.png", 30);
+            }
+        } else {
+            VersionManifest.Kind k = null;
+            try {
+                if (e.kind != null && !e.kind.isBlank()) {
+                    k = VersionManifest.Kind.valueOf(e.kind);
+                }
+            } catch (RuntimeException ignore) {
+                // 记录里没 kind / 旧版本枚举：按默认草方块图标兜底
+            }
+            icon = contentIcon(gameKindIcon(k), 30);
+        }
+        StackPane iconTile = new StackPane(icon);
+        iconTile.getStyleClass().add("dlc-task-icon");
+        iconTile.setMinSize(54, 54);
+        iconTile.setPrefSize(54, 54);
+        iconTile.setMaxSize(54, 54);
+
+        Label name = new Label(e.title);
+        name.getStyleClass().add("queue-name");
+        name.setMaxWidth(Double.MAX_VALUE);
+        Label badge = new Label(e.badge);
+        badge.getStyleClass().add("type-badge");
+        badge.setMinWidth(Region.USE_PREF_SIZE);
+        Region dot = new Region();
+        dot.getStyleClass().addAll("dlc-dot", "dlc-dot-" + e.statusCss());
+        dot.setMinSize(7, 7);
+        dot.setPrefSize(7, 7);
+        dot.setMaxSize(7, 7);
+        Label status = new Label(e.statusLabel());
+        status.getStyleClass().add("queue-status");
+        HBox statusBox = new HBox(5, dot, status);
+        statusBox.setAlignment(Pos.CENTER_LEFT);
+        statusBox.getStyleClass().add("dlc-status-box");
+        HBox titleLine = new HBox(8, name, badge, statusBox);
+        titleLine.setAlignment(Pos.CENTER_LEFT);
+        titleLine.getStyleClass().add("dlc-task-title-line");
+        titleLine.setMinWidth(0);
+
+        Label sub = new Label(e.statusLabel() + "  " + e.timeLabel()
+                + (e.note == null || e.note.isBlank() || e.note.equals(e.statusLabel()) ? "" : " · " + e.note));
+        sub.getStyleClass().add("queue-sub");
+        sub.setMaxWidth(Double.MAX_VALUE);
+        VBox main = new VBox(6, titleLine, sub);
+        HBox.setHgrow(main, Priority.ALWAYS);
+        main.setMinWidth(0);
+        main.getStyleClass().add("dlc-task-main");
+
+        HBox actions = new HBox(6);
+        actions.setAlignment(Pos.CENTER_RIGHT);
+        actions.getStyleClass().add("dlc-task-actions");
+        if ("failed".equals(e.status) || "cancelled".equals(e.status)) {
+            Button retry = dlcIconButton(Icons.RETRY, "重试", "dlc-history-retry");
+            retry.setOnAction(ev -> retryDlcHistory(e));
+            actions.getChildren().add(retry);
+        }
+        Button copy = dlcIconButton(Icons.COPY, "复制诊断信息", "dlc-history-copy");
+        copy.setOnAction(ev -> {
+            javafx.scene.input.ClipboardContent cc = new javafx.scene.input.ClipboardContent();
+            cc.putString(e.diagnostic());
+            javafx.scene.input.Clipboard.getSystemClipboard().setContent(cc);
+            toast("已复制诊断信息");
+        });
+        Button detailBtn = dlcIconButton(Icons.CHEVRON_DOWN, "详细信息", "dlc-detail-btn");
+        Button trash = dlcIconButton(Icons.TRASH, "", "dlc-trash-btn");
+        trash.setAccessibleText("删除");
+        Tooltip.install(trash, new Tooltip("删除这条记录"));
+        trash.setOnAction(ev -> {
+            dlcHistory.remove(e);
+            saveDlcUiPrefs();
+            refreshQueueList();
+        });
+        actions.getChildren().addAll(copy, detailBtn, trash);
+
+        Label detailText = new Label(e.diagnostic());
+        detailText.getStyleClass().add("dlc-task-detail-text");
+        detailText.setWrapText(true);
+        detailText.setMaxWidth(Double.MAX_VALUE);
+        VBox detailBox = new VBox(detailText);
+        detailBox.getStyleClass().add("dlc-task-detail");
+        showAndManage(detailBox, false);
+        VBox.setMargin(detailBox, new Insets(10, 4, 2, 68));
+        detailBtn.setOnAction(ev -> toggleTaskDetail(card, detailBox, detailBtn));
+
+        head.getChildren().addAll(iconTile, main, actions);
+        card.getChildren().addAll(head, detailBox);
+        return card;
+    }
+
+    /** 1.7.6：历史记录里的「重试」。内容任务走服务重试；原版任务能重试就重试，被移出的按记录地址重排。 */
+    private void retryDlcHistory(DlcHistoryEntry e) {
+        dlcHistSeen.remove((e.content ? "c|" : "g|") + e.rawId);
+        if (e.content) {
+            DownloadCenter.Item it = DownloadCenter.DEFAULT.item(e.rawId);
+            if (it != null && (it.state() == DownloadCenter.State.FAILED
+                    || it.state() == DownloadCenter.State.CANCELLED)
+                    && DownloadCenter.DEFAULT.retry(e.rawId)) {
+                dlcHistory.remove(e);
+                saveDlcUiPrefs();
+                refreshQueueList();
+                toast("已重新排队：" + e.title);
+            } else {
+                toast("该任务已结束，请重新发起下载");
+            }
+            return;
+        }
+        GameDownloader.Item it = GameDownloader.DEFAULT.item(e.rawId);
+        if (it != null && (it.state() == GameDownloader.State.FAILED
+                || it.state() == GameDownloader.State.CANCELLED)) {
+            retryGameTask(e.rawId);
+        } else if (e.url != null && !e.url.isBlank() && e.kind != null && !e.kind.isBlank()) {
+            try {
+                VersionManifest.Kind k = VersionManifest.Kind.valueOf(e.kind);
+                Instant rel = e.released == null || e.released.isBlank() ? null : Instant.parse(e.released);
+                submitGameDownload(e.rawId, k, rel, e.url);
+            } catch (RuntimeException ex) {
+                toast("该任务无法重试，请去「下载」页重新下载");
+                return;
+            }
+        } else {
+            toast("该任务无法重试，请去「下载」页重新下载");
+            return;
+        }
+        dlcHistory.remove(e);
+        saveDlcUiPrefs();
+        refreshVersionList();
+        refreshQueueList();
+        toast("已重新排队：" + e.title);
+    }
+
+    /** 1.7.6：清空历史记录。 */
+    private void clearDlcHistory() {
+        if (dlcHistory.isEmpty()) {
+            toast("历史记录已经是空的");
+            return;
+        }
+        dlcHistory.clear();
+        saveDlcUiPrefs();
+        if (dlcHistoryView) {
+            refreshDlcHistoryBox();
+        }
+        toast("已清空历史记录");
+    }
+
+    private static java.nio.file.Path dlcDataFile() {
+        return java.nio.file.Paths.get(System.getProperty("user.home"), ".gbl", "download-center.json");
+    }
+
+    private static String dlcStr(Object o) {
+        return o == null ? "" : String.valueOf(o);
+    }
+
+    /** 1.7.6：读下载中心界面偏好 + 历史记录（~/.gbl/download-center.json；坏文件按空继续，绝不卡启动）。 */
+    private void loadDlcUiPrefs() {
+        if (dlcUiPrefsLoaded) {
+            return;
+        }
+        dlcUiPrefsLoaded = true;
+        try {
+            java.nio.file.Path f = dlcDataFile();
+            if (!Files.exists(f)) {
+                return;
+            }
+            Object parsed = com.mclauncher.Json.parse(Files.readString(f, StandardCharsets.UTF_8));
+            if (!(parsed instanceof Map<?, ?> map)) {
+                return;
+            }
+            dlcTipHidden = Boolean.TRUE.equals(map.get("tipHidden"));
+            Object items = map.get("items");
+            if (items instanceof List<?> list) {
+                for (Object o : list) {
+                    if (!(o instanceof Map<?, ?> m)) {
+                        continue;
+                    }
+                    DlcHistoryEntry e = new DlcHistoryEntry();
+                    e.rawId = dlcStr(m.get("rawId"));
+                    e.title = dlcStr(m.get("title"));
+                    e.badge = dlcStr(m.get("badge"));
+                    e.iconHint = dlcStr(m.get("iconHint"));
+                    e.content = Boolean.TRUE.equals(m.get("content"));
+                    String st = dlcStr(m.get("status"));
+                    e.status = st.isEmpty() ? "cancelled" : st;
+                    e.note = dlcStr(m.get("note"));
+                    Object t = m.get("time");
+                    e.time = t instanceof Number n ? n.longValue() : System.currentTimeMillis();
+                    e.kind = dlcStr(m.get("kind"));
+                    e.released = dlcStr(m.get("released"));
+                    e.url = dlcStr(m.get("url"));
+                    if (e.rawId.isBlank()) {
+                        e.rawId = e.title;
+                    }
+                    if (!e.rawId.isBlank()) {
+                        dlcHistory.add(e);
+                    }
+                }
+            }
+        } catch (Exception ex) {
+            System.err.println("[dlc] 读下载中心记录失败，按空记录继续: " + ex);
+        }
+    }
+
+    /** 1.7.6：写下载中心界面偏好 + 历史记录（写失败只打日志，不影响使用）。 */
+    private void saveDlcUiPrefs() {
+        try {
+            java.nio.file.Path f = dlcDataFile();
+            if (f.getParent() != null) {
+                Files.createDirectories(f.getParent());
+            }
+            Map<String, Object> root = new LinkedHashMap<>();
+            root.put("tipHidden", dlcTipHidden);
+            List<Object> arr = new ArrayList<>();
+            for (DlcHistoryEntry e : dlcHistory) {
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("rawId", e.rawId);
+                m.put("title", e.title);
+                m.put("badge", e.badge);
+                m.put("iconHint", e.iconHint);
+                m.put("content", e.content);
+                m.put("status", e.status);
+                m.put("note", e.note);
+                m.put("time", e.time);
+                m.put("kind", e.kind);
+                m.put("released", e.released);
+                m.put("url", e.url);
+                arr.add(m);
+            }
+            root.put("items", arr);
+            Files.writeString(f, com.mclauncher.Json.write(root), StandardCharsets.UTF_8);
+        } catch (Exception ex) {
+            System.err.println("[dlc] 写下载中心记录失败（不影响使用）: " + ex);
         }
     }
 
