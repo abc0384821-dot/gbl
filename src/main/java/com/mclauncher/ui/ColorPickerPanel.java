@@ -21,8 +21,10 @@ import javafx.scene.layout.VBox;
  * 要么带一圈系统白底、要么圆角对不上、要么深色主题里还要单独再挂一遍样式表——
  * 内联进来这些坑一个都不存在，还顺手拿到了"点哪都能看见实时预览"。
  *
- * <p>实时预览：色环拖动 / 预设点击 / HEX 回车，一律立刻回调 {@code onLiveChange}，
- * 界面当场上色；节流（避免每帧重写 114 KB 样式表）由调用方 {@code ThemeRuntime} 负责。
+ * <p>1.7.5：拖动过程只做面板内的本地预览（色环标记 / 预览点 / HEX 输入框立刻变），
+ * 整窗换主题色改为「松手 / 点预设 / HEX 回车」时回调一次 {@code onCommit} —— 整窗换色要重算
+ * 样式表（约数百毫秒），拖动中反复重算会把 60 帧拖成幻灯片。{@code onLiveChange} 仍保留：
+ * 拖动中每次改色都回调（供调用方即时更新内存配置与色点），但不再触发整窗换色。
  */
 public final class ColorPickerPanel extends VBox {
 
@@ -38,6 +40,9 @@ public final class ColorPickerPanel extends VBox {
 
     private final Label hexHint = new Label(HEX_HINT);
     private final Consumer<String> onLiveChange;
+
+    /** 1.7.5：落主题回调（松手 / 点预设 / HEX 回车各一次；拖动全程不触发）。 */
+    private Consumer<String> onCommit;
 
     /** 防止"色环改色 → 回填输入框 → 输入框触发改色"这种自激。 */
     private boolean syncing;
@@ -147,8 +152,19 @@ public final class ColorPickerPanel extends VBox {
             }
             fire(hex);
         });
+        // 1.7.5：松手才落主题（拖动中只走上面的本地预览 + onLiveChange）
+        wheel.setOnDragReleased(() -> {
+            if (!syncing) {
+                commit(wheel.colorHex());
+            }
+        });
 
         setColor(currentHex);
+    }
+
+    /** 1.7.5：设置落主题回调（与 onLiveChange 分开：拖动中不落，松手 / 预设 / HEX 才落一次）。 */
+    public void setOnCommit(Consumer<String> listener) {
+        this.onCommit = listener;
     }
 
     /** 外部回填当前色（不回调和）。 */
@@ -185,6 +201,7 @@ public final class ColorPickerPanel extends VBox {
         dot.setOnMouseClicked(e -> {
             setColor(hex);
             fire(hex);
+            commit(hex);
         });
         return dot;
     }
@@ -214,11 +231,19 @@ public final class ColorPickerPanel extends VBox {
             syncing = false;
         }
         fire(wheel.colorHex());
+        commit(wheel.colorHex());
     }
 
     private void fire(String hex) {
         if (onLiveChange != null && !syncing) {
             onLiveChange.accept(hex);
+        }
+    }
+
+    /** 1.7.5：落主题（一次颜色选择收尾时调一次；拖动中绝不调）。 */
+    private void commit(String hex) {
+        if (onCommit != null && !syncing) {
+            onCommit.accept(hex);
         }
     }
 
