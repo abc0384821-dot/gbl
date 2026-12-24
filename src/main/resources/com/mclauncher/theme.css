@@ -134,7 +134,7 @@
 
 .nav-item.selected {
     -fx-background-color: #237a44;
-    -fx-effect: dropshadow(gaussian, rgba(35, 122, 68, 0.32), 10, 0.08, 0, 3);
+    -fx-effect: dropshadow(gaussian, #237a4452, 10, 0.08, 0, 3);
 }
 
 .nav-item.selected:hover {
@@ -5123,7 +5123,7 @@
     -fx-border-color: rgba(255, 255, 255, 0.36);
     -fx-border-radius: 30;
     -fx-border-width: 1;
-    -fx-effect: dropshadow(gaussian, rgba(35, 122, 68, 0.30), 24, 0.05, 0, 10);
+    -fx-effect: dropshadow(gaussian, #237a444d, 24, 0.05, 0, 10);
 }
 
 .dark .hero-art {
