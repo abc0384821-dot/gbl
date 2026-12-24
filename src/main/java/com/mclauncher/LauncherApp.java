@@ -13,10 +13,10 @@ import java.nio.file.Path;
 public class LauncherApp extends Application {
 
     /** 版本号。界面状态栏与打包脚本的 APP_VERSION 都以此为准，改版本只改这一处。 */
-    public static final String VERSION = "1.7.5";
+    public static final String VERSION = "1.7.6";
 
     /** 构建批次号。用于自动更新判断新旧，用户无需关心。 */
-    public static final String BUILD = "1.7.5";
+    public static final String BUILD = "1.7.6";
 
     /** 界面展示版本号：带 v 前缀的完整版本号（如 v1.0.1），窗口标题与状态栏都用它。 */
     public static final String DISPLAY_VERSION = "v" + VERSION;
@@ -603,6 +603,10 @@ public class LauncherApp extends Application {
     /** 1.7.5：主题色对齐所选色（出厂绿锚点映射，选中块/徽标/阴影同色）+ 调色盘去涟漪（色环/预设/HEX 零涟漪，左侧功能栏改专属轻弹动效不受「按钮特效」开关影响）+ 拖动色环只做本地预览、松手才落一次主题 + 全页面启动预热，消除首开页面卡顿。独立真实字符串常量（进 class 常量池），历史指纹一条不删不改。勿改这串字。 */
     public static final String FP_1_7_5 = "GBL 1.7.5 主题色对齐所选·调色盘去涟漪·导航轻弹·全页预热";
     static { System.err.println("[app] " + FP_1_7_5); }
+    /** 1.7.6：下载中心照 Axolotl 改版（正在进行/历史记录双页签、搜索筛选、提示卡、任务卡与历史卡）；
+     *  左侧功能栏选中块改成录屏同款「液态拉伸形变」（圆→胶囊→收拢成圆），60 帧。 */
+    public static final String FP_1_7_6 = "GBL 1.7.6 下载中心改版·左侧导航液态选中块";
+    static { System.err.println("[app] " + FP_1_7_6); }
 
     private static final double MIN_WIDTH = 680;
     private static final double MIN_HEIGHT = 460;
