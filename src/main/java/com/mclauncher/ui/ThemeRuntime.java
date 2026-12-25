@@ -521,19 +521,22 @@ public final class ThemeRuntime {
             appliedSheets.add(newUrl);
         }
 
-        // 弹层（ComboBox 下拉、右键菜单那类独立 Window）不认主 Scene 的样式表，
-        // 单独生成一份映射后的 popup-dark.css 一起注册过去；没这份，下拉里还会是绿的。
-        List<String> popupSheets = new ArrayList<>(2);
+        // 弹层（ComboBox 下拉、右键菜单那类独立 Window）不认主 Scene 的样式表：
+        // 1.7.9 起拆两份注册 —— 映射版 theme.css 浅/深通用；映射版 popup-dark.css 只在
+        // 深色下由 GblMotion.paintPopups 挂，浅色绝不挂（旧版无条件挂导致自定义主题色时
+        // 所有下拉/右键菜单在浅色模式下变深色）。
+        List<String> popupSheets = new ArrayList<>(1);
         popupSheets.add(newUrl);
+        String darkPopupUrl = null;
         String popupBase = ThemeCss.popupDarkCss();
         if (!popupBase.isEmpty()) {
             String popupUrl = ThemeCss.writeRuntimeCss(
                     ThemeCss.map(popupBase, store.effectiveAccent(), store.effectiveText()));
             if (popupUrl != null) {
-                popupSheets.add(popupUrl);
+                darkPopupUrl = popupUrl;
             }
         }
-        GblMotion.setExtraPopupStylesheets(popupSheets);
+        GblMotion.setExtraPopupStylesheets(popupSheets, darkPopupUrl);
     }
 
     // ------------------------------------------------------------------ 给 Java 侧取色
