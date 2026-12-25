@@ -20145,6 +20145,21 @@ public final class ShellView implements UpdateController.UpdateUi {
                 accentColorSwatch.setStyle("-fx-background-color: " + hex + ";");
                 accentColorValueLabel.setText(themeStore.customAccent() ? hex : hex + "（默认）");
             }
+            // 1.7.9：恢复默认设置 / 关掉自定义后，已建好的调色面板必须跟着回到当前生效色
+            // （出厂绿 / 默认文字色）；否则面板里仍停在旧的自定义色，再打开看到的不是默认绿。
+            // 只在两色不一致时回填 —— 拖色环时面板本来就是当前色，不能每帧重置标记位置。
+            if (accentPicker != null) {
+                String want = themeStore.effectiveAccent();
+                if (!want.equals(accentPicker.colorHex())) {
+                    accentPicker.setColor(want);
+                }
+            }
+            if (textPicker != null) {
+                String want = themeStore.customText() ? themeStore.textColor() : defaultTextHex();
+                if (want != null && !want.equals(textPicker.colorHex())) {
+                    textPicker.setColor(want);
+                }
+            }
         } finally {
             syncingAppearance = false;
         }
