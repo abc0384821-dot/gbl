@@ -3836,17 +3836,37 @@
 }
 
 /* 主卡：直接复用 .card 的白底 / 描边 / 圆角，深浅主题由 .dark .card 统一提供。 */
-.gbl-compact .mp-engine { -fx-padding: 10 16 10 16; }
-.gbl-compact .mp-engine-text {
+/* 1.8 页题下一行副标题（主题页题保持 page-title 原样）。 */
+.gbl-compact .mp-page-sub {
+    -fx-text-fill: #667085;
     -fx-font-size: 13px;
+}
+.dark .gbl-compact .mp-page-sub { -fx-text-fill: #a7b2c0; }
+.gbl-compact .mp-engine { -fx-padding: 10 16 10 16; }
+/* 1.8 引擎就绪条改为细长状态徽标条：左侧圆点 + 文字 + 极细进度线，低矮不抢戏。 */
+.gbl-compact .mp-engine-text {
+    -fx-font-size: 12.5px;
     -fx-font-weight: 600;
     -fx-text-fill: #101828;
+    -fx-graphic-text-gap: 8;
+    -fx-alignment: center-left;
 }
 .gbl-compact .mp-engine-ready { -fx-text-fill: #237a44; }
 .gbl-compact .mp-engine-loading { -fx-text-fill: #667085; }
 .dark .gbl-compact .mp-engine-text { -fx-text-fill: #eef2f8; }
 .dark .gbl-compact .mp-engine-ready { -fx-text-fill: #6fd18f; }
 .dark .gbl-compact .mp-engine-loading { -fx-text-fill: #98a2b3; }
+/* 状态圆点：就绪=主题绿（浅深各一档），加载中=中性灰；浅深成对。 */
+.gbl-compact .mp-engine-dot {
+    -fx-background-color: #98a2b3;
+    -fx-background-radius: 4;
+}
+.gbl-compact .mp-engine-dot.mp-engine-ready { -fx-background-color: #237a44; }
+.gbl-compact .mp-engine-dot.mp-engine-loading { -fx-background-color: #98a2b3; }
+.dark .gbl-compact .mp-engine-dot { -fx-background-color: #667085; }
+.dark .gbl-compact .mp-engine-dot.mp-engine-ready { -fx-background-color: #6fd18f; }
+.dark .gbl-compact .mp-engine-dot.mp-engine-loading { -fx-background-color: #667085; }
+.gbl-compact .mp-engine-bar { -fx-padding: 0; }
 .gbl-compact .mp-engine-bar .track {
     -fx-background-color: #eef1f5;
     -fx-background-radius: 999;
@@ -3858,11 +3878,13 @@
 .dark .gbl-compact .mp-engine-bar .track { -fx-background-color: #2a3340; }
 .dark .gbl-compact .mp-engine-bar .bar { -fx-background-color: #4fbd72; }
 
-/* 1.2.3 卡顶常驻就绪条：浅色浅灰底 + 深字 / 深色深卡底 + 浅字，双主题成对，绝不串色。 */
+/* 1.2.3 卡顶常驻就绪条：浅色浅灰底 + 深字 / 深色深卡底 + 浅字，双主题成对，绝不串色。
+   1.8：只当低矮徽标条用，顶部圆角贴卡片 16 圆角，底部 1px 描边。 */
 .gbl-compact .mp-engine-strip {
-    -fx-padding: 10 16 8 16;
-    -fx-spacing: 6;
+    -fx-padding: 6 16 6 16;
+    -fx-spacing: 5;
     -fx-background-color: #f7f9fc;
+    -fx-background-radius: 15 15 0 0;
     -fx-border-color: transparent transparent #e5e9f0 transparent;
     -fx-border-width: 0 0 1 0;
 }
@@ -3880,18 +3902,50 @@
 }
 .dark .gbl-compact .mp-desc { -fx-text-fill: #c7cfda; }
 
-/* 两大宽行：GBL 列表行观感，整行 hover 给极淡底色，不再有紫色图标/箭头。 */
-.gbl-compact .mp-big-rows { -fx-padding: 2 0 2 0; }
+/* 1.8 两张并排入口卡（房主 / 客人）：左 40px 主题绿浅底圆角图标块 + 标题/说明 + 右箭头；
+   悬停上浮 2px + 主题绿描边 + 阴影增强；窄窗由 Java 侧改纵向堆叠。浅深成对。 */
+.gbl-compact .mp-big-rows { -fx-padding: 8 16 8 16; }
+.gbl-compact .mp-big-holder {
+    -fx-background-color: #ffffff;
+    -fx-background-radius: 14;
+    -fx-border-color: #e5e9f0;
+    -fx-border-radius: 14;
+    -fx-border-width: 1;
+    -fx-cursor: hand;
+    -fx-effect: dropshadow(three-pass-box, #0b1a2b10, 8, 0.0, 0, 1);
+}
+.gbl-compact .mp-big-holder:hover {
+    -fx-translate-y: -2;
+    -fx-border-color: #37a85a;
+    -fx-effect: dropshadow(three-pass-box, #0b1a2b26, 14, 0.0, 0, 6);
+}
+.dark .gbl-compact .mp-big-holder {
+    -fx-background-color: #1c2430;
+    -fx-border-color: #2f3743;
+    -fx-effect: dropshadow(three-pass-box, #00000059, 8, 0.0, 0, 1);
+}
+.dark .gbl-compact .mp-big-holder:hover {
+    -fx-translate-y: -2;
+    -fx-border-color: #4fbd72;
+    -fx-effect: dropshadow(three-pass-box, #00000080, 14, 0.0, 0, 6);
+}
 .gbl-compact .mp-big-row {
     -fx-padding: 10 16 10 16;
     -fx-background-color: transparent;
     -fx-cursor: hand;
 }
-.gbl-compact .mp-big-holder:hover > .mp-big-row { -fx-background-color: #f7f9fc; }
-.dark .gbl-compact .mp-big-holder:hover > .mp-big-row { -fx-background-color: #212936; }
-.gbl-compact .mp-big-icon { -fx-fill: #37a85a; }
-.gbl-compact .mp-big-title { -fx-font-size: 15px; -fx-font-weight: 600; -fx-text-fill: #101828; }
-.gbl-compact .mp-big-sub { -fx-font-size: 12px; -fx-text-fill: #344054; }
+.gbl-compact .mp-big-icon-box {
+    -fx-background-color: #e7f6ec;
+    -fx-background-radius: 12;
+    -fx-min-width: 40;
+    -fx-min-height: 40;
+    -fx-max-width: 40;
+    -fx-max-height: 40;
+}
+.dark .gbl-compact .mp-big-icon-box { -fx-background-color: #1e3a2b; }
+.gbl-compact .mp-big-icon { -fx-fill: #237a44; }
+.gbl-compact .mp-big-title { -fx-font-size: 19px; -fx-font-weight: 700; -fx-text-fill: #101828; }
+.gbl-compact .mp-big-sub { -fx-font-size: 12px; -fx-text-fill: #475467; }
 .gbl-compact .mp-big-arrow { -fx-fill: #37a85a; }
 .dark .gbl-compact .mp-big-icon { -fx-fill: #6fd18f; }
 .dark .gbl-compact .mp-big-arrow { -fx-fill: #6fd18f; }
@@ -3921,7 +3975,7 @@
 .gbl-compact .mp-busy-box { -fx-padding: 10 16 10 16; }
 .gbl-compact .mp-busy-line { -fx-spacing: 10; }
 .gbl-compact .mp-busy-line .btn-ghost { -fx-min-width: 72; }
-.gbl-compact .mp-done-box { -fx-padding: 10 16 10 16; }
+.gbl-compact .mp-done-box { -fx-padding: 10 16 12 16; -fx-spacing: 8; }
 .gbl-compact .mp-invite-modal-input { -fx-pref-width: 360; }
 .gbl-compact .mp-lan-hint { -fx-font-size: 11.5px; -fx-text-fill: #667085; }
 .dark .gbl-compact .mp-lan-hint { -fx-text-fill: #98a2b3; }
@@ -3937,7 +3991,82 @@
     -fx-background-color: #1c232e;
     -fx-border-color: #2a3340;
 }
-.gbl-compact .mp-invite { -fx-max-width: 420; }
+/* 1.8 房间票券：票头带（状态 + 房主/客人身份 chip）+ 票根齿孔 + 大号等宽邀请码，浅深成对。 */
+.gbl-compact .mp-ticket {
+    -fx-padding: 1;
+    -fx-background-color: #f4fbf7;
+    -fx-background-radius: 14;
+    -fx-border-color: #bfe6cd;
+    -fx-border-radius: 14;
+    -fx-border-width: 1;
+    -fx-effect: dropshadow(three-pass-box, #0b1a2b10, 10, 0.0, 0, 2);
+}
+.dark .gbl-compact .mp-ticket {
+    -fx-background-color: #16231c;
+    -fx-border-color: #2a4a38;
+    -fx-effect: dropshadow(three-pass-box, #00000059, 10, 0.0, 0, 2);
+}
+.gbl-compact .mp-ticket-head {
+    -fx-padding: 10 16 10 16;
+    -fx-spacing: 10;
+    -fx-background-color: #e7f6ec;
+    -fx-background-radius: 13 13 0 0;
+}
+.dark .gbl-compact .mp-ticket-head {
+    -fx-background-color: #1e3a2b;
+    -fx-background-radius: 13 13 0 0;
+}
+/* 没有邀请码可看（异常/重试态）时票头独自成卡：四角都圆、改中性底，红/灰状态 chip 不被绿带衬花。 */
+.gbl-compact .mp-ticket-msg .mp-ticket-head {
+    -fx-background-color: #f7f9fc;
+    -fx-background-radius: 13;
+}
+.dark .gbl-compact .mp-ticket-msg .mp-ticket-head {
+    -fx-background-color: #1c2430;
+    -fx-background-radius: 13;
+}
+/* 身份 chip 在主题绿票头带上垫白底（深色垫深绿底），异常红 chip 不受影响。 */
+.gbl-compact .mp-ticket-head .chip-accent { -fx-background-color: #ffffff; }
+.dark .gbl-compact .mp-ticket-head .chip-accent {
+    -fx-background-color: #17351f;
+    -fx-text-fill: #7ee2a0;
+}
+.gbl-compact .mp-ticket-perf { -fx-padding: 2 0 2 0; }
+.gbl-compact .mp-ticket-notch {
+    -fx-background-color: #ffffff;
+    -fx-background-radius: 9;
+}
+.dark .gbl-compact .mp-ticket-notch { -fx-background-color: #171d26; }
+.gbl-compact .mp-ticket-notch-l { -fx-translate-x: -6; }
+.dark .gbl-compact .mp-ticket-notch-l { -fx-translate-x: -6; }
+.gbl-compact .mp-ticket-notch-r { -fx-translate-x: 6; }
+.dark .gbl-compact .mp-ticket-notch-r { -fx-translate-x: 6; }
+.gbl-compact .mp-ticket-dash {
+    -fx-border-color: #a9dcbc;
+    -fx-border-style: segments(4, 4);
+    -fx-border-width: 1 0 0 0;
+}
+.dark .gbl-compact .mp-ticket-dash { -fx-border-color: #2f6b47; }
+.gbl-compact .mp-ticket-code { -fx-padding: 0 16 8 16; }
+.gbl-compact .mp-invite-hint { -fx-text-fill: #667085; }
+.dark .gbl-compact .mp-invite-hint { -fx-text-fill: #a7b2c0; }
+.gbl-compact .mp-invite {
+    -fx-max-width: 420;
+    -fx-font-family: "Consolas";
+    -fx-font-size: 28px;
+    -fx-font-weight: 700;
+    -fx-text-fill: #237a44;
+    -fx-padding: 2 0 0 0;
+}
+.dark .gbl-compact .mp-invite {
+    -fx-max-width: 420;
+    -fx-font-family: "Consolas";
+    -fx-font-size: 28px;
+    -fx-font-weight: 700;
+    -fx-text-fill: #7ee2a0;
+    -fx-padding: 2 0 0 0;
+}
+.gbl-compact .mp-ticket-actions { -fx-spacing: 8; -fx-alignment: center-left; }
 
 /* 次级卡片/体检/日志字段保留编译无妨，但页面不挂载；样式同样走 GBL 原生。 */
 .gbl-compact .mp-sub-head { -fx-padding: 10 16 10 16; }
@@ -4048,9 +4177,11 @@
 /* 1.2.6 忙态卡：横向一行（状态 + 秒数 + 取消），高度由内容撑开，宽 ≤420 / 高 ≤110。 */
 .gbl-compact .mp-busy-card { -fx-padding: 14 16; -fx-max-width: 420;
     -fx-background-color: #ffffff; -fx-border-color: #e5e9f0; -fx-border-width: 1;
-    -fx-background-radius: 14; -fx-border-radius: 14; }
-/* 1.2.5 C：与 GBL .dark .card 同碳灰，不用蓝灰旧值。 */
-.dark .gbl-compact .mp-busy-card { -fx-background-color: #171d26; -fx-border-color: #262d38; }
+    -fx-background-radius: 16; -fx-border-radius: 16;
+    -fx-effect: dropshadow(three-pass-box, #0b1a2b33, 18, 0.0, 0, 6); }
+/* 1.2.5 C：与 GBL .dark .card 同碳灰，不用蓝灰旧值；1.8 起与模态同一圆角/阴影体系。 */
+.dark .gbl-compact .mp-busy-card { -fx-background-color: #171d26; -fx-border-color: #262d38;
+    -fx-effect: dropshadow(three-pass-box, #00000099, 18, 0.0, 0, 6); }
 .gbl-compact .mp-busy-overlay-title { -fx-font-size: 13.5px; -fx-font-weight: 600; -fx-text-fill: #101828; }
 .dark .gbl-compact .mp-busy-overlay-title { -fx-text-fill: #eef2f8; }
 .gbl-compact .mp-busy-overlay-elapsed { -fx-font-size: 11px; -fx-text-fill: #667085; }
@@ -4059,20 +4190,34 @@
 .dark .gbl-compact .mp-busy-overlay-cancel { -fx-text-fill: #e6edf5; }
 /* 1.2.4 HMCL 风格玩家列表：标题（人数）/ 圆点 / 名称 / 状态标签 / 空态。
    1.6.6：每行独立圆角卡（头像 24px + 名字 + 角色标签），房主/自己/成员三色标签，深浅成对。 */
-.gbl-compact .mp-player-list { -fx-padding: 12 16 12 16; -fx-spacing: 8;
+.gbl-compact .mp-player-list { -fx-padding: 10 16 10 16; -fx-spacing: 6;
     -fx-background-color: #f7f9fc; -fx-background-radius: 14;
     -fx-border-color: #e5e9f0; -fx-border-width: 1; -fx-border-radius: 14; }
 .dark .gbl-compact .mp-player-list { -fx-background-color: #1c2430; -fx-border-color: #2f3743; }
 .gbl-compact .mp-player-list-title { -fx-font-size: 13px; -fx-font-weight: 600; -fx-text-fill: #101828; }
 .dark .gbl-compact .mp-player-list-title { -fx-text-fill: #eef2f8; }
-.gbl-compact .mp-player-list-rows { -fx-spacing: 6; }
-.dark .gbl-compact .mp-player-list-rows { -fx-spacing: 6; }
-.gbl-compact .mp-player-row { -fx-spacing: 10; -fx-alignment: center-left; -fx-padding: 7 10 7 10;
+.gbl-compact .mp-player-list-rows { -fx-spacing: 4; }
+.dark .gbl-compact .mp-player-list-rows { -fx-spacing: 4; }
+.gbl-compact .mp-player-row { -fx-spacing: 10; -fx-alignment: center-left; -fx-padding: 5 10 5 10;
     -fx-background-color: #ffffff; -fx-background-radius: 10;
     -fx-border-color: #e8edf4; -fx-border-width: 1; -fx-border-radius: 10; }
-.dark .gbl-compact .mp-player-row { -fx-spacing: 10; -fx-alignment: center-left; -fx-padding: 7 10 7 10;
+.dark .gbl-compact .mp-player-row { -fx-spacing: 10; -fx-alignment: center-left; -fx-padding: 5 10 5 10;
     -fx-background-color: #232c38; -fx-background-radius: 10;
     -fx-border-color: #2f3a49; -fx-border-width: 1; -fx-border-radius: 10; }
+/* 1.8 座位卡层级：房主行主题绿描边；本人行整行浅绿高亮；其余成员保持中性浅底卡。浅深成对。 */
+.gbl-compact .mp-player-row-host { -fx-border-color: #b9dfc7; }
+.dark .gbl-compact .mp-player-row-host { -fx-border-color: #2f5c40; }
+.gbl-compact .mp-player-row-self {
+    -fx-background-color: #eaf6ef;
+    -fx-border-color: #a9dcbc;
+}
+.dark .gbl-compact .mp-player-row-self {
+    -fx-background-color: #1e3a2b;
+    -fx-border-color: #2f6b47;
+}
+/* 座位名单里的说明文字提到 #667085（浅底 4.9:1）/ #a7b2c0（深底 8.9:1），不再用偏淡的次级灰。 */
+.gbl-compact .mp-player-list .setting-desc { -fx-text-fill: #667085; }
+.dark .gbl-compact .mp-player-list .setting-desc { -fx-text-fill: #a7b2c0; }
 .gbl-compact .mp-player-avatar { -fx-min-width: 24; -fx-min-height: 24; -fx-max-width: 24;
     -fx-max-height: 24; -fx-background-color: #e9eef5; -fx-background-radius: 12; }
 .dark .gbl-compact .mp-player-avatar { -fx-background-color: #2a3442; -fx-background-radius: 12; }
@@ -4230,14 +4375,61 @@
 .dark .install-confirm-actions { -fx-alignment: center-right; -fx-spacing: 10; }
 
 /* ---------------------------------------- 1.3.1：联机核心说明 + 玩家皮肤头像（放末尾，最后生效） ---------------- */
-/* 浅色默认：正文灰蓝；深色后代覆盖成对，避免深卡上文字发暗看不清。 */
+/* 1.8：三句联机核心说明改成「三步怎么联机」引导条——编号圆徽 + 原文短句，三列等宽，浅深成对。 */
 .mp-core-note {
+    -fx-padding: 8 16 8 16;
+    -fx-spacing: 12;
+    -fx-background-color: #ffffff;
+    -fx-border-color: transparent transparent #eef1f5 transparent;
+    -fx-border-width: 0 0 1 0;
+}
+.dark .mp-core-note {
+    -fx-padding: 8 16 8 16;
+    -fx-spacing: 12;
+    -fx-background-color: #171d26;
+    -fx-border-color: transparent transparent #262d38 transparent;
+    -fx-border-width: 0 0 1 0;
+}
+.mp-step {
+    -fx-padding: 6 8 6 8;
+    -fx-background-color: #f4fbf7;
+    -fx-background-radius: 10;
+    -fx-border-color: #d8efdf;
+    -fx-border-radius: 10;
+    -fx-border-width: 1;
+}
+.dark .mp-step {
+    -fx-padding: 6 8 6 8;
+    -fx-background-color: #1a2d22;
+    -fx-background-radius: 10;
+    -fx-border-color: #2a4a38;
+    -fx-border-radius: 10;
+    -fx-border-width: 1;
+}
+.mp-step-no {
+    -fx-background-color: #237a44;
+    -fx-background-radius: 10;
+    -fx-text-fill: #ffffff;
+    -fx-font-size: 11px;
+    -fx-font-weight: bold;
+    -fx-alignment: center;
+    -fx-padding: 0;
+}
+.dark .mp-step-no {
+    -fx-background-color: #6fd18f;
+    -fx-background-radius: 10;
+    -fx-text-fill: #17351f;
+    -fx-font-size: 11px;
+    -fx-font-weight: bold;
+    -fx-alignment: center;
+    -fx-padding: 0;
+}
+.mp-step-text {
     -fx-text-fill: #475467;
     -fx-font-size: 12px;
     -fx-line-spacing: 2px;
-    -fx-padding: 8 4 2 4;
 }
-.dark .mp-core-note { -fx-text-fill: #b6c2d1; }
+.dark .mp-step-text { -fx-text-fill: #b6c2d1; }
 
 /* 头像覆盖在 .mp-player-dot 绿点占位之上；取到皮肤才显示，取不到仍是绿点。 */
 .mp-player-head {
@@ -5884,4 +6076,50 @@
 .context-menu .menu-item .label {
     -fx-text-fill: #101828;
     -fx-font-size: 13px;
+}
+
+
+/* ==================================================================== 1.8 左侧功能栏：底色 / 描边 / 投影外置到静态底衬
+   Prism 对带 Effect 的节点要先把子树渲染到离屏再做模糊：原先把 dropshadow 挂在动画容器 nav 上，
+   侧栏里任何像素一变（悬停光环 / 果冻 / 胶囊拉伸 / 图标弹跳 / 爆闪）每帧都要重算整条侧栏的
+   18px 高斯模糊（实测 Painting 11~18ms/帧）。1.8 起 nav 自身的 effect 与底色由 ShellView 内联置空，
+   改由 nav 最底层这枚不参与动画的静态底衬 .nav-backdrop 画同一套底色 + 描边 + 投影。
+   四态值与旧规则逐项相同（浅 / 深 / 壁纸浅 / 壁纸深），仅选择器换成 .nav-backdrop。 */
+.nav-backdrop {
+    -fx-background-color: #fbfcfd;
+    -fx-border-color: transparent #edf0f4 transparent transparent;
+    -fx-border-width: 0 1px 0 0;
+    -fx-effect: dropshadow(gaussian, rgba(15, 23, 42, 0.12), 18, 0.0, 5, 0);
+}
+.dark .nav-backdrop {
+    -fx-background-color: #121820;
+    -fx-border-color: transparent #202834 transparent transparent;
+    -fx-border-width: 0 1px 0 0;
+    -fx-effect: dropshadow(gaussian, rgba(0, 0, 0, 0.55), 18, 0.0, 5, 0);
+}
+.gbl-wallpaper .nav-backdrop {
+    -fx-background-color:
+        linear-gradient(to right,
+            rgba(255, 255, 255, 0.88) 0%,
+            rgba(255, 255, 255, 0.32) 11%,
+            rgba(255, 255, 255, 0.10) 70%,
+            rgba(255, 255, 255, 0.28) 100%),
+        rgba(255, 255, 255, 0.42);
+    -fx-background-insets: 0, 0;
+    -fx-border-color: transparent rgba(15, 23, 42, 0.16) transparent rgba(255, 255, 255, 1);
+    -fx-border-width: 0 1 0 1;
+    -fx-effect: dropshadow(gaussian, rgba(15, 23, 42, 0.22), 24, 0.16, 6, 0);
+}
+.dark.gbl-wallpaper .nav-backdrop {
+    -fx-background-color:
+        linear-gradient(to right,
+            rgba(255, 255, 255, 0.34) 0%,
+            rgba(255, 255, 255, 0.07) 11%,
+            rgba(255, 255, 255, 0.02) 70%,
+            rgba(255, 255, 255, 0.14) 100%),
+        rgba(16, 21, 28, 0.54);
+    -fx-background-insets: 0, 0;
+    -fx-border-color: transparent rgba(255, 255, 255, 0.10) transparent rgba(255, 255, 255, 0.30);
+    -fx-border-width: 0 1 0 1;
+    -fx-effect: dropshadow(gaussian, rgba(0, 0, 0, 0.52), 24, 0.16, 6, 0);
 }
