@@ -68,8 +68,20 @@ public final class GblMotion {
     /**
      * 1.3.3：主窗口那份"主题色/文字色映射"样式表。弹层是独立 Scene，不挂这份的话
      * 下拉里的选中项仍是原来的绿底绿字。由 {@code ThemeRuntime} 在生成映射表时注册。
+     *
+     * <p>1.7.9：从「一份列表」拆成两份 —— {@code EXTRA_POPUP_CSS} 只放浅/深都可挂的
+     * （映射版 theme.css）；映射版 popup-dark.css 单独放 {@code EXTRA_POPUP_DARK_CSS}，
+     * <b>只在深色下挂</b>。旧实现把映射后的 popup-dark.css 混进附加列表无条件挂到所有弹层，
+     * 导致只要用了自定义主题色，浅色模式下所有下拉/右键菜单都变深色。
      */
     private static volatile List<String> EXTRA_POPUP_CSS = List.of();
+    /** 1.7.9：映射版 popup-dark.css；null = 未生成（深色时退回原始 popup-dark.css）。 */
+    private static volatile String EXTRA_POPUP_DARK_CSS;
+
+    /** 1.7.9：每个弹层 scene 当前实际挂着的深色表（原表或映射版），切浅/换色时按它摘除。 */
+    private static final Map<Scene, String> POPUP_DARK_APPLIED = new WeakHashMap<>();
+    /** 1.7.9：每个弹层 scene 当前挂着的映射版附加表，自定义色被关掉/换表时摘掉旧表。 */
+    private static final Map<Scene, List<String>> POPUP_EXTRA_APPLIED = new WeakHashMap<>();
 
     /** 正在播放的弹层入场动画：弱键，窗口关闭后自动回收。 */
     private static final Map<Window, Animation> POPUP_ANIMATIONS = new WeakHashMap<>();
@@ -261,48 +273,117 @@ public final class GblMotion {
         root.setTranslateY(0.0);
     }
 
-    /** 给所有可见 ComboBox 弹层挂主题样式表；深色再叠加 popup-dark.css。 */
+    /**
+     * 给所有可见 ComboBox / ContextMenu 弹层挂样式表：浅色只挂 theme.css（+ 映射版 theme.css），
+     * 深色再追加<b>一份</b>深色表（有映射版 popup-dark.css 就挂映射版，否则挂原表）。
+     *
+     * <p>1.7.9：浅色分支会主动摘掉深色表（含映射版），深色分支保证深色表排在最后覆盖浅色规则。
+     * 这样自定义主题色下浅色弹层保持白底、深色弹层保持深底，深浅切换不残留。
+     */
     public static void paintPopups(boolean dark) {
+        String mappedDark = EXTRA_POPUP_DARK_CSS;
+        String wantDark = dark ? (mappedDark != null ? mappedDark : POPUP_DARK_CSS) : null;
         for (Window window : Window.getWindows()) {
             if (!(window instanceof PopupControl popup) || popup.getScene() == null) {
                 continue;
             }
-            if (!popup.getScene().getStylesheets().contains(POPUP_THEME_CSS)) {
-                popup.getScene().getStylesheets().add(POPUP_THEME_CSS);
+            Scene popupScene = popup.getScene();
+            List<String> sheets = popupScene.getStylesheets();
+            if (!sheets.contains(POPUP_THEME_CSS)) {
+                sheets.add(POPUP_THEME_CSS);
             }
             // 1.3.3：主窗口那份「主题色/文字色映射」样式表，弹层也挂同一份，否则下拉里
-            // 选中项还是原来的绿底绿字。必须排在 popup-dark.css 之前——深色弹层的实底
-            // 要能盖住它，不然深色下拉会被映射表里的浅色规则改花。
+            // 选中项还是原来的绿底绿字。只挂映射版 theme.css（深浅通用）；映射版深色表
+            // 不在这里无条件加，见下方 wantDark。
             List<String> extra = EXTRA_POPUP_CSS;
-            for (String url : extra) {
-                if (!popup.getScene().getStylesheets().contains(url)) {
-                    popup.getScene().getStylesheets().add(url);
+            List<String> prevExtra = POPUP_EXTRA_APPLIED.get(popupScene);
+            if (prevExtra != null) {
+                for (String url : prevExtra) {
+                    if (!extra.contains(url)) {
+                        sheets.remove(url);   // 换了主题色 / 关掉自定义色：旧映射表摘掉
+                    }
                 }
             }
-            if (dark && !popup.getScene().getStylesheets().contains(POPUP_DARK_CSS)) {
-                popup.getScene().getStylesheets().add(POPUP_DARK_CSS);
+            for (String url : extra) {
+                if (!sheets.contains(url)) {
+                    sheets.add(url);
+                }
+            }
+            if (extra.isEmpty()) {
+                POPUP_EXTRA_APPLIED.remove(popupScene);
+            } else {
+                POPUP_EXTRA_APPLIED.put(popupScene, extra);
+            }
+            String prevDark = POPUP_DARK_APPLIED.get(popupScene);
+            if (wantDark != null) {
+                // 深色表必须排在 theme.css / 映射版 theme.css 之后：它要盖住浅色规则。
+                boolean ordered = sheets.contains(wantDark)
+                        && sheets.indexOf(wantDark) == sheets.size() - 1;
+                if (!ordered) {
+                    sheets.remove(POPUP_DARK_CSS);
+                    if (mappedDark != null) {
+                        sheets.remove(mappedDark);
+                    }
+                    sheets.remove(wantDark);
+                    sheets.add(wantDark);
+                }
+                POPUP_DARK_APPLIED.put(popupScene, wantDark);
+            } else {
+                // 1.7.9：浅色 — 摘干净深色表（原表 + 之前挂过的映射版），绝不残留深底。
+                sheets.remove(POPUP_DARK_CSS);
+                if (prevDark != null) {
+                    sheets.remove(prevDark);
+                }
+                if (mappedDark != null) {
+                    sheets.remove(mappedDark);
+                }
+                POPUP_DARK_APPLIED.remove(popupScene);
             }
         }
     }
 
     /**
-     * 1.3.3：注册"额外的弹层样式表"（目前是主题色/文字色映射出来的两份）。
-     * 传空表示没有自定义，弹层退回原样式表。
+     * 1.3.3：注册"额外的弹层样式表"（浅/深通用的映射版 theme.css）。
+     * 传空表示没有自定义，弹层退回原样式表；同时清掉映射版深色表。
      */
     public static void setExtraPopupStylesheets(List<String> urls) {
-        EXTRA_POPUP_CSS = urls == null ? List.of() : List.copyOf(urls);
+        setExtraPopupStylesheets(urls, null);
     }
 
-    /** 切回浅色时摘掉所有弹层样式表，防止深→浅→深残留。 */
+    /**
+     * 1.7.9：注册弹层附加样式表 —— {@code urls} 为浅/深通用（映射版 theme.css），
+     * {@code darkUrl} 为映射版 popup-dark.css（只在深色下挂，浅色绝不挂）。
+     */
+    public static void setExtraPopupStylesheets(List<String> urls, String darkUrl) {
+        EXTRA_POPUP_CSS = urls == null ? List.of() : List.copyOf(urls);
+        EXTRA_POPUP_DARK_CSS = (darkUrl == null || darkUrl.isBlank()) ? null : darkUrl;
+    }
+
+    /** 切回浅色时摘掉所有弹层样式表，防止深→浅→深残留；映射版深色表按记录一并摘除。 */
     public static void stripPopupStyles() {
         for (Window window : Window.getWindows()) {
             if (!(window instanceof PopupControl popup) || popup.getScene() == null) {
                 continue;
             }
-            popup.getScene().getStylesheets().remove(POPUP_DARK_CSS);
-            popup.getScene().getStylesheets().remove(POPUP_THEME_CSS);
+            Scene popupScene = popup.getScene();
+            List<String> sheets = popupScene.getStylesheets();
+            sheets.remove(POPUP_DARK_CSS);
+            sheets.remove(POPUP_THEME_CSS);
+            if (EXTRA_POPUP_DARK_CSS != null) {
+                sheets.remove(EXTRA_POPUP_DARK_CSS);
+            }
+            String prevDark = POPUP_DARK_APPLIED.remove(popupScene);
+            if (prevDark != null) {
+                sheets.remove(prevDark);
+            }
+            List<String> prevExtra = POPUP_EXTRA_APPLIED.remove(popupScene);
+            if (prevExtra != null) {
+                for (String url : prevExtra) {
+                    sheets.remove(url);
+                }
+            }
             for (String url : EXTRA_POPUP_CSS) {
-                popup.getScene().getStylesheets().remove(url);
+                sheets.remove(url);
             }
             resetPopup(popup);
         }
