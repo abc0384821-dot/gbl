@@ -13,10 +13,10 @@ import java.nio.file.Path;
 public class LauncherApp extends Application {
 
     /** 版本号。界面状态栏与打包脚本的 APP_VERSION 都以此为准，改版本只改这一处。 */
-    public static final String VERSION = "1.7.8";
+    public static final String VERSION = "1.7.9";
 
     /** 构建批次号。用于自动更新判断新旧，用户无需关心。 */
-    public static final String BUILD = "1.7.8";
+    public static final String BUILD = "1.7.9";
 
     /** 界面展示版本号：带 v 前缀的完整版本号（如 v1.0.1），窗口标题与状态栏都用它。 */
     public static final String DISPLAY_VERSION = "v" + VERSION;
@@ -618,6 +618,9 @@ public class LauncherApp extends Application {
      *  独立真实字符串常量（进 class 常量池），历史指纹一条不删不改。勿改这串字。 */
     public static final String FP_1_7_8 = "GBL 1.7.8 功能栏AnimationTimer对齐HMCL·深色胶囊修复·新建下载菜单重做";
     static { System.err.println("[app] " + FP_1_7_8); }
+    /** 1.7.9 新增：全色域调色盘·弹层深浅适配·出厂绿回正 */
+    public static final String FP_1_7_9 = "GBL 1.7.9 全色域调色盘·弹层深浅适配·出厂绿回正";
+    static { System.err.println("[app] " + FP_1_7_9); }
 
     private static final double MIN_WIDTH = 680;
     private static final double MIN_HEIGHT = 460;
