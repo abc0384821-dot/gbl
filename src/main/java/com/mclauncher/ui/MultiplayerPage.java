@@ -29,6 +29,7 @@ import javafx.scene.control.TextField;
 import javafx.scene.control.TextInputControl;
 import javafx.scene.input.Clipboard;
 import javafx.scene.input.ClipboardContent;
+import javafx.scene.layout.FlowPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
@@ -88,7 +89,8 @@ public final class MultiplayerPage {
     private final StackPane overlay = new StackPane();
     private final ScrollPane contentScroll = new ScrollPane();
 
-    // 卡顶常驻就绪条：文案 + 引擎条；忙段只留单行状态 + 取消
+    // 卡顶常驻就绪条：状态圆点 + 文案 + 极细进度线；忙段只留单行状态 + 取消
+    private final Region engineDot = new Region();
     private final Label engineStatusLabel = new Label();
     private final ProgressBar engineBar = new ProgressBar();
     private final Label busyStatus = new Label();
@@ -207,10 +209,12 @@ public final class MultiplayerPage {
         }
     };
 
-    // 状态区容器（buildHallCard 里赋值）：两大宽行常驻，只有状态段随状态互斥切换
+    // 状态区容器（buildHallCard 里赋值）：两张入口卡常驻，只有状态段随状态互斥切换
     private VBox engineStrip;
     private VBox busyBox;
     private VBox doneBox;
+    private VBox ticketBox;
+    private HBox ticketPerfLine;
     private Region statusDivider;
 
     // 忘记启动游戏 / 邀请码 模态层（页面内叠层，不另起 Stage）
@@ -508,8 +512,20 @@ public final class MultiplayerPage {
         contentScroll.setVbarPolicy(ScrollPane.ScrollBarPolicy.AS_NEEDED);
         contentScroll.getStyleClass().addAll("content-scroll", "mp-content-scroll");
 
+        // 1.8：ScrollPane 高度必须吃满可用视口（自身与承载它的 StackPane 都要放开 max 高度 + VBox VGrow），
+        // 否则窄窗下按 prefHeight(-1)（未计换行高度）收缩，内容会被裁掉一截。
+        contentScroll.setMaxWidth(Double.MAX_VALUE);
+        contentScroll.setMaxHeight(Double.MAX_VALUE);
+        // 1.8：ScrollPane 高度必须吃满可用视口（自身与承载它的 StackPane 都要放开 max 高度 + VBox VGrow），
+        // 否则窄窗下按 prefHeight(-1)（未计换行高度）收缩，内容会被裁掉一截。
+        contentScroll.setMaxWidth(Double.MAX_VALUE);
+        contentScroll.setMaxHeight(Double.MAX_VALUE);
         StackPane scene = new StackPane(contentScroll);
         scene.getStyleClass().add("mp-scene");
+        scene.setMaxHeight(Double.MAX_VALUE);
+        VBox.setVgrow(scene, Priority.ALWAYS);
+        scene.setMaxHeight(Double.MAX_VALUE);
+        VBox.setVgrow(scene, Priority.ALWAYS);
 
         // 模态层挂在最外层 overlay：stack 顺序保证模态盖住整页。
         modalLayer.getStyleClass().add("mp-modal-layer");
@@ -521,14 +537,20 @@ public final class MultiplayerPage {
 
     private VBox buildContent() {
         // HMCL 内容页统一骨架：VBox(10) + Insets(10)，与 GBL 其它 7 页同呼吸。
-        VBox content = new VBox(10);
+        VBox content = new VBox(8);
         content.getStyleClass().add("mp-content");
-        content.setPadding(new Insets(10));
+        content.setPadding(new Insets(8));
 
         Label title = new Label("联机大厅");
         title.getStyleClass().add("page-title");
+        // 1.8：页题下一行副标题，交代这一页能做什么。
+        Label subtitle = new Label("当房主开一间房，或凭邀请码做客；好友进房后即可一起联机");
+        subtitle.getStyleClass().add("mp-page-sub");
+        VBox head = new VBox(2);
+        head.getStyleClass().add("mp-page-head");
+        head.getChildren().addAll(title, subtitle);
 
-        content.getChildren().addAll(title, buildHallCard());
+        content.getChildren().addAll(head, buildHallCard());
         return content;
     }
 
@@ -541,35 +563,59 @@ public final class MultiplayerPage {
         // GBL 原生卡片：浅色白底 / 深色深卡。
         card.getStyleClass().addAll("card", "mp-hall-card");
 
-        // ---- 常驻入口：1.2 的两大宽行，整行可点，任何状态都可见 ----
-        VBox rows = new VBox(0);
+        // ---- 常驻入口：1.8 两张并排入口卡（房主 / 客人），整卡可点、任何状态都可见；窄窗自动纵向堆叠 ----
+        FlowPane rows = new FlowPane(12, 12);
         rows.getStyleClass().add("mp-big-rows");
-        rows.getChildren().addAll(
-                bigRow(Icons.CUBE, "我想当房主", "创建房间并生成邀请码，与好友一起畅玩", createBtn),
-                divider(),
-                bigRow(Icons.ACCOUNT, "我想当客人", "输入房主提供的邀请码加入游戏世界", joinRoomBtn));
+        HBox hostEntry = bigRow(Icons.CUBE, "我想当房主", "创建房间并生成邀请码，与好友一起畅玩", createBtn);
+        HBox guestEntry = bigRow(Icons.ACCOUNT, "我想当客人", "输入房主提供的邀请码加入游戏世界", joinRoomBtn);
+        rows.getChildren().addAll(hostEntry, guestEntry);
+        rows.widthProperty().addListener((obs, oldW, newW) -> {
+            double w = newW.doubleValue();
+            if (w <= 0) {
+                return;
+            }
+            // 扣掉 .mp-big-rows 的左右 padding(16+16)。内宽不足 680（卡片子项说明会被挤省略）时
+            // 两卡改上下堆叠各占整行，否则左右等分；默认 1180 宽窗口是并排两张。
+            double inner = w - 32;
+            double col = inner < 680 ? inner : Math.floor((inner - 12) / 2);
+            hostEntry.setPrefWidth(col);
+            guestEntry.setPrefWidth(col);
+        });
 
-        // ---- 卡顶常驻就绪条：文案 + 8px 引擎条；任何状态都可见（状态由 updateEngineBar 驱动） ----
+        // ---- 卡顶常驻就绪条：状态圆点 + 文案 + 极细进度线；任何状态都可见（状态由 updateEngineBar 驱动） ----
         engineStatusLabel.getStyleClass().addAll("mp-engine-text", "mp-engine-loading");
         engineStatusLabel.setText("联机核心初始化中…");
+        engineDot.getStyleClass().addAll("mp-engine-dot", "mp-engine-loading");
+        engineDot.setMinSize(8, 8);
+        engineDot.setPrefSize(8, 8);
+        engineDot.setMaxSize(8, 8);
+        engineDot.setMouseTransparent(true);
+        engineStatusLabel.setGraphic(engineDot);
+        engineStatusLabel.setGraphicTextGap(8);
         engineBar.setPrefWidth(Double.MAX_VALUE);
-        engineBar.setMinHeight(8);
-        engineBar.setPrefHeight(8);
+        engineBar.setMinHeight(3);
+        engineBar.setPrefHeight(3);
+        engineBar.setMaxHeight(3);
         engineBar.setProgress(-1.0);   // indeterminate，引擎真正就绪再置 1
         engineBar.getStyleClass().add("mp-engine-bar");
         engineStrip = new VBox(6);
         engineStrip.getStyleClass().add("mp-engine-strip");
         engineStrip.getChildren().addAll(engineStatusLabel, engineBar);
 
-        // 1.3.1：联机核心说明——三句话讲清 P2P / 中继 / 游戏内开局域网，
-        // 放在就绪条与两个大宽行之间。门禁锁定的 6 条字面量一条不动，只新增这一块。
-        Label coreNote = new Label(
-                "房间走 P2P 直连，用邀请码把大家带到同一网络，不经游戏中心服务器；"
-                        + "网络不通时自动走中继，仍可联机，延迟可能更高；"
-                        + "进房间后还要在游戏里开「对局域网开放」，房间才会出现在多人列表。");
+        // 1.3.1：联机核心说明——三句话讲清 P2P / 中继 / 游戏内开局域网。
+        // 1.8：改成「三步怎么联机」引导条——编号圆徽 + 原文短句（三句原文一字不改）。
+        HBox coreNote = new HBox(12);
         coreNote.getStyleClass().add("mp-core-note");
-        coreNote.setWrapText(true);
-        coreNote.setMaxWidth(Double.MAX_VALUE);
+        HBox step1 = guideStep("1", "房间走 P2P 直连，用邀请码把大家带到同一网络，不经游戏中心服务器；");
+        HBox step2 = guideStep("2", "网络不通时自动走中继，仍可联机，延迟可能更高；");
+        HBox step3 = guideStep("3", "进房间后还要在游戏里开「对局域网开放」，房间才会出现在多人列表。");
+        coreNote.getChildren().addAll(step1, step2, step3);
+        coreNote.widthProperty().addListener((obs, oldW, newW) -> {
+            double col = Math.max(120, (newW.doubleValue() - 32 - 24) / 3);
+            step1.setPrefWidth(col);
+            step2.setPrefWidth(col);
+            step3.setPrefWidth(col);
+        });
 
         // ---- 忙段：单行状态 + 取消（引擎条已提到卡顶常驻，忙段不再重复） ----
         busyStatus.getStyleClass().add("setting-desc");
@@ -582,12 +628,18 @@ public final class MultiplayerPage {
         busyBox.getStyleClass().add("mp-busy-box");
         busyBox.getChildren().add(busyLine);
 
-        // ---- 完成段：状态头 + 邀请码行 + 操作按钮行 + 局域网引导 ----
+        // ---- 完成段：房间票券（票头 = 状态 + 房主/客人身份 chip；票根齿孔；大号等宽邀请码） ----
         doneStatus.getStyleClass().add("gbl-row-title");
         doneStatus.setWrapText(true);
+        doneStatus.setMinWidth(0);
+        doneStatus.setMaxWidth(Double.MAX_VALUE);
+        HBox.setHgrow(doneStatus, Priority.ALWAYS);
         statusChip.getStyleClass().add("chip");
+        Region headGap = new Region();
+        HBox.setHgrow(headGap, Priority.ALWAYS);
+        statusHead.getStyleClass().add("mp-ticket-head");
         statusHead.setAlignment(Pos.CENTER_LEFT);
-        statusHead.getChildren().addAll(doneStatus, statusChip);
+        statusHead.getChildren().addAll(doneStatus, headGap, statusChip);
 
         inviteField.setEditable(false);
         inviteField.getStyleClass().addAll("gbl-invite-code", "mp-invite");
@@ -595,14 +647,21 @@ public final class MultiplayerPage {
         inviteField.setMaxWidth(Double.MAX_VALUE);
         inviteField.setOnMouseClicked(e -> doCopy());
         Label inviteDesc = new Label("点击邀请码即可复制，对方用它加入同一房间");
-        inviteDesc.getStyleClass().add("setting-desc");
-        VBox inviteBox = new VBox(4);
+        inviteDesc.getStyleClass().addAll("setting-desc", "mp-invite-hint");
+        VBox inviteBox = new VBox(2);
         inviteBox.setAlignment(Pos.CENTER);
         HBox.setHgrow(inviteBox, Priority.ALWAYS);
-        inviteBox.getChildren().addAll(inviteDesc, inviteField);
+        inviteBox.getChildren().addAll(inviteField, inviteDesc);
+        inviteRow.getStyleClass().add("mp-ticket-code");
         inviteRow.setAlignment(Pos.CENTER);
-        inviteRow.getChildren().add(inviteBox);
+        inviteRow.getChildren().addAll(inviteBox);
 
+        ticketPerfLine = ticketPerforation();
+        ticketBox = new VBox(0);
+        ticketBox.getStyleClass().add("mp-ticket");
+        ticketBox.getChildren().addAll(statusHead, ticketPerfLine, inviteRow);
+
+        actionRow.getStyleClass().add("mp-ticket-actions");
         actionRow.setAlignment(Pos.CENTER_LEFT);
         actionRow.setSpacing(8);
         actionRow.getChildren().addAll(copyBtn, closeBtn, exitBtn, retryBtn, resetBtn);
@@ -612,7 +671,7 @@ public final class MultiplayerPage {
         buildPlayerListPanel();
         doneBox = new VBox(8);
         doneBox.getStyleClass().add("mp-done-box");
-        doneBox.getChildren().addAll(statusHead, inviteRow, playerListBox, actionRow, lanBar);
+        doneBox.getChildren().addAll(ticketBox, playerListBox, actionRow, lanBar);
 
         // ---- 八个动作按钮一次性全绑（根因修复：可见性由 applyButtons 控，绑定只绑一次） ----
         createBtn.setOnAction(e -> startHostFlow());
@@ -746,11 +805,21 @@ public final class MultiplayerPage {
         return r;
     }
 
-    /** 1.2 原版大宽行：左线性图标 + 主标题 + 灰副标题 + 右箭头；透明按钮铺满整行，整行可点。 */
+    /**
+     * 1.8 入口卡：左 40px 主题绿浅底圆角图标块 + 中间 19px 加粗标题 / 一行说明 + 右箭头；
+     * 透明按钮铺满整卡，整卡可点（点击行为、禁用态与 1.2 版一致）。
+     */
     private static HBox bigRow(String iconPath, String title, String sub, Button hit) {
-        SVGPath icon = Icons.create(iconPath, 27);
+        SVGPath icon = Icons.create(iconPath, 24);
         icon.getStyleClass().add("mp-big-icon");
-        VBox text = new VBox(3);
+        StackPane iconBox = new StackPane(icon);
+        iconBox.getStyleClass().add("mp-big-icon-box");
+        iconBox.setMinSize(40, 40);
+        iconBox.setPrefSize(40, 40);
+        iconBox.setMaxSize(40, 40);
+        iconBox.setMouseTransparent(true);
+        VBox text = new VBox(2);
+        text.getStyleClass().add("mp-big-text");
         Label t = new Label(title);
         t.getStyleClass().add("mp-big-title");
         Label s = new Label(sub);
@@ -758,21 +827,75 @@ public final class MultiplayerPage {
         s.setWrapText(true);
         text.getChildren().addAll(t, s);
         HBox.setHgrow(text, Priority.ALWAYS);
-        SVGPath arrow = Icons.create(ARROW, 15);
+        SVGPath arrow = Icons.create(ARROW, 16);
         arrow.getStyleClass().add("mp-big-arrow");
+        arrow.setMouseTransparent(true);
 
-        HBox row = new HBox(14);
+        HBox row = new HBox(12);
         row.getStyleClass().add("mp-big-row");
         row.setAlignment(Pos.CENTER_LEFT);
-        row.getChildren().addAll(icon, text, arrow);
+        row.setMouseTransparent(true);
+        row.getChildren().addAll(iconBox, text, arrow);
 
         hit.setMaxWidth(Double.MAX_VALUE);
         hit.setMaxHeight(Double.MAX_VALUE);
         StackPane holder = new StackPane(row, hit);
         holder.getStyleClass().add("mp-big-holder");
         HBox wrapper = new HBox(holder);
+        wrapper.getStyleClass().add("mp-big-cell");
         HBox.setHgrow(holder, Priority.ALWAYS);
         return wrapper;
+    }
+
+    /** 1.8 三步引导的单个步骤：编号圆徽 + 原文短句（放 HBox 里等宽三分，窄窗自动换行）。 */
+    private static HBox guideStep(String no, String text) {
+        Label num = new Label(no);
+        num.getStyleClass().add("mp-step-no");
+        num.setMinSize(20, 20);
+        num.setPrefSize(20, 20);
+        num.setMaxSize(20, 20);
+        num.setAlignment(Pos.CENTER);
+        Label body = new Label(text);
+        body.getStyleClass().add("mp-step-text");
+        body.setWrapText(true);
+        body.setMinWidth(0);
+        body.setMaxWidth(Double.MAX_VALUE);
+        HBox.setHgrow(body, Priority.ALWAYS);
+        HBox step = new HBox(8);
+        step.getStyleClass().add("mp-step");
+        step.setAlignment(Pos.TOP_LEFT);
+        step.setMinWidth(0);
+        step.getChildren().addAll(num, body);
+        return step;
+    }
+
+    /** 1.8 房间票券的票根齿孔：左右半圆缺口 + 中间虚线（纯 Region 节点，不依赖伪元素）。 */
+    private static HBox ticketPerforation() {
+        Region left = new Region();
+        left.getStyleClass().addAll("mp-ticket-notch", "mp-ticket-notch-l");
+        left.setMinSize(12, 12);
+        left.setPrefSize(12, 12);
+        left.setMaxSize(12, 12);
+        left.setMouseTransparent(true);
+        Region right = new Region();
+        right.getStyleClass().addAll("mp-ticket-notch", "mp-ticket-notch-r");
+        right.setMinSize(12, 12);
+        right.setPrefSize(12, 12);
+        right.setMaxSize(12, 12);
+        right.setMouseTransparent(true);
+        Region dash = new Region();
+        dash.getStyleClass().add("mp-ticket-dash");
+        dash.setMinHeight(2);
+        dash.setPrefHeight(2);
+        dash.setMaxHeight(2);
+        dash.setMaxWidth(Double.MAX_VALUE);
+        HBox.setHgrow(dash, Priority.ALWAYS);
+        HBox perf = new HBox(10);
+        perf.getStyleClass().add("mp-ticket-perf");
+        perf.setAlignment(Pos.CENTER);
+        perf.setMouseTransparent(true);
+        perf.getChildren().addAll(left, dash, right);
+        return perf;
     }
 
     /** 局域网引导：中性提示，不断言用户没开，也不再作为红色异常出现。 */
@@ -1059,7 +1182,21 @@ public final class MultiplayerPage {
             room = lastCreatedCode;
         }
         setTextIfChanged(inviteField, room);
-        setShownIfChanged(inviteRow, s == RoomState.State.HOST_OK || s == RoomState.State.GUEST_OK);
+        boolean hasCode = s == RoomState.State.HOST_OK || s == RoomState.State.GUEST_OK;
+        setShownIfChanged(inviteRow, hasCode);
+        // 1.8：没有邀请码可看（异常/重试态）时收起票根齿孔，票头改四角圆角，不留半截票根。
+        if (ticketPerfLine != null) {
+            setShownIfChanged(ticketPerfLine, hasCode);
+        }
+        if (ticketBox != null) {
+            if (hasCode == ticketBox.getStyleClass().contains("mp-ticket-msg")) {
+                if (hasCode) {
+                    ticketBox.getStyleClass().remove("mp-ticket-msg");
+                } else {
+                    ticketBox.getStyleClass().add("mp-ticket-msg");
+                }
+            }
+        }
 
         // 1.3.1：忙态状态只在遮罩 busyOverlayStatus 显示一次，删掉 busyBox 里的重复一行。
         // 完成段状态头
@@ -1106,6 +1243,8 @@ public final class MultiplayerPage {
         setTextIfChanged(engineStatusLabel, running ? "联机核心已就绪" : "联机核心初始化中…");
         engineStatusLabel.getStyleClass().removeAll("mp-engine-ready", "mp-engine-loading");
         engineStatusLabel.getStyleClass().add(running ? "mp-engine-ready" : "mp-engine-loading");
+        engineDot.getStyleClass().removeAll("mp-engine-ready", "mp-engine-loading");
+        engineDot.getStyleClass().add(running ? "mp-engine-ready" : "mp-engine-loading");
     }
 
     private static boolean isBusyState(RoomState.State s) {
@@ -1256,6 +1395,12 @@ public final class MultiplayerPage {
             tag.getStyleClass().addAll("mp-player-tag", playerTagStyle(tagText));
             HBox row = new HBox(10, avatar, label);
             row.getStyleClass().add("mp-player-row");
+            // 1.8 座位卡：房主行绿描边、本人行整行浅绿高亮（其余成员保持浅底圆角卡）。
+            if ("房主".equals(tagText)) {
+                row.getStyleClass().add("mp-player-row-host");
+            } else if ("自己".equals(tagText)) {
+                row.getStyleClass().add("mp-player-row-self");
+            }
             row.setAlignment(Pos.CENTER_LEFT);
             row.setMaxWidth(Double.MAX_VALUE);
             HBox.setHgrow(label, Priority.ALWAYS);
