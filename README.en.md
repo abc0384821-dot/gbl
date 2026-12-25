@@ -11,7 +11,7 @@
 [![GitHub](https://img.shields.io/badge/GitHub-abc0384821--dot%2Fgbl-blue?style=flat-square&logo=github)](https://github.com/abc0384821-dot/gbl)
 [![Gitee](https://img.shields.io/badge/Gitee-abc0384821--dot%2Fgbl-c71d23?style=flat-square&logo=gitee)](https://gitee.com/abc0384821-dot/gbl)
 [![Website](https://img.shields.io/badge/website-gbl--website.pages.dev-2ea44f?style=flat-square)](https://gbl-website.pages.dev/)
-[![Version](https://img.shields.io/badge/version-1.7.8-orange?style=flat-square)](https://github.com/abc0384821-dot/gbl/releases)
+[![Version](https://img.shields.io/badge/version-1.7.9-orange?style=flat-square)](https://github.com/abc0384821-dot/gbl/releases)
 [![License](https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square)](LICENSE)
 
 </div>
