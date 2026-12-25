@@ -1164,6 +1164,8 @@ public final class ShellView implements UpdateController.UpdateUi {
     private NavBlob navBlob;
     /** 1.7.6：选中块当前落点（导航项或底部账号卡）。 */
     private Node navBlobTarget;
+    /** 1.8：侧栏静态底衬——底色 / 描边 / dropshadow 从动画容器 nav 外置到这枚不参与动画的 Region。 */
+    private Region navBackdrop;
     /** 1.7.7：液态选中块 + 图标动效统一时钟（每个显示脉冲只跑一次，所有属性同一帧上屏）。 */
     private javafx.animation.AnimationTimer navFxTimer;
     /** 1.7.7：本次动效起点（System.nanoTime）。 */
@@ -2126,6 +2128,27 @@ public final class ShellView implements UpdateController.UpdateUi {
 
     private void buildNav() {
         nav.getStyleClass().add("side-bar");
+        // 1.8：侧栏掉帧根因——.side-bar 上的 dropshadow 是动画子树的祖先特效：侧栏内任何像素一变
+        // （悬停光环 / 果冻 / 胶囊拉伸 / 图标弹跳 / 爆闪），Prism 就要重光栅化整条侧栏再做 18px 高斯
+        // 模糊（实测每帧 Painting 11~18ms，吃光 16.7ms 预算）。这里内联清掉 nav 自身的 effect / 底色 /
+        // 边框（内联优先级高于 CSS，切主题 / 映射表重载也不会还原），底色+描边+投影交给下面这枚
+        // 不参与动画的静态底衬 .nav-backdrop（规则追加在 theme.css 末尾）去画。
+        nav.setStyle("-fx-effect: null; -fx-background-color: transparent; -fx-border-color: transparent;");
+        navBackdrop = new Region();
+        navBackdrop.getStyleClass().add("nav-backdrop");
+        navBackdrop.setManaged(false);
+        navBackdrop.setMouseTransparent(true);
+        navBackdrop.resizeRelocate(0, 0, nav.getWidth(), nav.getHeight());
+        nav.widthProperty().addListener((obs, ov, nv) -> {
+            if (navBackdrop != null) {
+                navBackdrop.resizeRelocate(0, 0, nav.getWidth(), nav.getHeight());
+            }
+        });
+        nav.heightProperty().addListener((obs, ov, nv) -> {
+            if (navBackdrop != null) {
+                navBackdrop.resizeRelocate(0, 0, nav.getWidth(), nav.getHeight());
+            }
+        });
         nav.setPadding(new Insets(14, 13, 14, 13));
         nav.setSpacing(0);
 
@@ -2220,6 +2243,9 @@ public final class ShellView implements UpdateController.UpdateUi {
         // 1.7.6：液态选中块垫在 nav 最底层（unmanaged，不参与 VBox 布局）；初始落在「启动」项
         navBlob = new NavBlob();
         nav.getChildren().add(0, navBlob);
+        // 1.8：静态底衬垫到最底层（z 序：navBackdrop → navBlob → list → spacer → bottom），不透明底衬
+        // 绝不能盖在胶囊上面；两者都 unmanaged，不参与 VBox 布局。
+        nav.getChildren().add(0, navBackdrop);
         navBlobTarget = items.isEmpty() || navItems.isEmpty() ? null : navItems.get(0);
         nav.sceneProperty().addListener((obs, ov, nv) -> {
             if (nv != null) {
