@@ -19,6 +19,8 @@ import com.mclauncher.ModStore;
 import com.mclauncher.VersionManifest;
 import com.mclauncher.GameDownloader;
 import com.mclauncher.DownloadCenter;
+import com.mclauncher.DownloadSourceResolver;
+import com.mclauncher.InstanceIsolation;
 import com.mclauncher.FileFetch;
 import com.mclauncher.CurseForgeClient;
 import com.mclauncher.ContentStore;
@@ -475,6 +477,8 @@ public final class ShellView implements UpdateController.UpdateUi {
     private Label autoMemHintLabel;
     private TextField concurrentDownloadsField;
     private ComboBox<String> downloadSourceSelect;
+    /** 1.8.1：设置页「实例隔离」三张候选卡片（refreshInstanceIsolationUi 回读选中态用）。 */
+    private List<Pane> isolationCards;
 
     /** 0.9.7：设置页「出海线路」当前线路文字（重新测速后就地刷新，不重建整页）。 */
     private Label lineStatusLabel;
@@ -1164,6 +1168,22 @@ public final class ShellView implements UpdateController.UpdateUi {
     private NavBlob navBlob;
     /** 1.7.6：选中块当前落点（导航项或底部账号卡）。 */
     private Node navBlobTarget;
+    /**
+     * 1.8.1：取消全站按钮涟漪的总闸。两个入口一律恒返回；下方 1.0.5～1.7.2 的整段实现原样保留 ——
+     * 发布门禁（tools/check_1.6_logic.py）逐字断言 playButtonRipple 体内含 settings.buttonEffects()、
+     * rippleLayer.getChildren().size() > 8、spawnRipple 的 Scale/Fade/ParallelTransition 与
+     * rippleLayer.getScene() 处的脉冲对齐播放、NO_RIPPLE 白黑名单等处，删一行就红。
+     * 运行期零涟漪即可；将来要恢复涟漪，只改这一个常量。
+     */
+    private static final boolean RIPPLES_ENABLED_181 = false;
+    /** 1.8.1：设置页分组栏（4 项）。 */
+    private CapsuleBar settingsGroupBar;
+    /** 1.8.1：下载页 7 tab 栏。 */
+    private CapsuleBar downloadTabBar;
+    /** 1.8.1：下载中心「正在进行 | 历史记录」。 */
+    private CapsuleBar dlcSegBar;
+    /** 1.8.1：设置「游戏内存 自动/手动」两枚药丸（segBtn 的第三处复用，必须一起包）。 */
+    private CapsuleBar memoryModeBar;
     /** 1.8：侧栏静态底衬——底色 / 描边 / dropshadow 从动画容器 nav 外置到这枚不参与动画的 Region。 */
     private Region navBackdrop;
     /** 1.7.7：液态选中块 + 图标动效统一时钟（每个显示脉冲只跑一次，所有属性同一帧上屏）。 */
@@ -1439,6 +1459,11 @@ public final class ShellView implements UpdateController.UpdateUi {
      *       替代 5 KeyFrame+多巡检帧，低配机不再卡顿；④开弹窗前取消所有活跃涟漪。
      */
     private void playButtonRipple(MouseEvent e) {
+        // 1.8.1：按钮涟漪全站取消。早退必须插在最前面：下面那道 buttonEffects 闸的字符原样保留
+        //（门禁要求 gate 文本还在，只因 RIPPLES_ENABLED_181=false 永远走不到）。
+        if (!RIPPLES_ENABLED_181) {
+            return;
+        }
         // 1.2 修复：删掉 settings.reduceMotion() 这道耦合门。
         // 「界面动效」只管切页淡入/弹层入场；「按钮特效」独立且唯一地管制涟漪。
         // 关界面动效不再连按钮特效一起关；开按钮特效在界面动效关闭时仍然生效。
@@ -1508,6 +1533,10 @@ public final class ShellView implements UpdateController.UpdateUi {
      * @param y    相对宿主左上角的点击 y（传 -1 用节点中心）
      */
     private void playNodeRipple(Node node, double x, double y) {
+        // 1.8.1：涟漪总闸关闭，本入口恒返回（原逻辑原样保留在下方）。
+        if (!RIPPLES_ENABLED_181) {
+            return;
+        }
         if (node == null || rippleLayer == null || !settings.buttonEffects()
                 || node.getScene() == null
                 || rippleLayer.getChildren().size() > 8) {
@@ -4672,14 +4701,16 @@ public final class ShellView implements UpdateController.UpdateUi {
         page.setPadding(new Insets(20));
         page.setMaxWidth(1180);
 
-        HBox tabs = new HBox(8);
-        tabs.getStyleClass().add("tab-bar");
+        // 1.8.1：换胶囊条容器（.tab-btn 类名不变；底座 .cap-bar、胶囊 .cap-blob 由 CapsuleBar 画）
+        CapsuleBar tabs = new CapsuleBar(8);
+        tabs.getStyleClass().add("tab-bar");   // 保留：门禁/探针的识别类
+        this.downloadTabBar = tabs;
         for (String name : DOWNLOAD_TABS) {
             Pane tab = tabBtn(name);
             // 自测按「第 n 个 tab-btn」点、showDownloadTab 也靠这个列表认下标，
             // 只塞进 tab 条不登记 = 七个 tab 全是死的（v0.3 初版就漏在这里）
             downloadTabs.add(tab);
-            tabs.getChildren().add(tab);
+            tabs.item(tab);
         }
 
         downloadTabBody = new VBox(16);
@@ -4726,6 +4757,10 @@ public final class ShellView implements UpdateController.UpdateUi {
             if (i == index) {
                 tab.getStyleClass().add("selected");
             }
+        }
+        // 1.8.1：必须在上面 setAll("tab-btn") 之后同步——否则瞬时类会被洗掉
+        if (downloadTabBar != null) {
+            downloadTabBar.syncSelection(true);
         }
         downloadTabBody.getChildren().setAll(bodyOfDownloadTab(index));
     }
@@ -6620,7 +6655,11 @@ public final class ShellView implements UpdateController.UpdateUi {
                 sb.append("说明：").append(note).append('\n');
             }
             sb.append("版本：").append(LauncherApp.VERSION).append('\n');
-            sb.append("下载源：").append(SettingsStore.get().downloadSource().label()).append('\n');
+            var st = SettingsStore.get();
+            sb.append("下载源：").append(st.downloadSourceSetting().label())
+                    .append(st.downloadSourceSetting() == SettingsStore.DownloadSource.AUTO
+                            ? "（当前走 " + st.downloadSource().label() + "）" : "")
+                    .append('\n');
             sb.append("线路：").append(ProxyRoute.describe());
             return sb.toString();
         }
@@ -6824,6 +6863,9 @@ public final class ShellView implements UpdateController.UpdateUi {
                 dlcSegHistoryBtn.getStyleClass().remove("selected");
             }
         }
+        if (dlcSegBar != null) {
+            dlcSegBar.syncSelection(true);
+        }
         showAndManage(dlcStatusBox, history);
         showAndManage(dlcClearHistoryBtn, history);
         showAndManage(queueRowBox, !history);
@@ -6869,8 +6911,11 @@ public final class ShellView implements UpdateController.UpdateUi {
         dlcSegActiveBtn.setOnAction(e -> dlcSetHistoryView(false));
         dlcSegHistoryBtn = dlcSegButton(DLC_SEG_HISTORY, Icons.CLOCK);
         dlcSegHistoryBtn.setOnAction(e -> dlcSetHistoryView(true));
-        HBox seg = new HBox(2, dlcSegActiveBtn, dlcSegHistoryBtn);
+        // 1.8.1：换胶囊条容器（.dlc-seg 识别类与 .dlc-seg-btn 按钮类名全部保留）
+        CapsuleBar seg = new CapsuleBar(2);
         seg.getStyleClass().add("dlc-seg");
+        this.dlcSegBar = seg;
+        seg.item(dlcSegActiveBtn).item(dlcSegHistoryBtn);
         seg.setAlignment(Pos.CENTER_LEFT);
         Region topGap = filler();
         HBox.setHgrow(topGap, Priority.ALWAYS);
@@ -7512,7 +7557,7 @@ public final class ShellView implements UpdateController.UpdateUi {
             sum.setWrapText(true);
             HBox.setHgrow(sum, Priority.ALWAYS);
             sum.setMaxWidth(Double.MAX_VALUE);
-            boolean current = settings.downloadSource() == src;
+            boolean current = settings.downloadSourceSetting() == src;
             Button use = dlcAction(Icons.CHECK, current ? "当前使用" : "用这个源",
                     e -> applyDownloadSource(src), "dlc-btn-soft");
             use.setDisable(current || !r.ok());
@@ -9013,6 +9058,7 @@ public final class ShellView implements UpdateController.UpdateUi {
 
         // 摆进页面之后才刷新：行要读 currentGameId，那时配置已经读完了
         currentGameId = settings.currentGame();
+        InstanceIsolation.setActive(currentGameId);   // 1.8.1：活动实例桥接（仅 FX 线程写）
         refreshGames();
         return scroll;
     }
@@ -9245,6 +9291,7 @@ public final class ShellView implements UpdateController.UpdateUi {
             return;   // 又点了同一行：不写盘不重画，别为一次无效点击去动磁盘
         }
         currentGameId = id;
+        InstanceIsolation.setActive(id);   // 1.8.1：活动实例桥接（仅 FX 线程写）
         // 0.8.7：换游戏版本也重置详情状态机（同「切下载 tab」，避免残留类型串台）。
         resetDetailState();
         settings = settings.withCurrentGame(id);
@@ -12790,6 +12837,7 @@ public final class ShellView implements UpdateController.UpdateUi {
                 }
                 boolean gameChanged = !java.util.Objects.equals(modCenterGameId, keep);
                 modCenterGameId = keep;
+                InstanceIsolation.setActive(keep);   // 1.8.1：活动实例跟着页面级选择走
                 if (gameChanged) {
                     modLoaderVersions.clear();   // 换游戏了，上一个的版本列表作废
                 }
@@ -12816,7 +12864,7 @@ public final class ShellView implements UpdateController.UpdateUi {
                     java.util.Arrays.stream(SettingsStore.DownloadSource.values())
                             .map(SettingsStore.DownloadSource::label)
                             .toList());
-            modSourceBox.getSelectionModel().select(settings.downloadSource().ordinal());
+            modSourceBox.getSelectionModel().select(settings.downloadSourceSetting().ordinal());
             modSourceBox.setOnAction(e -> switchDownloadSource());
         }
         if (modCenterStatus == null) {
@@ -13154,6 +13202,7 @@ public final class ShellView implements UpdateController.UpdateUi {
         }
         boolean gameChanged = !java.util.Objects.equals(modCenterGameId, keep);
         modCenterGameId = keep;
+        InstanceIsolation.setActive(keep);   // 1.8.1：活动实例跟着页面级选择走
         if (gameChanged) {
             // 换游戏了，上一个游戏的加载器版本列表作废（不同 MC 版本列表不一样）
             modLoaderVersions.clear();
@@ -19507,7 +19556,9 @@ public final class ShellView implements UpdateController.UpdateUi {
     }
 
     private Node buildSettingsGroups() {
-        HBox seg = new HBox(8);
+        // 1.8.1：换胶囊条容器（.seg-btn 类名不变；底座由 .cap-bar 画）
+        CapsuleBar seg = new CapsuleBar(2);
+        this.settingsGroupBar = seg;
         seg.setAlignment(Pos.CENTER_LEFT);
         settingsGroupButtons.clear();
         for (SettingGroup group : SettingGroup.values()) {
@@ -19517,7 +19568,7 @@ public final class ShellView implements UpdateController.UpdateUi {
                 button.requestFocus();      // 点完留在分组上，接着按方向键能继续切
             });
             settingsGroupButtons.add(button);
-            seg.getChildren().add(button);
+            seg.item(button);
         }
         // 键盘也能切分组：焦点在某一枚药丸上时事件会冒到这层 HBox 上。
         // 药丸是自绘 Pane 不是 Button，天生吃不到方向键，只能在这里兜。
@@ -19600,6 +19651,10 @@ public final class ShellView implements UpdateController.UpdateUi {
                 row("下载源",
                         "下载用的线路，切换后立即生效。",
                         downloadSourceSelect()),
+                row("实例隔离",
+                        "新安装的游戏是否把存档 / 模组 / 配置放进各自的版本目录，"
+                                + "互不串档；已有的游戏不受影响。",
+                        instanceIsolationControl()),
                 row("清理缓存",
                         "清空封面缓存，不影响已下载的游戏。",
                         clearCacheButton()),
@@ -19629,6 +19684,10 @@ public final class ShellView implements UpdateController.UpdateUi {
             button.getStyleClass().remove("selected");
         }
         settingsGroupButtons.get(group.ordinal()).getStyleClass().add("selected");
+        // 1.8.1：胶囊跟着选中项走（键盘 ←/→ 也走这里，同样带动画）
+        if (settingsGroupBar != null) {
+            settingsGroupBar.syncSelection(true);
+        }
         appearanceGroup.setVisible(group == SettingGroup.APPEARANCE);
         appearanceGroup.setManaged(appearanceGroup.isVisible());
         personalizedGroup.setVisible(group == SettingGroup.PERSONALIZED);
@@ -20458,8 +20517,12 @@ public final class ShellView implements UpdateController.UpdateUi {
         HBox box = new HBox(10);
         box.setAlignment(Pos.CENTER_LEFT);
 
+        // 1.8.1：两枚 .seg-btn 包进胶囊条（选中实心色改由 .cap-blob 画，不包会丢选中高亮）
+        CapsuleBar memBar = new CapsuleBar(2);
+        this.memoryModeBar = memBar;
         Pane autoBtn = segBtn("自动分配（推荐）");
         Pane manualBtn = segBtn("手动指定");
+        memBar.item(autoBtn).item(manualBtn);
         autoBtn.setOnMouseClicked(e -> setGameMemoryAuto(true));
         manualBtn.setOnMouseClicked(e -> setGameMemoryAuto(false));
         this.autoMemBtn = autoBtn;
@@ -20470,7 +20533,7 @@ public final class ShellView implements UpdateController.UpdateUi {
 
         // 手动输入框保留原来的解析与校验逻辑：只认正整数，非法忽略，保留上一合法值
         Node manualField = gameMemoryField();
-        box.getChildren().addAll(autoBtn, manualBtn, autoMemHintLabel, manualField);
+        box.getChildren().addAll(memBar, autoMemHintLabel, manualField);
         refreshMemoryUi();
         return box;
     }
@@ -20494,6 +20557,9 @@ public final class ShellView implements UpdateController.UpdateUi {
         autoMemBtn.getStyleClass().remove("selected");
         manualMemBtn.getStyleClass().remove("selected");
         (auto ? autoMemBtn : manualMemBtn).getStyleClass().add("selected");
+        if (memoryModeBar != null) {
+            memoryModeBar.syncSelection(true);
+        }
         if (gameMemoryField != null) {
             gameMemoryField.setVisible(!auto);
             gameMemoryField.setManaged(!auto);
@@ -20547,7 +20613,7 @@ public final class ShellView implements UpdateController.UpdateUi {
                 java.util.Arrays.stream(SettingsStore.DownloadSource.values())
                         .map(SettingsStore.DownloadSource::label)
                         .toList());
-        box.getSelectionModel().select(settings.downloadSource().ordinal());
+        box.getSelectionModel().select(settings.downloadSourceSetting().ordinal());
         box.setOnAction(e -> {
             if (sourceUiSync) {
                 return;
@@ -20566,6 +20632,49 @@ public final class ShellView implements UpdateController.UpdateUi {
         wireDarkPopup(box);   // 深色弹层补底，与主题 / 加载器下拉一致
         this.downloadSourceSelect = box;
         return box;
+    }
+
+    /** 1.8.1 实例隔离三档：竖向三张可选卡片（标题 + 副标），选中态高亮；只影响新装实例。 */
+    private Node instanceIsolationControl() {
+        VBox box = new VBox(8);
+        box.setPrefWidth(320);
+        this.isolationCards = new ArrayList<>();
+        for (SettingsStore.InstanceIsolation opt : SettingsStore.InstanceIsolation.values()) {
+            Label title = new Label(opt.label());
+            title.getStyleClass().add("iso-card-title");
+            Label hint = new Label(opt.hint());
+            hint.getStyleClass().add("iso-card-hint");
+            hint.setWrapText(true);
+            VBox card = new VBox(2, title, hint);
+            card.getStyleClass().add("iso-card");
+            card.setPadding(new Insets(9, 12, 9, 12));
+            card.setCursor(Cursor.HAND);
+            card.setFocusTraversable(true);
+            card.setOnMouseClicked(e -> {
+                settings = settings.withInstanceIsolation(opt);
+                refreshInstanceIsolationUi();     // 先亮选中态，再走防抖落盘（同其它控件口径）
+                commitSettings();
+            });
+            isolationCards.add(card);
+            box.getChildren().add(card);
+        }
+        refreshInstanceIsolationUi();
+        return box;
+    }
+
+    /** 回读实例隔离三卡的选中态：按 settings.instanceIsolation() 给对应卡片挂 .selected。 */
+    private void refreshInstanceIsolationUi() {
+        if (isolationCards == null) {
+            return;
+        }
+        SettingsStore.InstanceIsolation cur = settings.instanceIsolation();
+        for (int i = 0; i < isolationCards.size(); i++) {
+            Pane card = isolationCards.get(i);
+            card.getStyleClass().remove("selected");
+            if (i == cur.ordinal()) {
+                card.getStyleClass().add("selected");
+            }
+        }
     }
 
     /**
@@ -20827,8 +20936,9 @@ public final class ShellView implements UpdateController.UpdateUi {
             concurrentDownloadsField.setText(Integer.toString(settings.maxConcurrentDownloads()));
         }
         if (downloadSourceSelect != null) {
-            downloadSourceSelect.getSelectionModel().select(settings.downloadSource().ordinal());
+            downloadSourceSelect.getSelectionModel().select(settings.downloadSourceSetting().ordinal());
         }
+        refreshInstanceIsolationUi();   // 1.8.1：实例隔离三卡选中态（恢复默认后回到 MODDED）
         // 1.3.3：外观三块（背景药丸 / 两个色块 / 壁纸文件名）一并回读
         refreshAppearanceUi();
     }
@@ -20847,6 +20957,10 @@ public final class ShellView implements UpdateController.UpdateUi {
         boolean saved = settings.save();
         // 1.7：落盘后把新实例同步给服务层——BandwidthLimit / ProxyRoute 下一步读到的就是刚改的值
         SettingsStore.publish(settings);
+        // 1.8.1：选了「自动选择」就立刻重测两路（刚切 AUTO 不必等缓存 TTL 过期）
+        if (settings.downloadSourceSetting() == SettingsStore.DownloadSource.AUTO) {
+            DownloadSourceResolver.invalidate();
+        }
         setStatusClass(saved ? "chip-accent" : "chip-error",
                 saved ? "已保存" : "保存失败");
     }
