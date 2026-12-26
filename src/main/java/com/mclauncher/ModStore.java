@@ -54,7 +54,12 @@ public final class ModStore {
 
     /** {@code .minecraft/mods}；目录还没建出来就返回不存在的路径，由调用方判断。 */
     public static Path modsDir() {
-        return Platform.minecraftDir().resolve("mods");
+        return modsDir(InstanceIsolation.active());
+    }
+
+    /** 1.8.1 按实例 id 取 mods 目录：隔离实例 → {@code versions/<id>/mods}，未隔离 → 全局 {@code .minecraft/mods}。 */
+    public static Path modsDir(String id) {
+        return InstanceIsolation.gameDir(id).resolve("mods");
     }
 
     /**
@@ -64,8 +69,13 @@ public final class ModStore {
      * 「子目录 → 文件名」，稳定可复现（界面刷新不会乱跳）。
      */
     public static List<Mod> scan() {
+        return scan(InstanceIsolation.active());
+    }
+
+    /** 1.8.1 按实例 id 扫 mods：后台线程 / 任务请用这个，别读 {@link InstanceIsolation#active()}。 */
+    public static List<Mod> scan(String id) {
         List<Mod> out = new ArrayList<>();
-        Path root = modsDir();
+        Path root = modsDir(id);
         if (!Files.isDirectory(root)) {
             return out;   // 没这个目录 = 一个 mod 都没有，正常路径不是错误
         }
@@ -91,16 +101,17 @@ public final class ModStore {
             System.err.println("[mod] 扫 mods 目录失败，按空列表兜: " + ex);
             return out;
         }
-        files.sort(Comparator.comparing(ModStore::subdirOf, Comparator.nullsFirst(Comparator.naturalOrder()))
+        files.sort(Comparator.comparing((Path p) -> subdirOf(p, root),
+                        Comparator.nullsFirst(Comparator.naturalOrder()))
                 .thenComparing(p -> p.getFileName().toString()));
         for (Path file : files) {
-            out.add(describe(file));
+            out.add(describe(file, root));
         }
         return out;
     }
 
     /** 一个文件 → 一行列表数据。元数据读不到就用文件名兜底。 */
-    private static Mod describe(Path file) {
+    private static Mod describe(Path file, Path root) {
         String fileName = file.getFileName().toString();
         boolean enabled = !fileName.endsWith(DISABLED);
         long size = 0L;
@@ -114,7 +125,7 @@ public final class ModStore {
                 : fileName.substring(0, fileName.length() - DISABLED.length());
         return new Mod(file, fileName,
                 info.displayName() == null ? baseName : info.displayName(),
-                info.modId(), info.loader(), enabled, size, subdirOf(file), info.version());
+                info.modId(), info.loader(), enabled, size, subdirOf(file, root), info.version());
     }
 
     /**
@@ -239,10 +250,15 @@ public final class ModStore {
      * 刷新后反而显示成禁用。这里每次都按基名重新从磁盘定位，从源头消除 stale-path。
      */
     public static Path resolve(String baseName) {
+        return resolve(InstanceIsolation.active(), baseName);
+    }
+
+    /** 1.8.1 按实例 id 按基名定位 mod 文件（后台任务显式传 id）。 */
+    public static Path resolve(String id, String baseName) {
         if (baseName == null || baseName.isBlank()) {
             return null;
         }
-        Path root = modsDir();
+        Path root = modsDir(id);
         Path enabled = root.resolve(baseName);
         if (Files.isRegularFile(enabled)) {
             return enabled;
@@ -359,9 +375,14 @@ public final class ModStore {
 
     /** 一级子目录名；根目录下的文件返回 null。 */
     private static String subdirOf(Path file) {
+        return subdirOf(file, modsDir());
+    }
+
+    /** 1.8.1 以给定 root 为根算一级子目录名（按实例扫描时用，不读全局 active）。 */
+    private static String subdirOf(Path file, Path root) {
         Path parent = file.toAbsolutePath().getParent();
-        Path root = modsDir().toAbsolutePath();
-        if (parent == null || parent.equals(root)) {
+        Path absRoot = root.toAbsolutePath();
+        if (parent == null || parent.equals(absRoot)) {
             return null;
         }
         return parent.getFileName() == null ? null : parent.getFileName().toString();
