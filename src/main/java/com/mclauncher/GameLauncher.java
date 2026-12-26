@@ -237,6 +237,9 @@ public final class GameLauncher {
             authUserType = "legacy";
         }
         Path gameDir = GameScanner.gameDirFor(id);
+        // 1.8.1：运行根（cwd / game_directory / options.txt / 日志与崩溃报告）按隔离状态取：
+        // 隔离实例 → versions/<id>；未隔离 → Platform.minecraftDir()（与 1.8 一致）
+        Path runDir = InstanceIsolation.gameDir(id);
 
         // 2) 元信息（精简版要补；v0.8 解析 inheritsFrom，Forge/NeoForge 派生 profile 靠它并回父版本库）
         VersionJson.Meta meta = VersionJson.loadResolved(id);
@@ -553,7 +556,7 @@ public final class GameLauncher {
             argv.add("--height");
             argv.add("720");
         }
-        tuneOptions(gameDir, notes);
+        tuneOptions(runDir, notes);
 
         // 9) 兜底自检：只有**命令行里真的指定了 java.library.path** 的版本才验（26.3 这类新版
         //    自己把路径写死成 ${natives_directory}/java）。老版本从 classpath 自提取，这条不许拦。
@@ -1137,7 +1140,7 @@ public final class GameLauncher {
      *  Mojang 不会触发「意外关机恢复」把后端翻回 Vulkan。 */
     public static void pinGraphicsOptions() {
         try {
-            pinOptions(Platform.minecraftDir(), lastPrepareId);
+            pinOptions(InstanceIsolation.gameDir(lastPrepareId), lastPrepareId);
         } catch (IOException | RuntimeException ex) {
             System.err.println("[launch] 钉 options.txt 失败（图形后端可能回落 Vulkan）: " + ex);
         }
@@ -1164,6 +1167,12 @@ public final class GameLauncher {
         try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(zip))) {
             addDirToZip(zos, mc.resolve("logs"), mc);
             addDirToZip(zos, mc.resolve("crash-reports"), mc);
+            // 1.8.1：隔离实例的日志 / 崩溃报告落在 versions/<id>/ 下，单独补一份（用实例根当 base，zip 内不撞名）
+            Path inst = InstanceIsolation.gameDir(lastPrepareId);
+            if (!inst.equals(mc)) {
+                addDirToZip(zos, inst.resolve("logs"), inst);
+                addDirToZip(zos, inst.resolve("crash-reports"), inst);
+            }
             zos.putNextEntry(new ZipEntry("launch-info.txt"));
             zos.write(buildLaunchInfo().getBytes(StandardCharsets.UTF_8));
             zos.closeEntry();
@@ -1191,6 +1200,8 @@ public final class GameLauncher {
                 .append(" / JVM 最大堆 ").append(Runtime.getRuntime().maxMemory() / (1024 * 1024))
                 .append(" MB\n");
         sb.append("游戏目录: ").append(Platform.minecraftDir().toAbsolutePath()).append('\n');
+        sb.append("实例隔离: ").append(InstanceIsolation.isIsolated(lastPrepareId) ? "是" : "否")
+                .append(" / 运行根: ").append(InstanceIsolation.gameDir(lastPrepareId)).append('\n');
         sb.append("便携模式: ").append(portableMode() ? "是" : "否").append('\n');
         sb.append("自带完整 JRE (jre/bin/java): ").append(bundledJrePresent() ? "存在" : "缺失")
                 .append('\n');
@@ -1502,7 +1513,7 @@ public final class GameLauncher {
             System.out.println("[launch] classpath=" + classpathOf(plan.argv()));
             System.out.println("[launch] javaExe=" + plan.javaExe());
             process = new ProcessBuilder(plan.argv())
-                    .directory(Platform.minecraftDir().toFile())
+                    .directory(InstanceIsolation.gameDir(plan.id()).toFile())
                     .redirectErrorStream(true)
                     .start();
             // 1.6 T7：从这一刻起音效停手（后台补音效的线程会在批间看到闸门关上）
@@ -2168,6 +2179,10 @@ public final class GameLauncher {
 
     /** 实例独占 mods 有就用它；没有就用 GBL 当前全局 mods（1.3.0 前所有版本共用这一份）。 */
     private static Path modsDirFor(String id) {
+        // 1.8.1：隔离实例恒用自己版本目录下的 mods（没有就按空目录，不回落全局）
+        if (InstanceIsolation.isIsolated(id)) {
+            return InstanceIsolation.gameDir(id).resolve("mods");
+        }
         try {
             Path instanceMods = GameScanner.gameDirFor(id).resolve("mods");
             if (Files.isDirectory(instanceMods)) {
@@ -2176,7 +2191,7 @@ public final class GameLauncher {
         } catch (IOException | RuntimeException ignored) {
             // 实例目录读不到 → 退回全局 mods，绝不让 Java 扫描阻断启动
         }
-        return ModStore.modsDir();
+        return ModStore.modsDir(id);   // 1.8.1：显式传 id，后台线程不读 active()
     }
 
     private static Integer validJavaMajor(int major) {
@@ -3489,7 +3504,7 @@ public final class GameLauncher {
         // 之前 ctx 没给，会导致 -DlibraryDirectory / -p 模块路径里的 ${...} 原样残留 → 启动失败
         map.put("library_directory", Platform.minecraftDir().resolve("libraries").toString());
         map.put("classpath_separator", System.getProperty("path.separator"));
-        map.put("game_directory", Platform.minecraftDir().toString());
+        map.put("game_directory", InstanceIsolation.gameDir(id).toString());
         map.put("assets_root", Platform.minecraftDir().resolve("assets").toString());
         map.put("assets_index_name", meta.assetIndexId() == null ? "" : meta.assetIndexId());
         map.put("auth_uuid", uuid);
@@ -3594,7 +3609,7 @@ public final class GameLauncher {
 
     /** 最新一份崩溃报告的前几行，附在失败原因后面。 */
     private static String newestCrashSummary() {
-        Path dir = Platform.minecraftDir().resolve("crash-reports");
+        Path dir = InstanceIsolation.gameDir(lastPrepareId).resolve("crash-reports");
         if (!Files.isDirectory(dir)) {
             return null;
         }
