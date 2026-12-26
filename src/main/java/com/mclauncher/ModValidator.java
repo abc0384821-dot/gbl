@@ -64,7 +64,7 @@ public final class ModValidator {
         // 只扫一次盘：ModStore.scan() 全量（含 .disabled 禁用态），供游戏管理页显示「已禁用」行；
         // 但运行期 Forge/Fabric 只加载 .jar，.jar.disabled 根本不会进游戏。所以校验层必须按
         // enabled() 收口出「当前真正会被加载的文件」，否则禁用模组会被当成启用模组误拦启动。
-        List<ModStore.Mod> allMods = ModStore.scan();
+        List<ModStore.Mod> allMods = ModStore.scan(gameId);   // 1.8.1：按实例 id 取 mods（隔离实例落版本目录）
         List<ModStore.Mod> enabled = new ArrayList<>();
         Set<String> enabledFiles = new HashSet<>();
         Map<String, List<String>> byModId = new HashMap<>();
