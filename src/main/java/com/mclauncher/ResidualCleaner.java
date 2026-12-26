@@ -38,9 +38,25 @@ public final class ResidualCleaner {
     private static List<Object[]> targets() {
         List<Object[]> out = new ArrayList<>();
         add(out, cleanQuietly(() -> GameScanner.versionsDir()), 1);
-        add(out, cleanQuietly(ModStore::modsDir), 1);
-        add(out, cleanQuietly(() -> ContentStore.dir(ContentStore.Kind.RESOURCEPACK)), 0);
-        add(out, cleanQuietly(() -> ContentStore.dir(ContentStore.Kind.SHADER)), 0);
+        // 全局目录显式取 .minecraft（后台清理线程不读 active()：活动实例可能是隔离实例）
+        add(out, cleanQuietly(() -> Platform.minecraftDir().resolve("mods")), 1);
+        add(out, cleanQuietly(() -> Platform.minecraftDir().resolve("resourcepacks")), 0);
+        add(out, cleanQuietly(() -> Platform.minecraftDir().resolve("shaderpacks")), 0);
+        // 1.8.1：隔离实例的 mods / resourcepacks / shaderpacks 落在 versions/<id>/ 下，一并纳入残段扫描
+        try {
+            for (GameEntry g : GameScanner.scan()) {
+                String id = g.id();
+                if (id == null || !InstanceIsolation.isIsolated(id)) {
+                    continue;
+                }
+                Path inst = InstanceIsolation.gameDir(id);
+                add(out, inst.resolve("mods"), 0);
+                add(out, inst.resolve("resourcepacks"), 0);
+                add(out, inst.resolve("shaderpacks"), 0);
+            }
+        } catch (RuntimeException ex) {
+            System.err.println("[residual] 枚举隔离实例失败（跳过）: " + ex);
+        }
         return out;
     }
 
