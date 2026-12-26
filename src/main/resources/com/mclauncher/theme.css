@@ -651,32 +651,31 @@
 
 /* ------------------------------------------------------------- 分组药丸按钮 */
 .seg-btn {
-    -fx-background-color: #ffffff;
-    -fx-background-radius: 10;
-    -fx-border-color: #e6eaf1;
-    -fx-border-width: 1;
-    -fx-border-radius: 10;
+    -fx-background-color: transparent;
+    -fx-background-insets: 0;
+    -fx-background-radius: 999;
+    -fx-border-color: transparent;
+    -fx-border-width: 0;
+    -fx-border-radius: 999;
     -fx-cursor: hand;
 }
 
 .seg-btn:hover {
-    -fx-background-color: #fbfcfe;
-    -fx-border-color: #cfd7e3;
+    -fx-background-color: transparent;
 }
 
 .seg-btn.selected {
-    -fx-background-color: #e7f6ec;
-    -fx-border-color: #a9dcbc;
+    -fx-background-color: transparent;
 }
 
 .seg-btn-label {
-    -fx-text-fill: #667085;
+    -fx-text-fill: #475467;
     -fx-font-size: 12.5px;
-    -fx-font-weight: 500;
+    -fx-font-weight: 600;
 }
 
 .seg-btn.selected .seg-btn-label {
-    -fx-text-fill: #237a44;
+    -fx-text-fill: #ffffff;
     -fx-font-weight: bold;
 }
 
@@ -869,32 +868,31 @@
 }
 
 .tab-btn {
-    -fx-background-color: #ffffff;
-    -fx-background-radius: 10;
-    -fx-border-color: #e6eaf1;
-    -fx-border-radius: 10;
-    -fx-border-width: 1;
+    -fx-background-color: transparent;
+    -fx-background-insets: 0;
+    -fx-background-radius: 999;
+    -fx-border-color: transparent;
+    -fx-border-width: 0;
+    -fx-border-radius: 999;
     -fx-cursor: hand;
 }
 
 .tab-btn:hover {
-    -fx-background-color: #fbfcfe;
-    -fx-border-color: #cfd7e3;
+    -fx-background-color: transparent;
 }
 
 .tab-btn.selected {
-    -fx-background-color: #e7f6ec;
-    -fx-border-color: #a9dcbc;
+    -fx-background-color: transparent;
 }
 
 .tab-btn-label {
-    -fx-text-fill: #667085;
+    -fx-text-fill: #475467;
     -fx-font-size: 12.5px;
-    -fx-font-weight: 500;
+    -fx-font-weight: 600;
 }
 
 .tab-btn.selected .tab-btn-label {
-    -fx-text-fill: #237a44;
+    -fx-text-fill: #ffffff;
     -fx-font-weight: bold;
 }
 
@@ -1656,13 +1654,13 @@
     -fx-text-fill: #fda29b;
 }
 
-.dark .seg-btn,
+/* 1.8.1：.seg-btn 从合并选择器拆出（分段胶囊改由 .cap-bar 底座 + .cap-blob 画，见文末）；
+   下拉框仍保留深色底/描边，不受影响。 */
 .dark .setting-select {
     -fx-background-color: #141a22;
     -fx-border-color: #2f3946;
 }
 
-.dark .seg-btn:hover,
 .dark .setting-select:hover {
     -fx-background-color: #1c232d;
     -fx-border-color: #3d4858;
@@ -1699,16 +1697,16 @@
 }
 
 .dark .seg-btn.selected {
-    -fx-background-color: #17351f;
-    -fx-border-color: #2f6b41;
+    -fx-background-color: transparent;
+    -fx-border-color: transparent;
 }
 
 .dark .seg-btn-label {
-    -fx-text-fill: #a7b2c0;
+    -fx-text-fill: #b6c2d2;
 }
 
 .dark .seg-btn.selected .seg-btn-label {
-    -fx-text-fill: #7ee2a0;
+    -fx-text-fill: #ffffff;
 }
 
 /*
@@ -1769,26 +1767,25 @@
    「输入框底色 + 白字 + 灰占位符」，不显式反色的话深色下就是一块亮白条。 */
 
 .dark .tab-btn {
-    -fx-background-color: #141a22;
-    -fx-border-color: #2f3946;
+    -fx-background-color: transparent;
+    -fx-border-color: transparent;
 }
 
 .dark .tab-btn:hover {
-    -fx-background-color: #1c232d;
-    -fx-border-color: #3d4858;
+    -fx-background-color: transparent;
 }
 
 .dark .tab-btn.selected {
-    -fx-background-color: #17351f;
-    -fx-border-color: #2f6b41;
+    -fx-background-color: transparent;
+    -fx-border-color: transparent;
 }
 
 .dark .tab-btn-label {
-    -fx-text-fill: #a7b2c0;
+    -fx-text-fill: #b6c2d2;
 }
 
 .dark .tab-btn.selected .tab-btn-label {
-    -fx-text-fill: #7ee2a0;
+    -fx-text-fill: #ffffff;
 }
 
 .dark .filter-chip {
@@ -6123,3 +6120,88 @@
     -fx-border-width: 0 1 0 1;
     -fx-effect: dropshadow(gaussian, rgba(0, 0, 0, 0.52), 24, 0.16, 6, 0);
 }
+
+/* ==================================================================== 1.8.1 分段胶囊
+   底座（.cap-bar）＋ 实心主题色选中胶囊（.cap-blob，节点由 ui/CapsuleBar 逐帧 resizeRelocate）。
+   三类分段控件（.seg-btn / .tab-btn / .dlc-seg-btn）共用；类名与上方 1.7.x 的规则字面全部保留，
+   旧规则用 .cap-bar 前缀 + 更靠后的位置压掉（Qa177/178/179/180 逐字校验旧规则仍在，勿回改）。 */
+
+/* ---- 底座：圆角长条，让未选中项落在浅/深底板上 ---- */
+.cap-bar {
+    -fx-background-color: #eef1f5;
+    -fx-background-radius: 999;
+    -fx-padding: 3;
+    -fx-alignment: center-left;
+}
+.dark .cap-bar { -fx-background-color: #1e2836; }
+
+/* ---- 胶囊本体：锚点绿 #237a44 = ThemeColor.DEFAULT_ACCENT，
+        ThemeCss.mapGreens 会把它精确换成用户所选主题色，
+        深浅同色，与 .nav-blob / .dlc-seg-btn.selected 的既有口径一致。 ---- */
+.cap-blob {
+    -fx-background-color: #237a44;
+    -fx-background-radius: 999;
+    -fx-effect: null;
+}
+
+/* ---- 未选中 / 选中项：无底无描边（选中实心色由 .cap-blob 画；hover 也不再泛灰，
+        避免胶囊下面再出现一颗灰块） ---- */
+.cap-bar .seg-btn.selected,
+.cap-bar .tab-btn.selected,
+.cap-bar .dlc-seg-btn.selected,
+.cap-bar .seg-btn:hover,
+.cap-bar .tab-btn:hover,
+.cap-bar .dlc-seg-btn:hover,
+.cap-bar .dlc-seg-btn.selected:hover,
+.dark .cap-bar .dlc-seg-btn,
+.dark .cap-bar .dlc-seg-btn:hover,
+.dark .cap-bar .dlc-seg-btn.selected,
+.dark .cap-bar .dlc-seg-btn.selected:hover {
+    -fx-background-color: transparent;
+}
+.cap-bar .seg-btn:hover .seg-btn-label,
+.cap-bar .tab-btn:hover .tab-btn-label { -fx-text-fill: #344054; }
+.dark .cap-bar .seg-btn:hover .seg-btn-label,
+.dark .cap-bar .tab-btn:hover .tab-btn-label { -fx-text-fill: #eef2f7; }
+
+/* ---- 动画期：被胶囊罩住的项（含未选中）文字/图标翻白 ---- */
+.cap-bar .seg-btn.cap-swept .seg-btn-label,
+.cap-bar .tab-btn.cap-swept .tab-btn-label,
+.cap-bar .dlc-seg-btn.cap-swept .dlc-seg-text { -fx-text-fill: #ffffff; }
+.cap-bar .dlc-seg-btn.cap-swept .dlc-seg-icon { -fx-fill: #ffffff; }
+
+/* ---- 动画期：新选中项「胶囊还没到」前先压回未选中字色（否则白字浮在底座上跳一下） ---- */
+.cap-bar .seg-btn.cap-arming .seg-btn-label,
+.cap-bar .tab-btn.cap-arming .tab-btn-label,
+.cap-bar .dlc-seg-btn.cap-arming .dlc-seg-text { -fx-text-fill: #475467; }
+.dark .cap-bar .seg-btn.cap-arming .seg-btn-label,
+.dark .cap-bar .tab-btn.cap-arming .tab-btn-label { -fx-text-fill: #b6c2d2; }
+.dark .cap-bar .dlc-seg-btn.cap-arming .dlc-seg-text { -fx-text-fill: #eef2f7; }
+.cap-bar .dlc-seg-btn.cap-arming .dlc-seg-icon { -fx-fill: #667085; }
+.dark .cap-bar .dlc-seg-btn.cap-arming .dlc-seg-icon { -fx-fill: #b6c2d2; }
+
+/* ------------------------------------------------------------- 1.8.1 实例隔离三张选项卡片 */
+/* 浅色：配色口径照 .seg-btn / .seg-btn.selected，不引入新色值 */
+.iso-card {
+    -fx-background-color: #ffffff;
+    -fx-background-radius: 10;
+    -fx-border-color: #e6eaf1;
+    -fx-border-width: 1;
+    -fx-border-radius: 10;
+    -fx-cursor: hand;
+}
+.iso-card:hover { -fx-background-color: #fbfcfe; -fx-border-color: #cfd7e3; }
+.iso-card.selected { -fx-background-color: #e7f6ec; -fx-border-color: #a9dcbc; }
+.iso-card-title { -fx-text-fill: #101828; -fx-font-size: 13px; -fx-font-weight: 500; }
+.iso-card-hint { -fx-text-fill: #667085; -fx-font-size: 12px; }
+.iso-card.selected .iso-card-title { -fx-text-fill: #237a44; -fx-font-weight: bold; }
+.iso-card.selected .iso-card-hint { -fx-text-fill: #237a44; }
+
+/* 深色：与 .dark .seg-btn.selected 同一套绿系 */
+.dark .iso-card { -fx-background-color: #141a22; -fx-border-color: #2f3946; }
+.dark .iso-card:hover { -fx-background-color: #1c232d; -fx-border-color: #3d4858; }
+.dark .iso-card.selected { -fx-background-color: #17351f; -fx-border-color: #2f6b41; }
+.dark .iso-card-title { -fx-text-fill: #e9eef5; }
+.dark .iso-card-hint { -fx-text-fill: #a7b2c0; }
+.dark .iso-card.selected .iso-card-title { -fx-text-fill: #7ee2a0; }
+.dark .iso-card.selected .iso-card-hint { -fx-text-fill: #7ee2a0; }
