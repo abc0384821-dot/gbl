@@ -53,7 +53,9 @@ public final class SettingsStore {
      */
     public enum DownloadSource {
         OFFICIAL("官方"),
-        BMCLAPI("BMCLAPI 镜像");
+        BMCLAPI("BMCLAPI 镜像"),
+        // 1.8.1「自动选择」：必须追加在最后，OFFICIAL / BMCLAPI 的 ordinal 与老配置、老 UI 下标保持一致
+        AUTO("自动选择");
 
         private final String label;
 
@@ -63,6 +65,41 @@ public final class SettingsStore {
 
         public String label() {
             return label;
+        }
+
+        /** 1.8.1 生效值：AUTO 解析成官方 / BMCLAPI 里更快的那一路；其余原样返回。 */
+        public DownloadSource effective() {
+            return this == AUTO ? DownloadSourceResolver.effective() : this;
+        }
+    }
+
+    /**
+     * 1.8.1 实例隔离策略（版本隔离）：决定「新安装的实例」要不要自动开启隔离，见 {@link InstanceIsolation}。
+     *
+     * <p>只对新装实例生效，存量实例不做任何迁移——1.8 及更早的实例全部共用 {@code .minecraft}，
+     * 一刀切会让用户「打开游戏看不到自己的存档」。
+     */
+    public enum InstanceIsolation {
+        ALL("隔离所有实例", "为所有新安装的实例自动开启版本隔离"),
+        MODDED("隔离模组实例", "为可安装模组的实例自动开启版本隔离"),
+        NONE("不隔离实例", "不自动为新安装的实例开启版本隔离");
+
+        private final String label;
+        private final String hint;
+
+        InstanceIsolation(String label, String hint) {
+            this.label = label;
+            this.hint = hint;
+        }
+
+        /** 选项标题（设置页三张卡片的主文案）。 */
+        public String label() {
+            return label;
+        }
+
+        /** 选项副标（一句话说明这一档对什么生效）。 */
+        public String hint() {
+            return hint;
         }
     }
 
@@ -89,8 +126,17 @@ public final class SettingsStore {
     private final boolean closeToTray;
     /** 游戏列表里当前选中的那个游戏（文件夹 id）；null 表示没选。 */
     private final String currentGame;
-    /** 下载源。默认官方；切到 BMCLAPI 后 Mojang 域名走镜像、失败回落官方（见 {@link Mirror}）。 */
+    /**
+     * 1.8.1 用户选择的下载源（可以是 {@link DownloadSource#AUTO}）：落盘与设置页下拉显示读它。
+     */
+    private final DownloadSource downloadSourceSetting;
+    /**
+     * 1.8.1 生效下载源：只会是 OFFICIAL / BMCLAPI（AUTO 在构造期就解析掉了）。
+     * 服务层（{@link Mirror} 等）只读这个，切源即生效、不用重启。
+     */
     private final DownloadSource downloadSource;
+    /** 1.8.1 实例隔离策略：只对「新安装」的实例生效，存量实例原样不动（见 {@link InstanceIsolation}）。 */
+    private final InstanceIsolation instanceIsolation;
     /**
      * CurseForge API Key（用户可在设置页粘贴）。
      * 优先级低于本地 {@code ~/.gbl/curseforge.key} 文件、高于 {@link CurseForgeClient#DEFAULT_API_KEY} 内置兜底——
@@ -175,48 +221,55 @@ public final class SettingsStore {
     private static volatile SettingsStore instance;
 
     private SettingsStore(ThemeMode theme, boolean reduceMotion, boolean closeToTray,
-                          String currentGame, DownloadSource downloadSource,
-                          String cfApiKey, String javaPath, boolean configCorrupted,
-                          boolean launchOnBoot, boolean autoUpdate, int gameMemoryMb,
-                          boolean gameMemoryAuto, int maxConcurrentDownloads, boolean closeAfterLaunch,
-                          boolean buttonEffects, boolean autoDownloadJava,
-                          boolean turbo, boolean pipeline, boolean deferSounds) {
-        this(theme, reduceMotion, closeToTray, currentGame, downloadSource, cfApiKey, javaPath,
-                configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb, gameMemoryAuto,
-                maxConcurrentDownloads, closeAfterLaunch, buttonEffects, autoDownloadJava,
-                turbo, pipeline, deferSounds, 0, ProxyMode.AUTO, "");
-    }
-
-    /** 1.7 完整构造：在老 19 参基础上追加限速 / 代理三字段（老调用点走上面那个构造，自动取默认）。 */
-    private SettingsStore(ThemeMode theme, boolean reduceMotion, boolean closeToTray,
-                          String currentGame, DownloadSource downloadSource,
+                          String currentGame, DownloadSource downloadSourceSetting,
                           String cfApiKey, String javaPath, boolean configCorrupted,
                           boolean launchOnBoot, boolean autoUpdate, int gameMemoryMb,
                           boolean gameMemoryAuto, int maxConcurrentDownloads, boolean closeAfterLaunch,
                           boolean buttonEffects, boolean autoDownloadJava,
                           boolean turbo, boolean pipeline, boolean deferSounds,
-                          int speedLimitKbps, ProxyMode proxyMode, String proxyHostPort) {
-        this(theme, reduceMotion, closeToTray, currentGame, downloadSource, cfApiKey, javaPath,
+                          InstanceIsolation instanceIsolation) {
+        this(theme, reduceMotion, closeToTray, currentGame, downloadSourceSetting, cfApiKey, javaPath,
                 configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb, gameMemoryAuto,
                 maxConcurrentDownloads, closeAfterLaunch, buttonEffects, autoDownloadJava,
-                turbo, pipeline, deferSounds, speedLimitKbps, proxyMode, proxyHostPort, true);
+                turbo, pipeline, deferSounds, 0, ProxyMode.AUTO, "", instanceIsolation);
     }
 
-    /** 1.7.3 完整构造：在 1.7 的 22 参基础上追加自动切 GPU 开关。 */
+    /** 1.7 完整构造：在老 19 参基础上追加限速 / 代理三字段（老调用点走上面那个构造，自动取默认）。 */
     private SettingsStore(ThemeMode theme, boolean reduceMotion, boolean closeToTray,
-                          String currentGame, DownloadSource downloadSource,
+                          String currentGame, DownloadSource downloadSourceSetting,
                           String cfApiKey, String javaPath, boolean configCorrupted,
                           boolean launchOnBoot, boolean autoUpdate, int gameMemoryMb,
                           boolean gameMemoryAuto, int maxConcurrentDownloads, boolean closeAfterLaunch,
                           boolean buttonEffects, boolean autoDownloadJava,
                           boolean turbo, boolean pipeline, boolean deferSounds,
                           int speedLimitKbps, ProxyMode proxyMode, String proxyHostPort,
-                          boolean autoGpuSwitch) {
+                          InstanceIsolation instanceIsolation) {
+        this(theme, reduceMotion, closeToTray, currentGame, downloadSourceSetting, cfApiKey, javaPath,
+                configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb, gameMemoryAuto,
+                maxConcurrentDownloads, closeAfterLaunch, buttonEffects, autoDownloadJava,
+                turbo, pipeline, deferSounds, speedLimitKbps, proxyMode, proxyHostPort, true,
+                instanceIsolation);
+    }
+
+    /** 1.7.3 完整构造：在 1.7 的 22 参基础上追加自动切 GPU 开关。 */
+    private SettingsStore(ThemeMode theme, boolean reduceMotion, boolean closeToTray,
+                          String currentGame, DownloadSource downloadSourceSetting,
+                          String cfApiKey, String javaPath, boolean configCorrupted,
+                          boolean launchOnBoot, boolean autoUpdate, int gameMemoryMb,
+                          boolean gameMemoryAuto, int maxConcurrentDownloads, boolean closeAfterLaunch,
+                          boolean buttonEffects, boolean autoDownloadJava,
+                          boolean turbo, boolean pipeline, boolean deferSounds,
+                          int speedLimitKbps, ProxyMode proxyMode, String proxyHostPort,
+                          boolean autoGpuSwitch, InstanceIsolation instanceIsolation) {
         this.theme = theme;
         this.reduceMotion = reduceMotion;
         this.closeToTray = closeToTray;
         this.currentGame = currentGame;
-        this.downloadSource = downloadSource;
+        // 1.8.1：downloadSourceSetting = 用户选的（可含 AUTO）；downloadSource = 解析后的生效值
+        this.downloadSourceSetting = downloadSourceSetting == null
+                ? DownloadSource.OFFICIAL : downloadSourceSetting;
+        this.downloadSource = this.downloadSourceSetting.effective();
+        this.instanceIsolation = instanceIsolation == null ? InstanceIsolation.MODDED : instanceIsolation;
         this.cfApiKey = cfApiKey;
         this.javaPath = javaPath == null ? "" : javaPath;
         this.configCorrupted = configCorrupted;
@@ -245,16 +298,17 @@ public final class SettingsStore {
      * 也就不会出现「用户开了 pipeline，切个主题就被重置回默认」这种静默丢设置的问题。
      */
     private SettingsStore copy(ThemeMode theme, boolean reduceMotion, boolean closeToTray,
-                               String currentGame, DownloadSource downloadSource,
+                               String currentGame, DownloadSource downloadSourceSetting,
                                String cfApiKey, String javaPath, boolean configCorrupted,
                                boolean launchOnBoot, boolean autoUpdate, int gameMemoryMb,
                                boolean gameMemoryAuto, int maxConcurrentDownloads,
-                               boolean closeAfterLaunch, boolean buttonEffects, boolean autoDownloadJava) {
-        return new SettingsStore(theme, reduceMotion, closeToTray, currentGame, downloadSource,
+                               boolean closeAfterLaunch, boolean buttonEffects, boolean autoDownloadJava,
+                               InstanceIsolation instanceIsolation) {
+        return new SettingsStore(theme, reduceMotion, closeToTray, currentGame, downloadSourceSetting,
                 cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb,
                 gameMemoryAuto, maxConcurrentDownloads, closeAfterLaunch, buttonEffects,
                 autoDownloadJava, turbo, pipeline, deferSounds,
-                speedLimitKbps, proxyMode, proxyHostPort, autoGpuSwitch);
+                speedLimitKbps, proxyMode, proxyHostPort, autoGpuSwitch, instanceIsolation);
     }
 
     /**
@@ -283,37 +337,38 @@ public final class SettingsStore {
     /** 换音效闸门开关（1.6）。同值不换新实例。 */
     public SettingsStore withDeferSoundsWhilePlaying(boolean on) {
         return on == deferSounds ? this
-                : new SettingsStore(theme, reduceMotion, closeToTray, currentGame, downloadSource,
+                : new SettingsStore(theme, reduceMotion, closeToTray, currentGame, downloadSourceSetting,
                         cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb,
                         gameMemoryAuto, maxConcurrentDownloads, closeAfterLaunch, buttonEffects,
                         autoDownloadJava, turbo, pipeline, on, speedLimitKbps, proxyMode, proxyHostPort,
-                        autoGpuSwitch);
+                        autoGpuSwitch, instanceIsolation);
     }
 
     /** 换加速链路总闸。同值不换新实例（沿用 withXxx 的一贯口径）。 */
     public SettingsStore withTurbo(boolean on) {
         return on == turbo ? this
-                : new SettingsStore(theme, reduceMotion, closeToTray, currentGame, downloadSource,
+                : new SettingsStore(theme, reduceMotion, closeToTray, currentGame, downloadSourceSetting,
                         cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb,
                         gameMemoryAuto, maxConcurrentDownloads, closeAfterLaunch, buttonEffects,
                         autoDownloadJava, on, pipeline, deferSounds, speedLimitKbps, proxyMode, proxyHostPort,
-                        autoGpuSwitch);
+                        autoGpuSwitch, instanceIsolation);
     }
 
     /** 换流水线开关。同值不换新实例。 */
     public SettingsStore withPipeline(boolean on) {
         return on == pipeline ? this
-                : new SettingsStore(theme, reduceMotion, closeToTray, currentGame, downloadSource,
+                : new SettingsStore(theme, reduceMotion, closeToTray, currentGame, downloadSourceSetting,
                         cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb,
                         gameMemoryAuto, maxConcurrentDownloads, closeAfterLaunch, buttonEffects,
                         autoDownloadJava, turbo, on, deferSounds, speedLimitKbps, proxyMode, proxyHostPort,
-                        autoGpuSwitch);
+                        autoGpuSwitch, instanceIsolation);
     }
 
     /** 出厂设置：跟随系统 / 有动效 / 按钮特效开 / 关闭即退出 / 没选游戏 / 官方下载源 / 无 CF key / 不指定 Java。 */
     public static SettingsStore defaults() {
         return new SettingsStore(ThemeMode.SYSTEM, false, false, null, DownloadSource.OFFICIAL,
-                null, "", false, false, true, 2048, true, 4, false, true, true, true, false, true);
+                null, "", false, false, true, 2048, true, 4, false, true, true, true, false, true,
+                InstanceIsolation.MODDED);
     }
 
     /**
@@ -352,7 +407,7 @@ public final class SettingsStore {
         if (map == null) {
             return new SettingsStore(ThemeMode.SYSTEM, false, false, null,
                     DownloadSource.OFFICIAL, null, "", true, false, true, 2048, true, 4, false, true, true,
-                    true, false, true);
+                    true, false, true, InstanceIsolation.MODDED);
         }
         return new SettingsStore(
                 parseTheme(map.get("theme")),
@@ -377,7 +432,8 @@ public final class SettingsStore {
                 parseInt(map, "speedLimitKbps", 0),
                 parseProxyMode(map.get("proxyMode")),
                 parseStringDefaultEmpty(map, "proxyHostPort"),
-                parseBoolDefaultTrue(map, "autoGpuSwitch"));   // 1.7.3：老配置缺键默认开
+                parseBoolDefaultTrue(map, "autoGpuSwitch"),   // 1.7.3：老配置缺键默认开
+                parseInstanceIsolation(map.get("instanceIsolation")));   // 1.8.1：缺键 / 认不出 → 隔离模组实例
     }
 
     public ThemeMode theme() {
@@ -416,9 +472,9 @@ public final class SettingsStore {
     /** 换游戏内存分配模式（1.4.5）。同值返回 this，沿用 withCfApiKey 口径。 */
     public SettingsStore withGameMemoryAuto(boolean on) {
         return on == gameMemoryAuto ? this
-                : copy(theme, reduceMotion, closeToTray, currentGame, downloadSource,
+                : copy(theme, reduceMotion, closeToTray, currentGame, downloadSourceSetting,
                         cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb,
-                        on, maxConcurrentDownloads, closeAfterLaunch, buttonEffects, autoDownloadJava);
+                        on, maxConcurrentDownloads, closeAfterLaunch, buttonEffects, autoDownloadJava, instanceIsolation);
     }
 
     /** 同时下载的最大并发数。 */
@@ -450,9 +506,19 @@ public final class SettingsStore {
         return currentGame;
     }
 
-    /** 下载源：官方直连或 BMCLAPI 镜像。 */
+    /** 下载源（生效值）：官方直连或 BMCLAPI 镜像。AUTO 已在构造期解析掉，这里恒为二者的一个。 */
     public DownloadSource downloadSource() {
         return downloadSource;
+    }
+
+    /** 1.8.1 用户选择的下载源（可含 {@link DownloadSource#AUTO}）：设置页下拉显示 / 落盘 / 诊断用。 */
+    public DownloadSource downloadSourceSetting() {
+        return downloadSourceSetting;
+    }
+
+    /** 1.8.1 实例隔离策略（只对新装实例生效）。 */
+    public InstanceIsolation instanceIsolation() {
+        return instanceIsolation;
     }
 
     /** CurseForge API Key（设置页粘贴的）；null/空表示没配，由调用方回落到内置兜底 key。 */
@@ -510,9 +576,9 @@ public final class SettingsStore {
     /** 换自动下载 Java 开关（1.1.2）。同值不换新实例。 */
     public SettingsStore withAutoDownloadJava(boolean on) {
         return on == autoDownloadJava ? this
-                : copy(theme, reduceMotion, closeToTray, currentGame, downloadSource,
+                : copy(theme, reduceMotion, closeToTray, currentGame, downloadSourceSetting,
                         cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb, gameMemoryAuto,
-                        maxConcurrentDownloads, closeAfterLaunch, buttonEffects, on);
+                        maxConcurrentDownloads, closeAfterLaunch, buttonEffects, on, instanceIsolation);
     }
 
     /** 启动游戏自动切高性能 GPU 开关（1.7.3）：默认开。同值不换新实例。 */
@@ -523,64 +589,64 @@ public final class SettingsStore {
     /** 换启动游戏自动切高性能 GPU 开关（1.7.3）。 */
     public SettingsStore withAutoGpuSwitch(boolean on) {
         return on == autoGpuSwitch ? this
-                : new SettingsStore(theme, reduceMotion, closeToTray, currentGame, downloadSource,
+                : new SettingsStore(theme, reduceMotion, closeToTray, currentGame, downloadSourceSetting,
                         cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb,
                         gameMemoryAuto, maxConcurrentDownloads, closeAfterLaunch, buttonEffects,
                         autoDownloadJava, turbo, pipeline, deferSounds, speedLimitKbps, proxyMode,
-                        proxyHostPort, on);
+                        proxyHostPort, on, instanceIsolation);
     }
 
     public SettingsStore withTheme(ThemeMode mode) {
-        return copy(mode, reduceMotion, closeToTray, currentGame, downloadSource,
+        return copy(mode, reduceMotion, closeToTray, currentGame, downloadSourceSetting,
                 cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb, gameMemoryAuto,
-                maxConcurrentDownloads, closeAfterLaunch, buttonEffects, autoDownloadJava);
+                maxConcurrentDownloads, closeAfterLaunch, buttonEffects, autoDownloadJava, instanceIsolation);
     }
 
     public SettingsStore withReduceMotion(boolean on) {
-        return copy(theme, on, closeToTray, currentGame, downloadSource,
+        return copy(theme, on, closeToTray, currentGame, downloadSourceSetting,
                 cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb, gameMemoryAuto,
-                maxConcurrentDownloads, closeAfterLaunch, buttonEffects, autoDownloadJava);
+                maxConcurrentDownloads, closeAfterLaunch, buttonEffects, autoDownloadJava, instanceIsolation);
     }
 
     public SettingsStore withCloseToTray(boolean on) {
-        return copy(theme, reduceMotion, on, currentGame, downloadSource,
+        return copy(theme, reduceMotion, on, currentGame, downloadSourceSetting,
                 cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb, gameMemoryAuto,
-                maxConcurrentDownloads, closeAfterLaunch, buttonEffects, autoDownloadJava);
+                maxConcurrentDownloads, closeAfterLaunch, buttonEffects, autoDownloadJava, instanceIsolation);
     }
 
     /** 换开机自启开关（0.9.6）。 */
     public SettingsStore withLaunchOnBoot(boolean v) {
-        return copy(theme, reduceMotion, closeToTray, currentGame, downloadSource,
+        return copy(theme, reduceMotion, closeToTray, currentGame, downloadSourceSetting,
                 cfApiKey, javaPath, configCorrupted, v, autoUpdate, gameMemoryMb, gameMemoryAuto,
-                maxConcurrentDownloads, closeAfterLaunch, buttonEffects, autoDownloadJava);
+                maxConcurrentDownloads, closeAfterLaunch, buttonEffects, autoDownloadJava, instanceIsolation);
     }
 
     /** 换自动更新总开关（0.9.6）。 */
     public SettingsStore withAutoUpdate(boolean v) {
-        return copy(theme, reduceMotion, closeToTray, currentGame, downloadSource,
+        return copy(theme, reduceMotion, closeToTray, currentGame, downloadSourceSetting,
                 cfApiKey, javaPath, configCorrupted, launchOnBoot, v, gameMemoryMb,
-                gameMemoryAuto, maxConcurrentDownloads, closeAfterLaunch, buttonEffects, autoDownloadJava);
+                gameMemoryAuto, maxConcurrentDownloads, closeAfterLaunch, buttonEffects, autoDownloadJava, instanceIsolation);
     }
 
     /** 换游戏最大内存（MB）（0.9.6）。 */
     public SettingsStore withGameMemoryMb(int v) {
-        return copy(theme, reduceMotion, closeToTray, currentGame, downloadSource,
+        return copy(theme, reduceMotion, closeToTray, currentGame, downloadSourceSetting,
                 cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, v,
-                gameMemoryAuto, maxConcurrentDownloads, closeAfterLaunch, buttonEffects, autoDownloadJava);
+                gameMemoryAuto, maxConcurrentDownloads, closeAfterLaunch, buttonEffects, autoDownloadJava, instanceIsolation);
     }
 
     /** 换同时下载最大并发数（0.9.6）。 */
     public SettingsStore withMaxConcurrentDownloads(int v) {
-        return copy(theme, reduceMotion, closeToTray, currentGame, downloadSource,
+        return copy(theme, reduceMotion, closeToTray, currentGame, downloadSourceSetting,
                 cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb, gameMemoryAuto,
-                v, closeAfterLaunch, buttonEffects, autoDownloadJava);
+                v, closeAfterLaunch, buttonEffects, autoDownloadJava, instanceIsolation);
     }
 
     /** 换启动游戏后是否关闭启动器（0.9.6）。 */
     public SettingsStore withCloseAfterLaunch(boolean v) {
-        return copy(theme, reduceMotion, closeToTray, currentGame, downloadSource,
+        return copy(theme, reduceMotion, closeToTray, currentGame, downloadSourceSetting,
                 cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb, gameMemoryAuto,
-                maxConcurrentDownloads, v, buttonEffects, autoDownloadJava);
+                maxConcurrentDownloads, v, buttonEffects, autoDownloadJava, instanceIsolation);
     }
 
     /**
@@ -590,18 +656,18 @@ public final class SettingsStore {
      * 数据=减少动效」的历史坑不同，这里开关和数据说的是同一件事。
      */
     public SettingsStore withButtonEffects(boolean v) {
-        return copy(theme, reduceMotion, closeToTray, currentGame, downloadSource,
+        return copy(theme, reduceMotion, closeToTray, currentGame, downloadSourceSetting,
                 cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb, gameMemoryAuto,
-                maxConcurrentDownloads, closeAfterLaunch, v, autoDownloadJava);
+                maxConcurrentDownloads, closeAfterLaunch, v, autoDownloadJava, instanceIsolation);
     }
 
     /** 换 CurseForge API Key（设置页粘贴）。同值不换新实例。 */
     public SettingsStore withCfApiKey(String key) {
         String trimmed = (key == null || key.isBlank()) ? null : key.trim();
         return java.util.Objects.equals(trimmed, cfApiKey) ? this
-                : copy(theme, reduceMotion, closeToTray, currentGame, downloadSource,
+                : copy(theme, reduceMotion, closeToTray, currentGame, downloadSourceSetting,
                         trimmed, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb, gameMemoryAuto,
-                        maxConcurrentDownloads, closeAfterLaunch, buttonEffects, autoDownloadJava);
+                        maxConcurrentDownloads, closeAfterLaunch, buttonEffects, autoDownloadJava, instanceIsolation);
     }
 
     /** 换当前游戏。传 null / 空串表示「取消选中」。 */
@@ -609,18 +675,27 @@ public final class SettingsStore {
         String trimmed = (gameId == null || gameId.isBlank()) ? null : gameId;
         // 值没变就返回自己：界面拿它去跑「要不要写盘」，同值不写能省掉一次无意义的落盘
         return java.util.Objects.equals(trimmed, currentGame) ? this
-                : copy(theme, reduceMotion, closeToTray, trimmed, downloadSource,
+                : copy(theme, reduceMotion, closeToTray, trimmed, downloadSourceSetting,
                         cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb, gameMemoryAuto,
-                        maxConcurrentDownloads, closeAfterLaunch, buttonEffects, autoDownloadJava);
+                        maxConcurrentDownloads, closeAfterLaunch, buttonEffects, autoDownloadJava, instanceIsolation);
     }
 
-    /** 换下载源。传 null 按官方兜；同值不换新实例（同 {@link #withCurrentGame} 的口径）。 */
+    /** 换下载源（含 1.8.1 的 AUTO）。传 null 按官方兜；同值不换新实例（同 {@link #withCurrentGame} 的口径）。 */
     public SettingsStore withDownloadSource(DownloadSource source) {
         DownloadSource want = source == null ? DownloadSource.OFFICIAL : source;
-        return want == downloadSource ? this
+        return want == downloadSourceSetting ? this
                 : copy(theme, reduceMotion, closeToTray, currentGame, want,
                         cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb, gameMemoryAuto,
-                        maxConcurrentDownloads, closeAfterLaunch, buttonEffects, autoDownloadJava);
+                        maxConcurrentDownloads, closeAfterLaunch, buttonEffects, autoDownloadJava, instanceIsolation);
+    }
+
+    /** 换实例隔离策略（1.8.1）。传 null 按默认「隔离模组实例」兜；同值不换新实例。 */
+    public SettingsStore withInstanceIsolation(InstanceIsolation v) {
+        InstanceIsolation want = v == null ? InstanceIsolation.MODDED : v;
+        return want == instanceIsolation ? this
+                : copy(theme, reduceMotion, closeToTray, currentGame, downloadSourceSetting,
+                        cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb, gameMemoryAuto,
+                        maxConcurrentDownloads, closeAfterLaunch, buttonEffects, autoDownloadJava, want);
     }
 
     /**
@@ -630,9 +705,9 @@ public final class SettingsStore {
     public SettingsStore withJavaPath(String path) {
         String want = (path == null || path.isBlank()) ? "" : path.trim();
         return java.util.Objects.equals(want, javaPath) ? this
-                : copy(theme, reduceMotion, closeToTray, currentGame, downloadSource,
+                : copy(theme, reduceMotion, closeToTray, currentGame, downloadSourceSetting,
                         cfApiKey, want, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb, gameMemoryAuto,
-                        maxConcurrentDownloads, closeAfterLaunch, buttonEffects, autoDownloadJava);
+                        maxConcurrentDownloads, closeAfterLaunch, buttonEffects, autoDownloadJava, instanceIsolation);
     }
 
     /** 1.7 下载中心：下载限速 KB/s，0 = 不限速。 */
@@ -644,11 +719,11 @@ public final class SettingsStore {
     public SettingsStore withSpeedLimitKbps(int kbps) {
         int v = Math.max(0, kbps);
         return v == speedLimitKbps ? this
-                : new SettingsStore(theme, reduceMotion, closeToTray, currentGame, downloadSource,
+                : new SettingsStore(theme, reduceMotion, closeToTray, currentGame, downloadSourceSetting,
                         cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb,
                         gameMemoryAuto, maxConcurrentDownloads, closeAfterLaunch, buttonEffects,
                         autoDownloadJava, turbo, pipeline, deferSounds, v, proxyMode, proxyHostPort,
-                        autoGpuSwitch);
+                        autoGpuSwitch, instanceIsolation);
     }
 
     /** 1.7 下载中心：代理模式。 */
@@ -665,22 +740,22 @@ public final class SettingsStore {
     public SettingsStore withProxyMode(ProxyMode mode) {
         ProxyMode want = mode == null ? ProxyMode.AUTO : mode;
         return want == proxyMode ? this
-                : new SettingsStore(theme, reduceMotion, closeToTray, currentGame, downloadSource,
+                : new SettingsStore(theme, reduceMotion, closeToTray, currentGame, downloadSourceSetting,
                         cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb,
                         gameMemoryAuto, maxConcurrentDownloads, closeAfterLaunch, buttonEffects,
                         autoDownloadJava, turbo, pipeline, deferSounds, speedLimitKbps, want,
-                        proxyHostPort, autoGpuSwitch);
+                        proxyHostPort, autoGpuSwitch, instanceIsolation);
     }
 
     /** 1.7 下载中心：换手动代理地址（null / 空白 → 清空）。同值不换新实例。 */
     public SettingsStore withProxyHostPort(String hostPort) {
         String want = hostPort == null ? "" : hostPort.trim();
         return want.equals(proxyHostPort) ? this
-                : new SettingsStore(theme, reduceMotion, closeToTray, currentGame, downloadSource,
+                : new SettingsStore(theme, reduceMotion, closeToTray, currentGame, downloadSourceSetting,
                         cfApiKey, javaPath, configCorrupted, launchOnBoot, autoUpdate, gameMemoryMb,
                         gameMemoryAuto, maxConcurrentDownloads, closeAfterLaunch, buttonEffects,
                         autoDownloadJava, turbo, pipeline, deferSounds, speedLimitKbps, proxyMode,
-                        want, autoGpuSwitch);
+                        want, autoGpuSwitch, instanceIsolation);
     }
 
     /**
@@ -696,7 +771,7 @@ public final class SettingsStore {
         map.put("reduceMotion", reduceMotion);
         map.put("closeToTray", closeToTray);
         map.put("currentGame", currentGame);
-        map.put("downloadSource", downloadSource.name());
+        map.put("downloadSource", downloadSourceSetting.name());   // 1.8.1：落盘用户选的那档（可含 AUTO）
         map.put("cfApiKey", cfApiKey);
         map.put("javaPath", javaPath);
         map.put("launchOnBoot", launchOnBoot);
@@ -715,6 +790,7 @@ public final class SettingsStore {
         map.put("speedLimitKbps", speedLimitKbps);   // 1.7：0 = 不限速
         map.put("proxyMode", proxyMode.name());
         map.put("proxyHostPort", proxyHostPort);
+        map.put("instanceIsolation", instanceIsolation.name());   // 1.8.1：只对新装实例生效
         String text = Json.write(map);
         Path dir = FILE.toAbsolutePath().getParent();
         try {
@@ -833,6 +909,23 @@ public final class SettingsStore {
             }
         }
         return DownloadSource.OFFICIAL;
+    }
+
+    /**
+     * 1.8.1 实例隔离策略：**缺键 / 认不出 → MODDED**（与产品默认的选中态一致）。
+     *
+     * <p>与其它字段「缺键 false」的口径不同，这里缺键要落到默认档，否则新用户和老用户
+     * 看到的是两套行为；「恢复默认」走 {@code defaults()}，两者取同一个常量。
+     */
+    private static InstanceIsolation parseInstanceIsolation(Object raw) {
+        if (raw instanceof String s) {
+            try {
+                return InstanceIsolation.valueOf(s.trim().toUpperCase(Locale.ROOT));
+            } catch (IllegalArgumentException ignored) {
+                // 认不出来按默认档：不为一个枚举把整份配置降级
+            }
+        }
+        return InstanceIsolation.MODDED;
     }
 
     /** 读一份顶层 JSON 对象；读不到或不是对象就返回 null（调用方降级默认值）。 */
