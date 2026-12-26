@@ -13,10 +13,10 @@ import java.nio.file.Path;
 public class LauncherApp extends Application {
 
     /** 版本号。界面状态栏与打包脚本的 APP_VERSION 都以此为准，改版本只改这一处。 */
-    public static final String VERSION = "1.8";
+    public static final String VERSION = "1.8.1";
 
     /** 构建批次号。用于自动更新判断新旧，用户无需关心。 */
-    public static final String BUILD = "1.8";
+    public static final String BUILD = "1.8.1";
 
     /** 界面展示版本号：带 v 前缀的完整版本号（如 v1.0.1），窗口标题与状态栏都用它。 */
     public static final String DISPLAY_VERSION = "v" + VERSION;
@@ -625,6 +625,10 @@ public class LauncherApp extends Application {
     /** 1.8 新增：房间票券联机页·胶囊动画不掉帧·JavaFX25·整包百兆内 */
     public static final String FP_1_8 = "GBL 1.8 房间票券联机页·胶囊动画不掉帧·JavaFX25·整包百兆内";
     static { System.err.println("[app] " + FP_1_8); }
+
+    /** 1.8.1 指纹：实例隔离策略·按钮涟漪全取消·胶囊分段控件拉伸动画·自动选择下载源·托盘图标 64 · 托盘 64 图标 */
+    public static final String FP_1_8_1 = "GBL 1.8.1 实例隔离三档·涟漪全取消·胶囊分段拉伸动画·自动选择下载源·托盘图标64";
+    static { System.err.println("[app] " + FP_1_8_1); }
 
     private static final double MIN_WIDTH = 680;
     private static final double MIN_HEIGHT = 460;
