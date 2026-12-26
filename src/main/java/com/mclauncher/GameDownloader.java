@@ -1339,6 +1339,8 @@ public final class GameDownloader {
         }
         job.state = State.DONE;
         finish(job, GameScanner.versionsDir().resolve(job.id), null, "");
+        // 1.8.1：新装实例落盘完成，按当前隔离策略决定是否打标记（已装好的短路分支不挂）
+        InstanceIsolation.applyPolicyForNewInstance(job.id);
     }
 
     /** 文件大小；不存在 / 读不到给 -1。 */
