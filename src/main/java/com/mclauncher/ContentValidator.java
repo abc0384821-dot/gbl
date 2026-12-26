@@ -45,7 +45,8 @@ public final class ContentValidator {
         if (gameId == null) {
             return problems;
         }
-        Path mc = Platform.minecraftDir();
+        // 1.8.1：实例根按隔离状态取（隔离 → versions/<id>），下面的 packs/saves/mods 自动跟进
+        Path mc = InstanceIsolation.gameDir(gameId);
         String currentMc = gameMcVersion(gameId);
         String currentSeries = mcSeries(currentMc);
 
