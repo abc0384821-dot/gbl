@@ -358,6 +358,8 @@ public final class LoaderInstaller {
             // 删不掉就留着，下次写同名覆盖
         }
         stage(listener, type.label() + " " + loaderVersion + " 安装完成");
+        // 1.8.1：Forge/NeoForge 生成的是新派生实例，按当前隔离策略决定是否打标记
+        InstanceIsolation.applyPolicyForNewInstance(resolved);
         return resolved;
     }
 
@@ -483,6 +485,8 @@ public final class LoaderInstaller {
             }
         }
         stage(listener, "OptiFine " + loaderVersion + " 安装完成（独立版本 " + resolved + "）");
+        // 1.8.1：OptiFine 生成的也是新派生实例，按当前隔离策略决定是否打标记
+        InstanceIsolation.applyPolicyForNewInstance(resolved);
         return resolved;
     }
 
