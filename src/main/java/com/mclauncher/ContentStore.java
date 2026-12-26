@@ -63,11 +63,16 @@ public final class ContentStore {
 
     /** {@code .minecraft/<对应目录>}；目录还没建出来就返回不存在的路径，由调用方判断。 */
     public static Path dir(Kind kind) {
-        Path mc = Platform.minecraftDir();
+        return dir(InstanceIsolation.active(), kind);
+    }
+
+    /** 1.8.1 按实例 id 取内容目录：隔离实例 → {@code versions/<id>/<目录>}，未隔离 → 全局 {@code .minecraft/<目录>}。 */
+    public static Path dir(String id, Kind kind) {
+        Path root = InstanceIsolation.gameDir(id);
         return switch (kind) {
-            case RESOURCEPACK -> mc.resolve("resourcepacks");
-            case SHADER -> mc.resolve("shaderpacks");
-            case WORLD -> mc.resolve("saves");
+            case RESOURCEPACK -> root.resolve("resourcepacks");
+            case SHADER -> root.resolve("shaderpacks");
+            case WORLD -> root.resolve("saves");
         };
     }
 
@@ -81,8 +86,13 @@ public final class ContentStore {
      * 按文件名稳定排序，界面刷新不会乱跳。
      */
     public static List<Item> scan(Kind kind) {
+        return scan(InstanceIsolation.active(), kind);
+    }
+
+    /** 1.8.1 按实例 id 扫对应内容目录（后台任务显式传 id，不读全局 active）。 */
+    public static List<Item> scan(String id, Kind kind) {
         List<Item> out = new ArrayList<>();
-        Path root = dir(kind);
+        Path root = dir(id, kind);
         if (!Files.isDirectory(root)) {
             return out;
         }
@@ -169,11 +179,15 @@ public final class ContentStore {
 
     /** path 是否落在 {@code saves} 目录下（世界项）。 */
     private static boolean isWorld(Path path) {
+        return isWorld(InstanceIsolation.active(), path);
+    }
+
+    private static boolean isWorld(String id, Path path) {
         if (path == null) {
             return false;
         }
         return path.toAbsolutePath().normalize()
-                .startsWith(dir(Kind.WORLD).toAbsolutePath().normalize());
+                .startsWith(dir(id, Kind.WORLD).toAbsolutePath().normalize());
     }
 
     // ------------------------------------------------------------------ 安装（资源包 / 光影）
@@ -185,6 +199,11 @@ public final class ContentStore {
      * 先写同目录临时 {@code .part} 再原子 rename，失败清掉临时文件。返回落盘 Path。
      */
     public static Path installFile(Kind kind, String fileName, byte[] bytes) throws IOException {
+        return installFile(InstanceIsolation.active(), kind, fileName, bytes);
+    }
+
+    /** 1.8.1 按实例 id 落盘（资源包 / 光影）。 */
+    public static Path installFile(String id, Kind kind, String fileName, byte[] bytes) throws IOException {
         if (kind == Kind.WORLD) {
             throw new IllegalArgumentException("世界是目录，请用 installWorld 安装");
         }
@@ -192,7 +211,7 @@ public final class ContentStore {
             throw new IllegalArgumentException("文件内容为空");
         }
         String name = sanitizeName(fileName);
-        Path root = dir(kind).toAbsolutePath().normalize();
+        Path root = dir(id, kind).toAbsolutePath().normalize();
         Files.createDirectories(root);
         Path target = root.resolve(name).normalize();
         if (!target.startsWith(root)) {
@@ -226,8 +245,13 @@ public final class ContentStore {
      * worldName 同样净化，返回世界目录 Path。
      */
     public static Path installWorld(String worldName, byte[] zipBytes) throws IOException {
+        return installWorld(InstanceIsolation.active(), worldName, zipBytes);
+    }
+
+    /** 1.8.1 按实例 id 安装世界 → 该实例根下 {@code saves/<worldName>/}。 */
+    public static Path installWorld(String id, String worldName, byte[] zipBytes) throws IOException {
         String safe = sanitizeName(worldName);
-        Path saves = dir(Kind.WORLD).toAbsolutePath().normalize();
+        Path saves = dir(id, Kind.WORLD).toAbsolutePath().normalize();
         Files.createDirectories(saves);
         Path finalDir = saves.resolve(safe).normalize();
         if (!finalDir.startsWith(saves)) {
