@@ -73,6 +73,12 @@ public final class TraySupport {
     /** resources 里现成的 0.9.5 原件位图尺寸（升序），供按托盘尺寸挑帧。 */
     private static final int[] RESOURCE_SIZES = {24, 32, 64, 256};
 
+    /** 1.8.1：托盘图标最小边长。JDK25 的 getTrayIconSize() 恒返 16，按 16 取帧只会拿到最小原件再被系统放大糊掉。 */
+    private static final int TRAY_ICON_MIN = 64;
+
+    /** 1.8.1：托盘图标最大边长，与原件 256 帧对齐，避免超出原件集合后无帧可取。 */
+    private static final int TRAY_ICON_MAX = 256;
+
     private TraySupport() {
     }
 
@@ -209,17 +215,25 @@ public final class TraySupport {
         TrayMenu.disposeAnchor();
     }
 
-    /** 系统托盘图标实际尺寸（取宽高较大者）；拿不到就按 32 兜底。 */
+    /**
+     * 系统托盘图标实际尺寸（取宽高较大者），并夹在 [{@link #TRAY_ICON_MIN}, {@link #TRAY_ICON_MAX}] 之间。
+     *
+     * <p>1.8.1 起托盘图标最小 64px：JDK25 的 {@code SystemTray.getTrayIconSize()} 恒返 16，
+     * 若照 16 去取帧，只能拿到被缩糊的位图再由系统放大。因此系统报不出来、或报出小于
+     * 64 的尺寸时，一律按 {@code TRAY_ICON_MIN} 处理（拿不到尺寸时同样按其兜底）；
+     * 报出的尺寸大于 64 则照用，封顶 {@code TRAY_ICON_MAX} 不超出原件帧集合。
+     */
     private static int trayIconSize() {
+        int sys = 0;
         try {
             Dimension d = SystemTray.getSystemTray().getTrayIconSize();
             if (d != null && d.width > 0 && d.height > 0) {
-                return Math.max(d.width, d.height);
+                sys = Math.max(d.width, d.height);
             }
         } catch (Throwable ignored) {
-            // 拿不到尺寸用兜底值
+            // 拿不到尺寸按 0 处理，下面夹到 TRAY_ICON_MIN
         }
-        return 32;
+        return Math.min(Math.max(TRAY_ICON_MIN, sys), TRAY_ICON_MAX);
     }
 
     /**
