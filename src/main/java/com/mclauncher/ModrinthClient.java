@@ -715,7 +715,7 @@ public final class ModrinthClient {
         if (file == null || file.url() == null || file.url().isBlank()) {
             throw new IOException("这个 Mod 文件没有下载地址，换一个版本试试");
         }
-        Path mods = ModStore.modsDir();
+        Path mods = ModStore.modsDir(versionId);   // 1.8.1：按目标实例落盘（后台线程不读 active）
         Files.createDirectories(mods);
         // 0.9.9：API 返回的 filename 先净化再拼路径，并守住「必须落在 mods 目录内」。
         Path target = mods.resolve(safeFileName(file.filename()));
