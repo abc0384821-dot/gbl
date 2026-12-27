@@ -222,7 +222,10 @@ public final class GameScanner {
     }
 
     private static void checkId(String id) throws IOException {
-        if (id == null || !VALID_ID.matcher(id).matches()) {
+        // 1.8.2：点号能过正则，但 "." / ".." 会 resolve 出 versions/ 或 .minecraft/ 根目录，
+        // 标记文件 / 改名 / 复制都会写错位置，这里直接当非法 id 挡住
+        if (id == null || !VALID_ID.matcher(id).matches()
+                || ".".equals(id) || "..".equals(id)) {
             throw new IOException("游戏名只能用字母、数字、点、下划线和连字符（1-64 个）");
         }
     }
