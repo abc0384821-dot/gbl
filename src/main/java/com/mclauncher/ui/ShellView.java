@@ -477,8 +477,12 @@ public final class ShellView implements UpdateController.UpdateUi {
     private Label autoMemHintLabel;
     private TextField concurrentDownloadsField;
     private ComboBox<String> downloadSourceSelect;
-    /** 1.8.1：设置页「实例隔离」三张候选卡片（refreshInstanceIsolationUi 回读选中态用）。 */
-    private List<Pane> isolationCards;
+    /** 1.8.2：设置页「实例隔离」下拉（与下载源同款 setting-select；1.8.1 的三张候选卡片已改为下拉）。 */
+    private ComboBox<String> isolationSelect;
+    /** 1.8.2：程序回读 / 回填 isolationSelect 选中项时压住 onAction，避免递归触发重算。 */
+    private boolean isolationUiSync;
+    /** 1.8.2：启动后按当前策略重算存量实例只触发一次（buildGamePage 末尾置位）。 */
+    private boolean isolationStartupDone;
 
     /** 0.9.7：设置页「出海线路」当前线路文字（重新测速后就地刷新，不重建整页）。 */
     private Label lineStatusLabel;
@@ -9060,6 +9064,11 @@ public final class ShellView implements UpdateController.UpdateUi {
         currentGameId = settings.currentGame();
         InstanceIsolation.setActive(currentGameId);   // 1.8.1：活动实例桥接（仅 FX 线程写）
         refreshGames();
+        // 1.8.2：启动后按当前策略对存量实例自动重算一次（只触发一次；后台线程跑，不卡启动）
+        if (!isolationStartupDone) {
+            isolationStartupDone = true;
+            runIsolationReconcile(settings.instanceIsolation());
+        }
         return scroll;
     }
 
@@ -9174,7 +9183,8 @@ public final class ShellView implements UpdateController.UpdateUi {
         more.setOnMouseClicked(e -> {
             // 别让这一下顺带把「设为当前游戏」也点了
             e.consume();
-            openGameMenu(game, more);
+            // 1.8.2：菜单弹在鼠标指针旁（不再钉在「…」按钮上）
+            openGameMenuAtPointer(game, e);
         });
         row.getChildren().add(more);
         if (game.type() != null) {
@@ -9184,7 +9194,7 @@ public final class ShellView implements UpdateController.UpdateUi {
         row.setOnMouseClicked(e -> {
             // 右键开菜单：菜单是临时的，跟「设为当前游戏」是两件事
             if (e.getButton() == MouseButton.SECONDARY) {
-                openGameMenu(game, row);
+                openGameMenuAtPointer(game, e);   // 1.8.2：弹在指针旁，不再钉在整行上
                 return;
             }
             setCurrentGame(game.id());
@@ -9353,8 +9363,8 @@ public final class ShellView implements UpdateController.UpdateUi {
         return layer;
     }
 
-    /** 弹在触发点旁边，越界往回收；离底太近就整个翻到上面去。 */
-    private void openGameMenu(GameEntry game, Node anchor) {
+    /** 把 4 个操作项 + 分隔线填进菜单体（1.8.2：旧版 {@link #openGameMenu} 与指针版共用）。 */
+    private void fillGameMenuItems(GameEntry game) {
         gameMenuBody.getChildren().setAll(
                 menuItem("查看游戏文件夹", false, () -> menuAction("open", game)),
                 menuItem("重命名", false, () -> menuAction("rename", game)),
@@ -9362,6 +9372,77 @@ public final class ShellView implements UpdateController.UpdateUi {
                 menuItem("删除游戏", true, () -> menuAction("remove", game)));
         // 分隔线插在「复制游戏」和「删除游戏」中间：不可逆的那个该跟常规操作隔开
         gameMenuBody.getChildren().add(2, menuSeparator());
+    }
+
+    /** 把菜单卡片摆到 layer 的 (x, y) 并亮出来（菜单体的父节点即卡片）。 */
+    private void placeGameMenu(double x, double y) {
+        Node card = gameMenuBody.getParent();
+        card.setLayoutX(x);
+        card.setLayoutY(y);
+        gameMenu.setVisible(true);
+    }
+
+    /**
+     * 1.8.2：在鼠标指针旁弹游戏行菜单（右键整行 / 点「…」都走这里）。
+     * 指针的场景坐标换算到菜单 layer 的本地坐标后交给 {@link #openGameMenuAtLocal}。
+     */
+    private void openGameMenuAtPointer(GameEntry game, MouseEvent e) {
+        if (gameMenu == null || e == null) {
+            return;
+        }
+        double sx = e.getSceneX();
+        double sy = e.getSceneY();
+        Point2D p = gameMenu.sceneToLocal(sx, sy);
+        if (p == null) {
+            return;
+        }
+        openGameMenuAtLocal(game, p.getX(), p.getY());
+    }
+
+    /**
+     * 1.8.2：按指针在菜单 layer 里的本地坐标 (px, py) 摆菜单：默认落在指针右下 (+2, +2)，
+     * 右 / 下越出内容区就翻到指针左 / 上侧，最后夹进内容区（{@code centerHost} 在 layer 里的矩形）
+     * 四边各留 12。
+     */
+    private void openGameMenuAtLocal(GameEntry game, double px, double py) {
+        fillGameMenuItems(game);
+        // 活动范围 = centerHost 在菜单 layer 里的矩形；拿不到 / 尚未布局就用初始窗口尺寸兜底
+        double minX = 0;
+        double minY = 0;
+        double maxX = INITIAL_WIDTH;
+        double maxY = INITIAL_HEIGHT;
+        if (centerHost != null) {
+            Bounds hb = gameMenu.sceneToLocal(centerHost.localToScene(centerHost.getLayoutBounds()));
+            if (hb != null && hb.getWidth() > 0 && hb.getHeight() > 0) {
+                minX = hb.getMinX();
+                minY = hb.getMinY();
+                maxX = hb.getMaxX();
+                maxY = hb.getMaxY();
+            }
+        }
+        double x = px + 2;
+        double y = py + 2;
+        if (x + MENU_W > maxX - 12) {
+            x = px - MENU_W - 2;
+        }
+        if (y + MENU_H > maxY - 12) {
+            y = py - MENU_H - 2;
+        }
+        double loX = minX + 12;
+        double hiX = Math.max(loX, maxX - 12 - MENU_W);
+        x = Math.max(loX, Math.min(x, hiX));
+        double loY = minY + 12;
+        double hiY = Math.max(loY, maxY - 12 - MENU_H);
+        y = Math.max(loY, Math.min(y, hiY));
+        placeGameMenu(x, y);
+    }
+
+    /**
+     * 弹在触发点旁边，越界往回收；离底太近就整个翻到上面去。
+     * 1.8.2：旧签名与旧定位公式原样保留（兼容 Qa131Probe 对 layoutX/Y 的断言）；新点击走指针版。
+     */
+    private void openGameMenu(GameEntry game, Node anchor) {
+        fillGameMenuItems(game);
 
         var at = anchor.localToScene(0.0, 0.0);
         double x = at.getX() + anchor.getLayoutBounds().getWidth() - MENU_W;
@@ -9374,10 +9455,7 @@ public final class ShellView implements UpdateController.UpdateUi {
         }
         // 1.3.1 修复轮：翻转后 y 仍可能为负（真机 -63），统一夹进 [12, roomH-MENU_H-12]
         y = Math.max(12, Math.min(y, roomH - MENU_H - 12));
-        Node card = gameMenuBody.getParent();
-        card.setLayoutX(x);
-        card.setLayoutY(y);
-        gameMenu.setVisible(true);
+        placeGameMenu(x, y);
     }
 
     private void closeGameMenu() {
@@ -19652,8 +19730,7 @@ public final class ShellView implements UpdateController.UpdateUi {
                         "下载用的线路，切换后立即生效。",
                         downloadSourceSelect()),
                 row("实例隔离",
-                        "新安装的游戏是否把存档 / 模组 / 配置放进各自的版本目录，"
-                                + "互不串档；已有的游戏不受影响。",
+                        "把每个游戏的存档 / 模组 / 配置放进各自的版本目录，互不串档；切换后对已有实例立即生效（旧数据会复制一份到各自目录）。",
                         instanceIsolationControl()),
                 row("清理缓存",
                         "清空封面缓存，不影响已下载的游戏。",
@@ -20634,47 +20711,107 @@ public final class ShellView implements UpdateController.UpdateUi {
         return box;
     }
 
-    /** 1.8.1 实例隔离三档：竖向三张可选卡片（标题 + 副标），选中态高亮；只影响新装实例。 */
+    /**
+     * 1.8.2 实例隔离三档：与下载源同款的下拉选择（setting-select）；切换后对存量实例立即生效。
+     *
+     * <p>顺序固定 ALL / MODDED / NONE，下标即 {@code ordinal()}。切换时先同步 publish——
+     * {@link #commitSettings()} 有 300ms 防抖，不先发布的话后台 reconcile 会读到旧策略；
+     * 再在后台线程按新策略重算，结果回 FX 线程刷新并按需 toast（见 {@link #runIsolationReconcile}）。
+     */
     private Node instanceIsolationControl() {
-        VBox box = new VBox(8);
-        box.setPrefWidth(320);
-        this.isolationCards = new ArrayList<>();
-        for (SettingsStore.InstanceIsolation opt : SettingsStore.InstanceIsolation.values()) {
-            Label title = new Label(opt.label());
-            title.getStyleClass().add("iso-card-title");
-            Label hint = new Label(opt.hint());
-            hint.getStyleClass().add("iso-card-hint");
-            hint.setWrapText(true);
-            VBox card = new VBox(2, title, hint);
-            card.getStyleClass().add("iso-card");
-            card.setPadding(new Insets(9, 12, 9, 12));
-            card.setCursor(Cursor.HAND);
-            card.setFocusTraversable(true);
-            card.setOnMouseClicked(e -> {
-                settings = settings.withInstanceIsolation(opt);
-                refreshInstanceIsolationUi();     // 先亮选中态，再走防抖落盘（同其它控件口径）
-                commitSettings();
-            });
-            isolationCards.add(card);
-            box.getChildren().add(card);
-        }
+        ComboBox<String> box = new ComboBox<>();
+        box.getStyleClass().add("setting-select");
+        box.setPrefWidth(240);
+        box.getItems().setAll(
+                java.util.Arrays.stream(SettingsStore.InstanceIsolation.values())
+                        .map(SettingsStore.InstanceIsolation::label)
+                        .toList());
+        box.getSelectionModel().select(settings.instanceIsolation().ordinal());
+        box.setOnAction(e -> {
+            if (isolationUiSync) {
+                return;
+            }
+            int idx = Math.max(0, Math.min(box.getSelectionModel().getSelectedIndex(),
+                    SettingsStore.InstanceIsolation.values().length - 1));
+            SettingsStore.InstanceIsolation opt = SettingsStore.InstanceIsolation.values()[idx];
+            settings = settings.withInstanceIsolation(opt);
+            SettingsStore.publish(settings);   // 必须同步发布：防抖 300ms 内后台 reconcile 要读到新策略
+            refreshInstanceIsolationUi();
+            commitSettings();
+            runIsolationReconcile(opt);
+        });
+        wireDarkPopup(box);   // 深色弹层补底，与主题 / 下载源下拉一致
+        this.isolationSelect = box;
         refreshInstanceIsolationUi();
         return box;
     }
 
-    /** 回读实例隔离三卡的选中态：按 settings.instanceIsolation() 给对应卡片挂 .selected。 */
+    /** 回读实例隔离下拉的选中项：按 settings.instanceIsolation().ordinal() 选中对应档（守卫 isolationUiSync）。 */
     private void refreshInstanceIsolationUi() {
-        if (isolationCards == null) {
+        if (isolationSelect == null) {
             return;
         }
-        SettingsStore.InstanceIsolation cur = settings.instanceIsolation();
-        for (int i = 0; i < isolationCards.size(); i++) {
-            Pane card = isolationCards.get(i);
-            card.getStyleClass().remove("selected");
-            if (i == cur.ordinal()) {
-                card.getStyleClass().add("selected");
-            }
+        isolationUiSync = true;
+        try {
+            isolationSelect.getSelectionModel().select(settings.instanceIsolation().ordinal());
+        } finally {
+            isolationUiSync = false;
         }
+    }
+
+    /**
+     * 1.8.2：按给定策略在后台重算全部已有实例的隔离状态（{@link InstanceIsolation#reconcileAll}）。
+     *
+     * <p>守护线程跑旧数据复制 + 补标记；完成后回 FX 线程刷新游戏列表 / 模组页 / 游戏管理页，
+     * 并按结果给一次 toast 摘要：本次新标记（含失败）与切到「不隔离」会提示；
+     * 全部已隔离等无变化情况保持安静，不刷屏。
+     */
+    private void runIsolationReconcile(SettingsStore.InstanceIsolation policy) {
+        Thread t = new Thread(() -> {
+            InstanceIsolation.ReconcileResult r;
+            try {
+                r = InstanceIsolation.reconcileAll(policy);
+            } catch (Throwable ex) {
+                System.err.println("[isolation] 重算实例隔离异常: " + ex);
+                r = null;
+            }
+            final InstanceIsolation.ReconcileResult res = r;
+            Platform.runLater(() -> {
+                try {
+                    refreshGames();
+                } catch (Throwable ex) {
+                    System.err.println("[isolation] 重算后刷新游戏列表失败: " + ex);
+                }
+                try {
+                    if (modGameBox != null) {
+                        refreshModCenter();
+                    }
+                } catch (Throwable ex) {
+                    System.err.println("[isolation] 重算后刷新模组页失败: " + ex);
+                }
+                try {
+                    scheduleGameManageRefresh();
+                } catch (Throwable ex) {
+                    System.err.println("[isolation] 重算后刷新游戏管理页失败: " + ex);
+                }
+                if (res == null) {
+                    toast("实例隔离检查失败");
+                    return;
+                }
+                if (res.marked() > 0) {
+                    toast("已为 " + res.marked() + " 个已有实例开启隔离（旧数据已复制到各自目录）");
+                }
+                if (res.failed() > 0) {
+                    toast(res.failed() + " 个实例没隔离成功（旧数据复制失败），已保持原样");
+                }
+                if (res.marked() == 0 && res.failed() == 0
+                        && policy == SettingsStore.InstanceIsolation.NONE) {
+                    toast("已切换为不隔离实例；已隔离的实例保持不变");
+                }
+            });
+        }, "gbl-isolation-reconcile");
+        t.setDaemon(true);
+        t.start();
     }
 
     /**
@@ -20938,7 +21075,7 @@ public final class ShellView implements UpdateController.UpdateUi {
         if (downloadSourceSelect != null) {
             downloadSourceSelect.getSelectionModel().select(settings.downloadSourceSetting().ordinal());
         }
-        refreshInstanceIsolationUi();   // 1.8.1：实例隔离三卡选中态（恢复默认后回到 MODDED）
+        refreshInstanceIsolationUi();   // 1.8.2：实例隔离下拉回读选中项（恢复默认后回到 MODDED）
         // 1.3.3：外观三块（背景药丸 / 两个色块 / 壁纸文件名）一并回读
         refreshAppearanceUi();
     }
@@ -21010,6 +21147,9 @@ public final class ShellView implements UpdateController.UpdateUi {
         // 运行时也要跟着复位：摘掉壁纸层/蒙版，并把运行时样式表撤干净
         applyAppearance(false);
         commitSettings();
+        // 1.8.2：恢复默认后立刻同步发布（不等 300ms 防抖），再按默认策略重算一次存量实例隔离
+        SettingsStore.publish(settings);
+        runIsolationReconcile(settings.instanceIsolation());
     }
 
     private Node buildSettingsDanger() {
