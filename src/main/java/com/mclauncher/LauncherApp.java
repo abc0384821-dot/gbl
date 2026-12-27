@@ -13,10 +13,10 @@ import java.nio.file.Path;
 public class LauncherApp extends Application {
 
     /** 版本号。界面状态栏与打包脚本的 APP_VERSION 都以此为准，改版本只改这一处。 */
-    public static final String VERSION = "1.8.1";
+    public static final String VERSION = "1.8.2";
 
     /** 构建批次号。用于自动更新判断新旧，用户无需关心。 */
-    public static final String BUILD = "1.8.1";
+    public static final String BUILD = "1.8.2";
 
     /** 界面展示版本号：带 v 前缀的完整版本号（如 v1.0.1），窗口标题与状态栏都用它。 */
     public static final String DISPLAY_VERSION = "v" + VERSION;
@@ -630,6 +630,10 @@ public class LauncherApp extends Application {
     public static final String FP_1_8_1 = "GBL 1.8.1 实例隔离三档·涟漪全取消·胶囊分段拉伸动画·自动选择下载源·托盘图标64";
     static { System.err.println("[app] " + FP_1_8_1); }
 
+    /** 1.8.2 新增：实例隔离存量生效·旧数据迁移·托盘按 DPI 清晰·菜单跟随指针·隔离改下拉·窗口图标清晰 */
+    public static final String FP_1_8_2 = "GBL 1.8.2 实例隔离存量生效·旧数据迁移·托盘按DPI清晰·菜单跟随指针·隔离改下拉·窗口图标清晰";
+    static { System.err.println("[app] " + FP_1_8_2); }
+
     private static final double MIN_WIDTH = 680;
     private static final double MIN_HEIGHT = 460;
 
@@ -733,6 +737,8 @@ public class LauncherApp extends Application {
         stage.initStyle(StageStyle.TRANSPARENT);
         // C4：系统窗口标题改中文文案（ShellView 自绘标题栏由 w1 改成同款，本文件不碰 ShellView）。
         stage.setTitle("GBL 启动器 " + DISPLAY_VERSION);
+        // 1.8.2：窗口 / 任务栏缩略图图标 —— show 之前挂多尺寸高清原帧（正常与 --silent 两条路径都经这里）
+        applyWindowIcons(stage);
         ShellView shell = new ShellView();
         stage.setScene(shell.createScene(stage));
         stage.setResizable(true);
@@ -762,6 +768,40 @@ public class LauncherApp extends Application {
         // 真正保证仍在 GameLauncher.prepare 的"启动过程中补"闭环；这里只是提前下好省等待。
         JavaPreparer.prewarmOnce();
         return shell;
+    }
+
+    /**
+     * 1.8.2：给主窗口挂多尺寸高清窗口图标（窗口图标 / 任务栏悬停缩略图不再用糊图）。
+     * 按 256 / 64 / 32 / 24 依次读 classpath 里同尺寸的 logo_N.png 原件位图加进 stage.getIcons()，
+     * 与托盘同源；JavaFX 按需挑原帧建对应尺寸 HICON。单张缺失 / 解码失败静默跳过，必须在
+     * stage.show() 之前调用；已挂过图标时幂等跳过。
+     */
+    private static void applyWindowIcons(Stage stage) {
+        if (stage == null) {
+            return;
+        }
+        try {
+            if (!stage.getIcons().isEmpty()) {
+                return;
+            }
+            for (int s : new int[] {256, 64, 32, 24}) {
+                try (java.io.InputStream in = LauncherApp.class.getResourceAsStream(
+                        "/com/mclauncher/logo_" + s + ".png")) {
+                    if (in == null) {
+                        continue;
+                    }
+                    javafx.scene.image.Image img = new javafx.scene.image.Image(in);
+                    if (img.isError() || !(img.getWidth() > 0) || !(img.getHeight() > 0)) {
+                        continue;
+                    }
+                    stage.getIcons().add(img);
+                } catch (Throwable ignored) {
+                    // 单张失败不影响其余尺寸
+                }
+            }
+        } catch (Throwable ignored) {
+            // 窗口图标只是锦上添花，任何异常都不该影响启动
+        }
     }
 
     /**
