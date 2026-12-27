@@ -20,8 +20,10 @@ import javafx.stage.StageStyle;
 /**
  * 托盘右键菜单：FX 自绘白底圆角卡片，独立 {@code Stage(StageStyle.TRANSPARENT)} + 透明 {@code Scene}。
  * 根节点直接复用主界面现成的 {@code .game-menu} / {@code .menu-item} / {@code .menu-label} /
- * {@code .menu-sep} 样式类（独立 Stage 不继承主 scene 的样式表，所以这里自行加载 theme.css；
- * 独立 Stage 没有 {@code .dark} 类，自动走浅色白底圆角卡片，正是需要的 WorkBuddy 风格）。
+ * {@code .menu-sep} 样式类（独立 Stage 不继承主 scene 的样式表，所以这里自行加载 theme.css）。
+ * 1.8.2 起每次 {@link #show(double, double)} 按 {@link GblMotion#isDarkActive()} 给 root（card 的祖先）
+ * 加/摘 {@code dark} 类，随主界面深浅模式切换；{@code show()} 的入参是指针的逻辑坐标（FX DIP），
+ * 菜单在指针旁弹出并按指针所在屏翻转折回。
  *
  * <p>菜单项全中文，不含任何用户个人化内容。悬停 / 圆角 / 投影 / 细分隔线全部靠复用现有 CSS 类。
  *
@@ -40,6 +42,9 @@ public final class TrayMenu {
 
     private static final double MENU_WIDTH = 220;
 
+    /** root 四周的透明 padding：给 .game-menu 的 dropshadow 投影留出显示空间，别被 Scene 裁掉。 */
+    private static final double SHADOW_PAD = 12;
+
     /** 0.9.7 指纹：托盘菜单不再占任务栏 + 去掉开机自启项。构建门禁扫常量池，勿改这串字。 */
     static final String FP_097_TRAY_MENU = "0.9.7 托盘菜单不占任务栏";
 
@@ -48,6 +53,12 @@ public final class TrayMenu {
 
     private final Stage stage;
 
+    /** 根节点（card 的祖先）：深色选择器 .dark .game-menu 要挂在这一层，也是尺寸预估的依据。 */
+    private final StackPane root;
+
+    /** 菜单卡片：复用主界面 .game-menu 样式。 */
+    private final VBox card;
+
     /**
      * @param onOpen 「打开 GBL 主窗口」的动作（由 TraySupport 转发当前回调，不会锁死）
      * @param onQuit 「退出 GBL」的动作（由 TraySupport 负责先摘托盘图标再退出）
@@ -55,7 +66,7 @@ public final class TrayMenu {
     public TrayMenu(Runnable onOpen, Runnable onQuit) {
         System.err.println("[tray] " + FP_097_TRAY_MENU);
 
-        VBox card = new VBox(2);
+        card = new VBox(2);
         card.getStyleClass().add("game-menu");
         card.setPadding(new Insets(6, 0, 6, 0));
         card.setPrefWidth(MENU_WIDTH);
@@ -66,8 +77,8 @@ public final class TrayMenu {
                 item("退出 GBL", onQuit));
 
         // 外层留一圈透明 padding，给 .game-menu 的 dropshadow 投影留出显示空间，别被 Scene 裁掉
-        StackPane root = new StackPane(card);
-        root.setPadding(new Insets(12));
+        root = new StackPane(card);
+        root.setPadding(new Insets(SHADOW_PAD));
         root.setStyle("-fx-background-color: transparent;");
 
         Scene scene = new Scene(root, Color.TRANSPARENT);
@@ -138,32 +149,86 @@ public final class TrayMenu {
         return line;
     }
 
-    /** 打开菜单：贴在托盘图标上方、做右/下边界收敛。 */
-    public void show(double screenX, double screenY) {
-        // 先用触发点定位再 show，show 之后拿到真实宽高再精确收敛，避免越界与大幅闪移
-        stage.setX(screenX);
-        stage.setY(screenY);
+    /**
+     * 打开菜单：1.8.2 起在指针旁弹出，并随当前深浅模式自动换风格。
+     *
+     * @param px 指针逻辑坐标 X（FX DIP，由 TraySupport 把托盘事件的物理像素折好）
+     * @param py 指针逻辑坐标 Y
+     */
+    public void show(double px, double py) {
+        // 独立 Stage 不继承主窗口的深浅状态：每次弹出按当前模式给 root（card 的祖先）加/摘 dark。
+        // theme.css 的深色选择器是后代写法 .dark .game-menu，加在 card 自身无效（实测）。
+        root.getStyleClass().remove("dark");
+        if (GblMotion.isDarkActive()) {
+            root.getStyleClass().add("dark");
+        }
+        // 预估 root 尺寸（含四周透明 padding）：先算好位置再 show，避免先按上次位置显示再挪动的一闪
+        root.applyCss();
+        double w = root.prefWidth(-1);
+        double h = root.prefHeight(-1);
+        if (!(w > 0) || !(h > 0)) {
+            w = MENU_WIDTH + 2 * SHADOW_PAD;
+            h = 120;
+        }
+        Rectangle2D vb = screenFor(px, py).getVisualBounds();
+        // 可见卡片尺寸 = root 尺寸减去四周 12 透明 padding
+        double[] pos = placeNear(px, py, w, h, vb);
+        stage.setX(pos[0] - SHADOW_PAD);
+        stage.setY(pos[1] - SHADOW_PAD);
         if (!stage.isShowing()) {
             stage.show();
         }
-        double w = stage.getWidth();
-        double h = stage.getHeight();
-        if (!(w > 0) || !(h > 0)) {
-            stage.sizeToScene();
-            w = stage.getWidth();
-            h = stage.getHeight();
+        // show 后真实尺寸与预估有出入时，同帧按真实尺寸重算一次
+        double rw = stage.getWidth();
+        double rh = stage.getHeight();
+        if (rw > 0 && rh > 0 && (Math.abs(rw - w) > 0.5 || Math.abs(rh - h) > 0.5)) {
+            double[] real = placeNear(px, py, rw, rh, vb);
+            stage.setX(real[0] - SHADOW_PAD);
+            stage.setY(real[1] - SHADOW_PAD);
         }
-        Rectangle2D vb = Screen.getPrimary().getVisualBounds();
-        // 贴在托盘图标上方：右边缘对齐触发点，纵向翻到图标之上
-        double x = screenX - w + 16;
-        double y = screenY - h - 6;
-        // C3：右 / 下边界收敛（同时兜住左 / 上）
-        x = Math.max(vb.getMinX() + 6, Math.min(x, vb.getMaxX() - w - 6));
-        y = Math.max(vb.getMinY() + 6, Math.min(y, vb.getMaxY() - h - 6));
-        stage.setX(x);
-        stage.setY(y);
         stage.toFront();
         stage.requestFocus();
+    }
+
+    /** 1.8.2：选指针所在的屏；没有屏包含指针时取可视区域中心离指针最近的屏，最后兜底主屏。 */
+    private static Screen screenFor(double px, double py) {
+        Screen nearest = null;
+        double best = Double.MAX_VALUE;
+        for (Screen s : Screen.getScreens()) {
+            if (s.getBounds().contains(px, py)) {
+                return s;
+            }
+            Rectangle2D v = s.getVisualBounds();
+            double cx = v.getMinX() + v.getWidth() / 2;
+            double cy = v.getMinY() + v.getHeight() / 2;
+            double d = Math.hypot(cx - px, cy - py);
+            if (d < best) {
+                best = d;
+                nearest = s;
+            }
+        }
+        return nearest != null ? nearest : Screen.getPrimary();
+    }
+
+    /**
+     * 1.8.2：在指针旁定位可见卡片，返回可见卡片左上角坐标。
+     * 默认落在指针右下 {@code (px+8, py+10)}；右越界翻到指针左侧、下越界翻到指针上方；
+     * 最后夹进可视区域（四周留 6）。
+     */
+    private static double[] placeNear(double px, double py, double w, double h, Rectangle2D vb) {
+        double cw = Math.max(0, w - 2 * SHADOW_PAD);
+        double ch = Math.max(0, h - 2 * SHADOW_PAD);
+        double cx = px + 8;
+        double cy = py + 10;
+        if (cx + cw > vb.getMaxX() - 6) {
+            cx = px - cw - 8;
+        }
+        if (cy + ch > vb.getMaxY() - 6) {
+            cy = py - ch - 10;
+        }
+        cx = Math.max(vb.getMinX() + 6, Math.min(cx, vb.getMaxX() - 6 - cw));
+        cy = Math.max(vb.getMinY() + 6, Math.min(cy, vb.getMaxY() - 6 - ch));
+        return new double[] {cx, cy};
     }
 
     public void hide() {
