@@ -2,13 +2,14 @@ package com.mclauncher;
 
 import com.mclauncher.ui.TrayMenu;
 import java.awt.Color;
-import java.awt.Dimension;
 import java.awt.Graphics2D;
+import java.awt.GraphicsEnvironment;
 import java.awt.RenderingHints;
 import java.awt.SystemTray;
 import java.awt.TrayIcon;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
+import java.awt.geom.AffineTransform;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
@@ -23,8 +24,13 @@ import javax.imageio.ImageIO;
  * <p>0.9.6 r6 B：图标 100% 用桌面 0.9.5 原件的高分辨率帧，绝不重画图案：
  * 优先从 classpath 里的 {@code app.ico}（0.9.5 原件，7 帧内嵌 PNG）只读解析与托盘尺寸最接近的帧，
  * 拿不到 ico 就用 resources 里的 {@code logo_24/32/64/256.png} 原件位图；尺寸不完全匹配时
- * 只对原件 {@code BufferedImage} 做 BICUBIC 重采样，并 {@code setImageAutoSize(false)} 喂精确尺寸，
- * 杜绝 AWT 二次缩放把图标弄糊。仅当原件全部加载失败才降级为一个纯色占位块（非图案）。
+ * 只对原件 {@code BufferedImage} 做 BICUBIC 重采样。
+ *
+ * <p>1.8.2（托盘图标残块修复）：JDK25 的 {@code WTrayIconPeer} 恒按「16 逻辑px × 屏幕缩放」
+ * 建 HICON 缓冲（200% 下就是 32×32）；此前 {@code setImageAutoSize(false)} 时绘制尺寸又乘一次
+ * 缩放，64px 图被放大画进 32×32 缓冲只剩左上 1/4（残块）。现在改为喂「16×scale 物理像素」
+ * 的方图（200% 下 32px，正好命中 {@code logo_32.png} 原帧）并 {@code setImageAutoSize(true)}，
+ * 不再二次缩放。仅当原件全部加载失败才降级为一个纯色占位块（非图案）。
  */
 public final class TraySupport {
 
@@ -73,8 +79,11 @@ public final class TraySupport {
     /** resources 里现成的 0.9.5 原件位图尺寸（升序），供按托盘尺寸挑帧。 */
     private static final int[] RESOURCE_SIZES = {24, 32, 64, 256};
 
-    /** 1.8.1：托盘图标最小边长。JDK25 的 getTrayIconSize() 恒返 16，按 16 取帧只会拿到最小原件再被系统放大糊掉。 */
-    private static final int TRAY_ICON_MIN = 64;
+    /** 1.8.2：托盘图标基准逻辑边长（px）。JDK25 的 WTrayIconPeer 恒按「16 逻辑px × 屏幕缩放」建 HICON 缓冲。 */
+    private static final int TRAY_ICON_BASE = 16;
+
+    /** 1.8.2：托盘图标最小边长（物理像素），基准 16 × 缩放 1.0 = 16。 */
+    private static final int TRAY_ICON_MIN = 16;
 
     /** 1.8.1：托盘图标最大边长，与原件 256 帧对齐，避免超出原件集合后无帧可取。 */
     private static final int TRAY_ICON_MAX = 256;
@@ -141,7 +150,9 @@ public final class TraySupport {
             int side = trayIconSize();
             BufferedImage image = paintIcon(side);
             TrayIcon created = new TrayIcon(image, TOOLTIP);
-            created.setImageAutoSize(false);
+            // 1.8.2：image 已是「16 逻辑px × 屏幕缩放」的物理像素方图，必须开 autoSize，
+            // 否则 WTrayIconPeer 绘制时再乘一次缩放，高 DPI 下会被放大裁成残块。
+            created.setImageAutoSize(true);
             created.addMouseListener(new MouseAdapter() {
                 private boolean popupHandled = false;
 
@@ -179,6 +190,8 @@ public final class TraySupport {
 
     /** 右键 / isPopupTrigger 时弹 FX 自绘中文菜单（菜单同样是单例，不会反复新建窗口）。 */
     private static void openTrayMenu(int x, int y) {
+        // 1.8.2：TrayIcon 事件里的 x/y 是物理像素，先折成逻辑坐标（FX DIP）再交给菜单定位
+        double[] pt = logicalPointer(x, y);
         javafx.application.Platform.runLater(() -> {
             if (trayMenu == null) {
                 trayMenu = new TrayMenu(
@@ -186,8 +199,44 @@ public final class TraySupport {
                         // 0.9.8 r6：真退出走统一收口（托盘图标 / 菜单 / 锚窗口 + 单实例锁 / 唤醒通道）
                         () -> { SingleInstance.shutdown(); onQuit.run(); });
             }
-            trayMenu.show(x, y);
+            trayMenu.show(pt[0], pt[1]);
         });
+    }
+
+    /**
+     * 1.8.2：把 AWT 托盘事件给的物理像素坐标折成逻辑坐标（FX DIP）。
+     * 优先用 {@link java.awt.MouseInfo#getPointerInfo()}（本机 200% 实测与 JavaFX 同为逻辑坐标，
+     * 如物理 (1547,1423) → 逻辑 (773,711)）；失败回退到「物理 ÷ AWT 默认屏缩放」（缩放 <=0 按 1.0）；
+     * 再失败原样返回。任何异常都不外抛，供 QA 反射调用。
+     */
+    static double[] logicalPointer(int ax, int ay) {
+        try {
+            java.awt.Point p = java.awt.MouseInfo.getPointerInfo().getLocation();
+            if (p != null) {
+                return new double[] {p.x, p.y};
+            }
+        } catch (Throwable ignored) {
+            // 取不到指针位置，回退到按默认屏缩放折算
+        }
+        try {
+            double sx = 1.0;
+            double sy = 1.0;
+            AffineTransform tx = GraphicsEnvironment.getLocalGraphicsEnvironment()
+                    .getDefaultScreenDevice().getDefaultConfiguration().getDefaultTransform();
+            if (tx != null) {
+                sx = tx.getScaleX();
+                sy = tx.getScaleY();
+                if (!(sx > 0)) {
+                    sx = 1.0;
+                }
+                if (!(sy > 0)) {
+                    sy = 1.0;
+                }
+            }
+            return new double[] {ax / sx, ay / sy};
+        } catch (Throwable ignored) {
+            return new double[] {ax, ay};
+        }
     }
 
     /**
@@ -216,31 +265,45 @@ public final class TraySupport {
     }
 
     /**
-     * 系统托盘图标实际尺寸（取宽高较大者），并夹在 [{@link #TRAY_ICON_MIN}, {@link #TRAY_ICON_MAX}] 之间。
+     * 系统托盘图标实际尺寸（物理像素），夹在 [{@link #TRAY_ICON_MIN}, {@link #TRAY_ICON_MAX}] 之间。
      *
-     * <p>1.8.1 起托盘图标最小 64px：JDK25 的 {@code SystemTray.getTrayIconSize()} 恒返 16，
-     * 若照 16 去取帧，只能拿到被缩糊的位图再由系统放大。因此系统报不出来、或报出小于
-     * 64 的尺寸时，一律按 {@code TRAY_ICON_MIN} 处理（拿不到尺寸时同样按其兜底）；
-     * 报出的尺寸大于 64 则照用，封顶 {@code TRAY_ICON_MAX} 不超出原件帧集合。
+     * <p>1.8.2：JDK25 的 {@code WTrayIconPeer} 恒按「16 逻辑px × 屏幕缩放」建 HICON 缓冲，
+     * 不再看 {@code getTrayIconSize()}（它恒返 16）。这里读 AWT 默认屏
+     * {@code GraphicsConfiguration.getDefaultTransform()} 的 scaleX/scaleY，
+     * 取 {@code max(round(16×sx), round(16×sy))}：100% → 16、200% → 32（正好命中 logo_32.png 原帧）。
+     * 读不到缩放按 1.0 处理（结果 16）。
      */
     private static int trayIconSize() {
-        int sys = 0;
+        double sx = 1.0;
+        double sy = 1.0;
         try {
-            Dimension d = SystemTray.getSystemTray().getTrayIconSize();
-            if (d != null && d.width > 0 && d.height > 0) {
-                sys = Math.max(d.width, d.height);
+            AffineTransform tx = GraphicsEnvironment.getLocalGraphicsEnvironment()
+                    .getDefaultScreenDevice().getDefaultConfiguration().getDefaultTransform();
+            if (tx != null) {
+                sx = tx.getScaleX();
+                sy = tx.getScaleY();
             }
         } catch (Throwable ignored) {
-            // 拿不到尺寸按 0 处理，下面夹到 TRAY_ICON_MIN
+            // 读不到缩放按 1.0 处理，结果 16
         }
-        return Math.min(Math.max(TRAY_ICON_MIN, sys), TRAY_ICON_MAX);
+        int px = Math.max(clipScale(TRAY_ICON_BASE, sx), clipScale(TRAY_ICON_BASE, sy));
+        return Math.min(Math.max(TRAY_ICON_MIN, px), TRAY_ICON_MAX);
+    }
+
+    /** 1.8.2：基准逻辑边长按屏缩放折成物理像素；scale 为 1.0 / 非正数 / NaN 时原样返回。 */
+    private static int clipScale(int v, double s) {
+        if (s == 1.0 || !(s > 0) || Double.isNaN(s)) {
+            return v;
+        }
+        return (int) Math.round(v * s);
     }
 
     /**
      * B1/B2：按系统托盘实际尺寸挑最接近的 0.9.5 原件帧，绝不重画图案。
      * 优先从 classpath 里的 app.ico 解析精确尺寸的内嵌 PNG 帧；拿不到就用 resources 原件位图。
      * 原件尺寸与目标一致时直接返回（零缩放）；不一致只对原件 BufferedImage 做 BICUBIC 重采样。
-     * 调用方 setImageAutoSize(false) 后 AWT 不再二次缩放。
+     * 调用方 setImageAutoSize(true)：喂入的已是「16 逻辑px × 屏幕缩放」的物理像素方图，
+     * 与 WTrayIconPeer 的 HICON 缓冲同尺寸，原帧命中时逐像素一致、不再二次缩放。
      */
     private static BufferedImage paintIcon(int targetSize) {
         int side = Math.max(16, Math.min(targetSize, 256));
