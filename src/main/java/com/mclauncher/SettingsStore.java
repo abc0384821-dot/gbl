@@ -74,15 +74,18 @@ public final class SettingsStore {
     }
 
     /**
-     * 1.8.1 实例隔离策略（版本隔离）：决定「新安装的实例」要不要自动开启隔离，见 {@link InstanceIsolation}。
+     * 实例隔离策略（版本隔离）：1.8.1 决定「新安装的实例」要不要自动开启隔离；1.8.2 起对已有实例立即生效，
+     * 见 {@link InstanceIsolation#reconcileAll(SettingsStore.InstanceIsolation)}。
      *
-     * <p>只对新装实例生效，存量实例不做任何迁移——1.8 及更早的实例全部共用 {@code .minecraft}，
-     * 一刀切会让用户「打开游戏看不到自己的存档」。
+     * <p>切换后对已扫描到的实例按策略重算：ALL 全部隔离，MODDED 只隔离可装模组的，NONE 不新增；
+     * 未隔离 → 隔离前先把全局 {@code .minecraft} 的旧存档 / 模组 / 配置复制一份到各自版本目录
+     * （只复制、不移动、不覆盖已有），所以不会出现「打开游戏看不到自己的存档」。
+     * 已隔离的实例保持不变，切到 NONE 也不删标记、不取消隔离。
      */
     public enum InstanceIsolation {
-        ALL("隔离所有实例", "为所有新安装的实例自动开启版本隔离"),
-        MODDED("隔离模组实例", "为可安装模组的实例自动开启版本隔离"),
-        NONE("不隔离实例", "不自动为新安装的实例开启版本隔离");
+        ALL("隔离所有实例", "所有实例都用各自的版本目录；已有实例的旧存档 / 模组 / 配置会复制一份"),
+        MODDED("隔离模组实例", "可安装模组的实例用各自的版本目录；已有实例的旧存档 / 模组 / 配置会复制一份"),
+        NONE("不隔离实例", "不为实例开启版本隔离；已隔离的实例保持不变");
 
         private final String label;
         private final String hint;
@@ -135,7 +138,9 @@ public final class SettingsStore {
      * 服务层（{@link Mirror} 等）只读这个，切源即生效、不用重启。
      */
     private final DownloadSource downloadSource;
-    /** 1.8.1 实例隔离策略：只对「新安装」的实例生效，存量实例原样不动（见 {@link InstanceIsolation}）。 */
+    /**
+     * 1.8.1 实例隔离策略；1.8.2 起对已有实例立即生效（旧数据复制到各自目录，已隔离的保持不变，见 {@link InstanceIsolation}）。
+     */
     private final InstanceIsolation instanceIsolation;
     /**
      * CurseForge API Key（用户可在设置页粘贴）。
@@ -516,7 +521,7 @@ public final class SettingsStore {
         return downloadSourceSetting;
     }
 
-    /** 1.8.1 实例隔离策略（只对新装实例生效）。 */
+    /** 1.8.1 实例隔离策略（1.8.2：对已有实例也立即生效，旧数据复制到各自目录）。 */
     public InstanceIsolation instanceIsolation() {
         return instanceIsolation;
     }
@@ -790,7 +795,7 @@ public final class SettingsStore {
         map.put("speedLimitKbps", speedLimitKbps);   // 1.7：0 = 不限速
         map.put("proxyMode", proxyMode.name());
         map.put("proxyHostPort", proxyHostPort);
-        map.put("instanceIsolation", instanceIsolation.name());   // 1.8.1：只对新装实例生效
+        map.put("instanceIsolation", instanceIsolation.name());   // 1.8.2：对已有实例也生效（旧数据会复制一份）
         String text = Json.write(map);
         Path dir = FILE.toAbsolutePath().getParent();
         try {
@@ -916,6 +921,7 @@ public final class SettingsStore {
      *
      * <p>与其它字段「缺键 false」的口径不同，这里缺键要落到默认档，否则新用户和老用户
      * 看到的是两套行为；「恢复默认」走 {@code defaults()}，两者取同一个常量。
+     * 1.8.2 起缺省 MODDED 下老配置首次运行会自动隔离其可装模组的实例（旧数据已复制，安全）。
      */
     private static InstanceIsolation parseInstanceIsolation(Object raw) {
         if (raw instanceof String s) {
