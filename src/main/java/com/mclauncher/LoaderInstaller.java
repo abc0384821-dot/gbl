@@ -1043,6 +1043,13 @@ public final class LoaderInstaller {
             }
         }
         stage(listener, type.label() + " " + loaderVersion + " 安装完成");
+        // 1.8.2：已有实例就地装上 Fabric / Quilt / LegacyFabric 后，立即按当前策略重算实例隔离
+        //（刚变成可装模组的实例会补迁移 + 打标；reconcile 幂等，失败只打日志，不影响安装结果）
+        try {
+            InstanceIsolation.reconcileAll();
+        } catch (Throwable ex) {
+            System.err.println("[loader] 安装完成后重算实例隔离失败（忽略，不影响安装结果）: " + ex);
+        }
     }
 
     /**
