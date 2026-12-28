@@ -12,35 +12,41 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * 版本隔离：每个实例一个 0 字节标记文件 {@code versions/<id>/.gbl-isolated}（1.8.1 引入，1.8.2 起对已有实例立即生效）。
+ * 版本隔离（1.8.3 起为<b>实时策略</b>，照 HMCL {@code HMCLGameRepository#computeRunDirectory} 的口径）：
+ * 「隔离」不是实例上的粘性状态，而是「当前设置 + 实例本身」每次实时算出来的运行根——
+ * <ul>
+ *   <li>{@code ALL}（隔离所有实例）：合法实例一律隔离 → 运行根 {@code versions/<id>}。</li>
+ *   <li>{@code MODDED}（隔离模组实例）：只有 {@link #moddable(String)} 为真的实例隔离，
+ *       其余走公共 {@code .minecraft}。</li>
+ *   <li>{@code NONE}（不隔离实例）：全部走公共 {@code .minecraft}。</li>
+ * </ul>
+ * 切换下拉立即写设置，下一次启动 / 下一次界面读取就按新策略算 {@link #gameDir(String)}。
+ * 1.8.2 的「已隔离保持不变（粘性）」在 1.8.3 废弃：那会让三档在游戏里表现完全一样。
  *
- * <p>为什么用目录内标记文件而不是配置里的 id 列表：标记跟着实例目录走——{@link GameScanner} 的
- * 改名会跟着改名、整目录复制会一起复制（副本继承隔离）、删目录即自动消失，不需要跟任何列表同步，
- * 也不用升配置 schema。每个实例多一个 0 字节文件无副作用（扫描只列目录、认 jar 只认 {@code .jar}）。
+ * <p><b>旧数据迁移（每个实例只做一次）</b>：实例第一次「变成隔离」时，先把全局 {@code .minecraft}
+ * 下的运行数据白名单（存档 / 模组 / 配置 / 选项等）<b>复制</b>一份进实例目录——只复制、绝不移动、
+ * 目标已有同名项绝不覆盖；核心项全部成功才写封口标记 {@link #ADOPTED}。封口标记是「这台实例已经搬过
+ * 一次」的一次性凭据，<b>不是「是否隔离」的依据</b>：迁移没成功就不写封口，下次重算 /
+ * 下次启动自动重试。新装实例由 {@link #applyPolicyForNewInstance(String)} 直接封口，不继承全局旧数据。
  *
- * <p><b>1.8.2 存量实例立即生效</b>：{@link #reconcileAll(SettingsStore.InstanceIsolation)} 按策略对
- * 已扫描到的实例补打标记（ALL 全标；MODDED 只标可装模组的；NONE 跳过——已隔离的保持不变，不删标记）。
- * 未隔离 → 隔离前先把全局 {@code .minecraft} 下的运行数据白名单（存档 / 模组 / 配置 / 选项等）
- * <b>复制</b>一份进实例目录（不是移动，源数据一字不动；目标已有同名项绝不覆盖、不合并）；
- * 核心项全部复制成功才写封口标记 {@link #ADOPTED}，再写 {@link #MARKER}；任一项失败则什么都不标、
- * 实例仍走全局，下次重算自动重试。
+ * <p><b>兼容标记</b> {@link #MARKER}（{@code .gbl-isolated}）：1.8.1/1.8.2 的隔离标记，1.8.3 起
+ * <b>不再参与判定</b>，只在「确实应当隔离」时补写一份（跟着实例目录走：改名跟着改名、复制跟着复制，
+ * 留给旧版本 / 探针 / 回退识别）；不隔离时不删旧标记——{@link #isIsolated(String)} 已经不读它，留着无害。
  *
- * <p>封口标记 {@link #ADOPTED}（每个实例只迁移一次）：已有隔离标记的实例只补封口、不复制；
- * 新装实例由 {@link #applyPolicyForNewInstance(String)} 直接写封口，不继承全局旧数据；
- * 即使之后隔离标记被手动删掉，再次开启也只补标记、不重复复制。白名单之外的共享资源 /
- * 启动器缓存 / 账号文件一律不复制。
- *
- * <p><b>线程约束</b>：{@link #active()} 是给无参旧签名（{@code ModStore} / {@code ContentStore}）桥接的
- * 全局状态，只允许 FX 线程（ShellView）写；后台任务一律显式传 id（{@link #gameDir(String)} 等带参重载）。
- * {@link #reconcileAll(SettingsStore.InstanceIsolation)} 可在任意线程调用（内部串行化、绝不抛、幂等）；
- * 数据量大的复制请放在后台线程。
+ * <p><b>线程约束</b>：{@link #isIsolated(String)} / {@link #gameDir(String)} 只读
+ * {@link SettingsStore#get()} 的 volatile 快照 + 本地文件，<b>任意线程可调</b>、绝不抛。
+ * {@link #reconcileAll(SettingsStore.InstanceIsolation)} 与 {@link #ensureAdopted(String)} 在
+ * {@link #RECONCILE_LOCK} 内串行化复制（幂等、绝不抛）；数据量大的复制请放后台线程。
  */
 public final class InstanceIsolation {
 
-    /** 隔离标记文件名（实现在实例目录里，0 字节）。 */
+    /** 兼容隔离标记文件名（实现在实例目录里，0 字节）；1.8.3 起不参与判定，只作为旧版本 / 探针的兼容标记。 */
     public static final String MARKER = ".gbl-isolated";
 
-    /** 1.8.2 迁移封口标记文件名（实例目录内，0 字节）：表示该实例已处理过旧全局数据，不再重复复制。 */
+    /**
+     * 旧数据迁移封口标记文件名（实例目录内，0 字节）：表示该实例已经过「公共目录数据迁移」这一步，
+     * 不再重复复制。1.8.3 的判定只看它（不看 {@link #MARKER}）。
+     */
     public static final String ADOPTED = ".gbl-adopted";
 
     /** 核心目录白名单（1.8.2 迁移）：任一项复制失败 → 本次迁移失败、不写任何标记，下次重试。 */
@@ -62,7 +68,15 @@ public final class InstanceIsolation {
     /** 并发重算串行化：避免启动重算与设置页点击重算同时给同一实例复制 / 写标记。 */
     private static final Object RECONCILE_LOCK = new Object();
 
-    /** 一次 {@link #reconcileAll(SettingsStore.InstanceIsolation)} 的结果摘要（不抛，供界面提示与自测断言）。 */
+    /**
+     * 一次 {@link #reconcileAll(SettingsStore.InstanceIsolation)} 的结果摘要（不抛，供界面提示与自测断言）。
+     *
+     * @param scanned       本次扫到的实例数
+     * @param marked        本次新写兼容标记 {@link #MARKER} 的实例数
+     * @param alreadyIsolated 扫描时已封口（旧数据已迁移过）的实例数（1.8.3 口径：不再表示「已隔离」）
+     * @param adopted       本次新封口（刚完成旧数据迁移）的实例数
+     * @param failed        本次迁移 / 打标失败的实例数
+     */
     public record ReconcileResult(int scanned, int marked, int alreadyIsolated, int adopted, int failed,
                                   List<String> markedIds, List<String> adoptedIds, List<String> failedIds) {
     }
@@ -73,8 +87,67 @@ public final class InstanceIsolation {
     private InstanceIsolation() {
     }
 
-    /** 该实例是否隔离；任何异常 / 非法 id → false（当未隔离，绝不阻断启动）。 */
+    /** 当前设置里的隔离策略（纯 volatile 快照读，任意线程可调；读不到按 MODDED，绝不抛）。 */
+    private static SettingsStore.InstanceIsolation currentPolicy() {
+        try {
+            SettingsStore st = SettingsStore.get();
+            SettingsStore.InstanceIsolation p = st == null ? null : st.instanceIsolation();
+            return p == null ? SettingsStore.InstanceIsolation.MODDED : p;
+        } catch (Throwable ex) {
+            return SettingsStore.InstanceIsolation.MODDED;
+        }
+    }
+
+    /**
+     * 1.8.3 实时策略：按给定策略算这个实例「该不该隔离」（＝运行根用不用 {@code versions/<id>}）。
+     *
+     * <ul>
+     *   <li>{@code NONE} → 恒 false（不隔离实例：全部走公共 {@code .minecraft}）。</li>
+     *   <li>{@code ALL} → id 合法（非空、能拼出 {@code versions/<id>}：不含非法字符 / {@code .} 不会
+     *       解析到 {@code versions/} 根）即 true。</li>
+     *   <li>{@code MODDED} → {@link #moddable(String)}（可装模组才隔离）。</li>
+     *   <li>{@code policy == null} → 用 {@link SettingsStore#get()} 里的当前策略。</li>
+     * </ul>
+     *
+     * <p>只读设置与本地文件，<b>绝不抛</b>：空 id / 非法 id / 任何异常一律 false（当未隔离）。
+     */
+    public static boolean shouldIsolate(SettingsStore.InstanceIsolation policy, String id) {
+        if (id == null || id.isBlank()) {
+            return false;
+        }
+        SettingsStore.InstanceIsolation use = policy == null ? currentPolicy() : policy;
+        if (use == SettingsStore.InstanceIsolation.NONE) {
+            return false;
+        }
+        boolean legal;
+        try {
+            // 复用 GameScanner 的 id 合法性判定（非法字符 / "." / ".." / 路径不可用 → 不隔离）
+            GameScanner.gameDirFor(id);
+            legal = true;
+        } catch (IOException | RuntimeException ex) {
+            legal = false;
+        }
+        if (!legal) {
+            return false;
+        }
+        if (use == SettingsStore.InstanceIsolation.ALL) {
+            return true;
+        }
+        return moddable(id);
+    }
+
+    /**
+     * 该实例<b>当前</b>是否隔离（1.8.3：由当前设置 + 实例本身实时算出，不再看标记文件）。
+     *
+     * <p>等价于 {@code shouldIsolate(SettingsStore.get().instanceIsolation(), id)}。
+     * 任何异常 / 非法 id → false（当未隔离，绝不阻断启动）。
+     */
     public static boolean isIsolated(String id) {
+        return shouldIsolate(currentPolicy(), id);
+    }
+
+    /** 兼容标记 {@link #MARKER} 是否已存在（只读；非法 id / 异常 → false）。 */
+    private static boolean hasMarker(String id) {
         if (id == null || id.isBlank()) {
             return false;
         }
@@ -87,7 +160,8 @@ public final class InstanceIsolation {
 
     /**
      * 实例的运行根目录（cwd / {@code game_directory} / 存档与配置的落点）：
-     * 隔离 → {@code versions/<id>}；否则 → {@link Platform#minecraftDir()}（全局，同 1.8）。
+     * 隔离（见 {@link #isIsolated(String)}，1.8.3 实时按设置算）→ {@code versions/<id>}；
+     * 否则 → {@link Platform#minecraftDir()}（公共 {@code .minecraft}，同 1.8 / HMCL）。
      *
      * <p>不抛异常：id 非法 / 版本目录读不到一律回落到全局目录。
      */
@@ -177,34 +251,34 @@ public final class InstanceIsolation {
         }
     }
 
-    /** 按当前设置里的策略重算全部已扫描实例的隔离状态（见 {@link #reconcileAll(SettingsStore.InstanceIsolation)}）。 */
+    /** 按当前设置里的策略重算全部已扫描实例（见 {@link #reconcileAll(SettingsStore.InstanceIsolation)}）。 */
     public static ReconcileResult reconcileAll() {
-        return reconcileAll(SettingsStore.get().instanceIsolation());
+        return reconcileAll(currentPolicy());
     }
 
     /**
-     * 按给定策略重算全部已扫描实例的隔离状态（1.8.2）：同步、幂等、绝不抛，任意线程可调（后台优先）。
+     * 按给定策略重算全部已扫描实例（1.8.3 实时策略口径）：同步、幂等、绝不抛，任意线程可调（后台优先）。
      *
-     * <p>规则（只加标记、不删标记）：
+     * <p>只对「按策略应当隔离」的实例做一次性旧数据迁移（复制）与兼容标记；「不隔离」的实例什么都不做
+     * （不复制、不删旧标记——{@link #isIsolated(String)} 已经不读 {@link #MARKER}，留着无害）：
      * <ul>
-     *   <li>已隔离：保持；缺 {@link #ADOPTED} 时只补封口，<b>不复制</b>数据。</li>
-     *   <li>未隔离且策略为 {@code NONE}：跳过。</li>
-     *   <li>未隔离且策略为 {@code MODDED}、实例不可装模组：跳过。</li>
-     *   <li>其余：未封口则先 {@link #adoptLegacyData(String)} 复制旧全局数据，成功才写封口；
-     *       失败计入 {@code failedIds}、不写任何标记并继续下一实例；随后写隔离标记。</li>
+     *   <li>{@code shouldIsolate(policy, id) == false} → 跳过。</li>
+     *   <li>应当隔离、尚未封口（无 {@link #ADOPTED}）→ {@link #adoptLegacyData(String)}；
+     *       成功才写封口并计入 {@code adoptedIds}，失败计入 {@code failedIds}、<b>不写任何标记</b>
+     *       并跳过本实例（下次重算 / 下次启动重试）。</li>
+     *   <li>应当隔离且已封口（或本次刚封口）→ 补写兼容标记 {@link #MARKER}（本来就有的不重复计数）。</li>
      * </ul>
      *
      * <p>单实例异常只计入失败清单并继续；{@code policy == null} 按当前设置里的策略处理。
      *
-     * @return 本次扫描 / 标记 / 已隔离 / 封口 / 失败的计数与 id 清单（清单不可变）
+     * @return 本次扫描 / 新写兼容标记 / 扫描时已封口 / 新封口 / 失败的计数与 id 清单（清单不可变）
      */
     public static ReconcileResult reconcileAll(SettingsStore.InstanceIsolation policy) {
-        SettingsStore.InstanceIsolation use = policy == null
-                ? SettingsStore.get().instanceIsolation() : policy;
+        SettingsStore.InstanceIsolation use = policy == null ? currentPolicy() : policy;
         synchronized (RECONCILE_LOCK) {
             int scanned = 0;
             int marked = 0;
-            int alreadyIsolated = 0;
+            int alreadyAdopted = 0;
             int adopted = 0;
             int failed = 0;
             List<String> markedIds = new ArrayList<>();
@@ -224,22 +298,13 @@ public final class InstanceIsolation {
                 }
                 scanned++;
                 try {
-                    if (isIsolated(id)) {
-                        alreadyIsolated++;
-                        if (!isAdopted(id)) {
-                            markAdopted(id);
-                            adopted++;
-                            adoptedIds.add(id);
-                        }
+                    // 按当前策略不隔离：不动数据、不打标（旧标记留着，判定不再看它）
+                    if (!shouldIsolate(use, id)) {
                         continue;
                     }
-                    if (use == SettingsStore.InstanceIsolation.NONE) {
-                        continue;
-                    }
-                    if (use == SettingsStore.InstanceIsolation.MODDED && !moddable(id)) {
-                        continue;
-                    }
-                    if (!isAdopted(id)) {
+                    if (isAdopted(id)) {
+                        alreadyAdopted++;
+                    } else {
                         boolean copied;
                         try {
                             copied = adoptLegacyData(id);
@@ -248,7 +313,7 @@ public final class InstanceIsolation {
                             copied = false;
                         }
                         if (!copied) {
-                            // 核心数据没迁成功：不写任何标记，实例仍走全局目录，下次重算重试
+                            // 核心数据没迁成功：不写任何标记（隔离状态由策略实时决定，不受影响）
                             failed++;
                             failedIds.add(id);
                             continue;
@@ -257,17 +322,69 @@ public final class InstanceIsolation {
                         adopted++;
                         adoptedIds.add(id);
                     }
+                    // 兼容标记：新写成功才算 marked（界面用它提示「已为 N 个已有实例开启隔离」）
+                    boolean hadMarker = hasMarker(id);
                     mark(id);
-                    marked++;
-                    markedIds.add(id);
+                    if (!hadMarker && hasMarker(id)) {
+                        marked++;
+                        markedIds.add(id);
+                    }
                 } catch (Throwable ex) {
                     System.err.println("[isolation] 重算实例隔离失败: " + id + " -> " + ex);
                     failed++;
                     failedIds.add(id);
                 }
             }
-            return new ReconcileResult(scanned, marked, alreadyIsolated, adopted, failed,
+            return new ReconcileResult(scanned, marked, alreadyAdopted, adopted, failed,
                     List.copyOf(markedIds), List.copyOf(adoptedIds), List.copyOf(failedIds));
+        }
+    }
+
+    /**
+     * 启动路径用的封口补课（1.8.3）：当前策略下该实例<b>应当隔离</b>但还没封口时（典型场景：用户刚把
+     * 下拉切到「隔离所有」就立刻点启动，后台 reconcile 还没跑完），在这里<b>同步</b>完成一次旧数据复制，
+     * 成功写封口标记并返回 true；不抛异常。
+     *
+     * <p>不满足条件（不需要隔离 / 已封口 / id 非法）→ 无动作：前者返回 false，已封口返回 true。
+     * 复制失败 → 返回 false 且<b>不写任何标记</b>（下次重算或下次启动重试）。
+     * 与 {@link #reconcileAll(SettingsStore.InstanceIsolation)} 共用 {@link #RECONCILE_LOCK}，
+     * 并在锁内二次检查，避免和后台重算同时给同一实例复制。
+     */
+    public static boolean ensureAdopted(String id) {
+        if (id == null || id.isBlank()) {
+            return false;
+        }
+        try {
+            if (!isIsolated(id)) {
+                return false;
+            }
+            if (isAdopted(id)) {
+                return true;
+            }
+            synchronized (RECONCILE_LOCK) {
+                if (!isIsolated(id)) {
+                    return false;
+                }
+                if (isAdopted(id)) {
+                    return true;
+                }
+                boolean copied;
+                try {
+                    copied = adoptLegacyData(id);
+                } catch (Throwable ex) {
+                    System.err.println("[isolation] 启动前旧数据迁移异常: " + id + " -> " + ex);
+                    copied = false;
+                }
+                if (!copied) {
+                    return false;
+                }
+                markAdopted(id);
+                mark(id);   // 兼容标记：与 reconcile 保持一致（不影响实时判定）
+                return true;
+            }
+        } catch (Throwable ex) {
+            System.err.println("[isolation] 启动前旧数据迁移失败: " + id + " -> " + ex);
+            return false;
         }
     }
 
@@ -572,20 +689,25 @@ public final class InstanceIsolation {
     }
 
     /**
-     * 新实例落地时按当前策略决定要不要打标记（1.8.2：命中时同时写封口标记，新装实例不复制全局旧数据）。
+     * 新实例落地时按当前策略决定要不要封口（1.8.3）：<b>新装实例不继承全局旧数据</b>。
      *
-     * <p>ALL → 一律标记；MODDED → 仅 {@link #moddable(String)} 为真；NONE → 不标记。
-     * 读 {@link SettingsStore#get()}（纯 volatile 读，不在 FX 线程也没问题）。
+     * <p>{@code shouldIsolate(当前策略, id)} 为真 → 直接写封口标记 {@link #ADOPTED}（以后即使切策略
+     * 也不会再给它迁移公共数据）＋兼容标记 {@link #MARKER}；否则什么都不做——在 {@code NONE} /
+     * 不可装模组的分支下新实例本来就走公共目录，之后真的切到隔离时再按需迁移一次公共数据即可。
+     * 读 {@link SettingsStore#get()}（纯 volatile 读，不在 FX 线程也没问题）；绝不抛。
      */
     public static void applyPolicyForNewInstance(String id) {
         if (id == null || id.isBlank()) {
             return;
         }
-        SettingsStore.InstanceIsolation policy = SettingsStore.get().instanceIsolation();
-        if (policy == SettingsStore.InstanceIsolation.ALL
-                || (policy == SettingsStore.InstanceIsolation.MODDED && moddable(id))) {
+        try {
+            if (!shouldIsolate(currentPolicy(), id)) {
+                return;
+            }
             markAdopted(id);
             mark(id);
+        } catch (Throwable ex) {
+            System.err.println("[isolation] 新实例隔离标记失败: " + id + " -> " + ex);
         }
     }
 
