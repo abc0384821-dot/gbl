@@ -239,7 +239,19 @@ public final class GameLauncher {
         Path gameDir = GameScanner.gameDirFor(id);
         // 1.8.1：运行根（cwd / game_directory / options.txt / 日志与崩溃报告）按隔离状态取：
         // 隔离实例 → versions/<id>；未隔离 → Platform.minecraftDir()（与 1.8 一致）
+        // 1.8.3：隔离状态是「当前设置实时算」的（ALL / MODDED / NONE），见 InstanceIsolation.shouldIsolate
         Path runDir = InstanceIsolation.gameDir(id);
+        // 1.8.3：刚把下拉切到「隔离」就立刻点启动时，后台 reconcile 可能还没给这个实例迁移过公共数据。
+        // 这里在真正做校验 / 写入之前同步补一次（幂等、只复制不覆盖、绝不抛），避免第一局进去是空存档。
+        if (InstanceIsolation.isIsolated(id)) {
+            try {
+                if (!InstanceIsolation.ensureAdopted(id)) {
+                    System.err.println("[launch] 实例隔离旧数据迁移未完成（按空实例目录启动）: " + id);
+                }
+            } catch (Throwable ex) {
+                System.err.println("[launch] 实例隔离旧数据迁移异常（忽略，继续启动）: " + id + " -> " + ex);
+            }
+        }
 
         // 2) 元信息（精简版要补；v0.8 解析 inheritsFrom，Forge/NeoForge 派生 profile 靠它并回父版本库）
         VersionJson.Meta meta = VersionJson.loadResolved(id);
@@ -2177,21 +2189,16 @@ public final class GameLauncher {
         return value;
     }
 
-    /** 实例独占 mods 有就用它；没有就用 GBL 当前全局 mods（1.3.0 前所有版本共用这一份）。 */
+    /**
+     * 该实例本次启动实际使用的 mods 目录（1.8.3：与运行根保持同一个口径）。
+     *
+     * <p>隔离（当前策略下 {@link InstanceIsolation#gameDir(String)} 指向实例目录）→
+     * {@code versions/<id>/mods}（没有就当空目录，不回落全局）；未隔离 → 公共
+     * {@code .minecraft/mods}。1.8.1 那条「未隔离但实例目录里有 mods 就用实例 mods」的回退在 1.8.3
+     * <b>删除</b>：实时策略下切到「不隔离」就必须真的用公共目录，否则校验的和游戏实际加载的不是同一份。
+     */
     private static Path modsDirFor(String id) {
-        // 1.8.1：隔离实例恒用自己版本目录下的 mods（没有就按空目录，不回落全局）
-        if (InstanceIsolation.isIsolated(id)) {
-            return InstanceIsolation.gameDir(id).resolve("mods");
-        }
-        try {
-            Path instanceMods = GameScanner.gameDirFor(id).resolve("mods");
-            if (Files.isDirectory(instanceMods)) {
-                return instanceMods;
-            }
-        } catch (IOException | RuntimeException ignored) {
-            // 实例目录读不到 → 退回全局 mods，绝不让 Java 扫描阻断启动
-        }
-        return ModStore.modsDir(id);   // 1.8.1：显式传 id，后台线程不读 active()
+        return InstanceIsolation.gameDir(id).resolve("mods");
     }
 
     private static Integer validJavaMajor(int major) {
