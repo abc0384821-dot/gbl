@@ -13,10 +13,10 @@ import java.nio.file.Path;
 public class LauncherApp extends Application {
 
     /** 版本号。界面状态栏与打包脚本的 APP_VERSION 都以此为准，改版本只改这一处。 */
-    public static final String VERSION = "1.8.2";
+    public static final String VERSION = "1.8.3";
 
     /** 构建批次号。用于自动更新判断新旧，用户无需关心。 */
-    public static final String BUILD = "1.8.2";
+    public static final String BUILD = "1.8.3";
 
     /** 界面展示版本号：带 v 前缀的完整版本号（如 v1.0.1），窗口标题与状态栏都用它。 */
     public static final String DISPLAY_VERSION = "v" + VERSION;
@@ -634,6 +634,10 @@ public class LauncherApp extends Application {
     public static final String FP_1_8_2 = "GBL 1.8.2 实例隔离存量生效·旧数据迁移·托盘按DPI清晰·菜单跟随指针·隔离改下拉·窗口图标清晰";
     static { System.err.println("[app] " + FP_1_8_2); }
 
+    /** 1.8.3 指纹：实例隔离三档实时生效（照 HMCL 运行目录口径）＋窗口 / 任务栏图标全档高清。 */
+    public static final String FP_1_8_3 = "GBL 1.8.3 实例隔离实时生效·图标全尺寸高清";
+    static { System.err.println("[app] " + FP_1_8_3); }
+
     private static final double MIN_WIDTH = 680;
     private static final double MIN_HEIGHT = 460;
 
@@ -752,6 +756,10 @@ public class LauncherApp extends Application {
             shell.prepareOpeningSplash();
         }
         stage.show();
+        // 1.8.3：JavaFX 在 Windows 上只会给窗口 32x32 的 HICON，而 200% DPI 的任务栏按钮 / 悬停缩略图
+        // 要 ~46px，32→46 放大就是用户看到的"图标发糊"。show() 之后再用 user32 WM_SETICON 换成大图标；
+        // 任何环节失败都静默跳过（JavaFX 那套图标仍在），绝不影响启动。
+        javafx.application.Platform.runLater(() -> applyNativeWindowIcons(stage));
         // 1.4.7：加载层已在 createScene 末尾显示，窗口第一帧就看得见；show 之后投一个 hide，
         // 覆盖 show 前后用户真正看得见的初始化窗口。300ms 最短显示由组件内部兜底，不阻塞 FX 线程。
         javafx.application.Platform.runLater(shell::hideLoading);
@@ -770,13 +778,25 @@ public class LauncherApp extends Application {
         return shell;
     }
 
+    /** 1.8.3：可用的窗口图标档位（升序；256 是母版，放最后）。全部来自 logo_256.png 的高质量下采样。 */
+    private static final int[] ICON_SIZES = {16, 20, 24, 32, 40, 48, 64, 96, 128, 256};
+
     /**
-     * 1.8.2：给主窗口挂多尺寸高清窗口图标（窗口图标 / 任务栏悬停缩略图不再用糊图）。
-     * 按 256 / 64 / 32 / 24 依次读 classpath 里同尺寸的 logo_N.png 原件位图加进 stage.getIcons()，
-     * 与托盘同源；JavaFX 按需挑原帧建对应尺寸 HICON。单张缺失 / 解码失败静默跳过，必须在
-     * stage.show() 之前调用；已挂过图标时幂等跳过。
+     * 1.8.3：给主窗口挂全套高清窗口图标（标题栏 / 任务栏按钮 / 悬停缩略图）。
+     *
+     * <p>按 16→256 升序把 classpath 里同尺寸的 logo_N.png 原件位图加进 {@code stage.getIcons()}
+     * （256 母版放最后）。实测（200% DPI + JavaFX 25）JavaFX 建窗口 HICON 时只会取列表里最贴近
+     * 32px 的那一档：32 这一档在位时它直接用原图，比让 JavaFX 把 256 缩下去更利落
+     * （32px HICON 的边缘梯度能量 18.45 vs 17.37）。
+     *
+     * <p>但 JavaFX 无论给多少档都只建 32x32 的 HICON，而 200% DPI 的任务栏按钮要 ~46px——
+     * 32→46 的放大就是"图标糊"的真凶，所以真正补齐靠 {@link #applyNativeWindowIcons(Stage)}
+     * 在 show() 之后再挂一个大尺寸 HICON。
+     *
+     * <p>单张缺失 / 解码失败静默跳过，必须在 {@code stage.show()} 之前调用；已挂过图标时幂等跳过。
+     * 包外可见是给 QA 探针复现真实启动路径用的，产品代码只在 {@code createStage()} 里调一次。
      */
-    private static void applyWindowIcons(Stage stage) {
+    public static void applyWindowIcons(Stage stage) {
         if (stage == null) {
             return;
         }
@@ -784,23 +804,140 @@ public class LauncherApp extends Application {
             if (!stage.getIcons().isEmpty()) {
                 return;
             }
-            for (int s : new int[] {256, 64, 32, 24}) {
-                try (java.io.InputStream in = LauncherApp.class.getResourceAsStream(
-                        "/com/mclauncher/logo_" + s + ".png")) {
-                    if (in == null) {
-                        continue;
-                    }
-                    javafx.scene.image.Image img = new javafx.scene.image.Image(in);
-                    if (img.isError() || !(img.getWidth() > 0) || !(img.getHeight() > 0)) {
-                        continue;
-                    }
+            for (int s : ICON_SIZES) {
+                javafx.scene.image.Image img = loadWindowIcon(s);
+                if (img != null) {
                     stage.getIcons().add(img);
-                } catch (Throwable ignored) {
-                    // 单张失败不影响其余尺寸
                 }
             }
         } catch (Throwable ignored) {
             // 窗口图标只是锦上添花，任何异常都不该影响启动
+        }
+    }
+
+    /** 读 classpath 里指定档位的图标；缺失 / 解码失败 / 尺寸对不上 → null（不抛）。 */
+    private static javafx.scene.image.Image loadWindowIcon(int size) {
+        try (java.io.InputStream in = LauncherApp.class.getResourceAsStream(
+                "/com/mclauncher/logo_" + size + ".png")) {
+            if (in == null) {
+                return null;
+            }
+            javafx.scene.image.Image img = new javafx.scene.image.Image(in);
+            if (img.isError() || (int) img.getWidth() != size || (int) img.getHeight() != size) {
+                return null;
+            }
+            return img;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /** 读 classpath 里指定档位图标的原始 PNG 字节（给 CreateIconFromResourceEx 用）；读不到 → null。 */
+    private static byte[] loadWindowIconBytes(int size) {
+        try (java.io.InputStream in = LauncherApp.class.getResourceAsStream(
+                "/com/mclauncher/logo_" + size + ".png")) {
+            if (in == null) {
+                return null;
+            }
+            byte[] data = in.readAllBytes();
+            return data.length == 0 ? null : data;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /** 当前的系统是不是 Windows（其它平台不碰 user32）。 */
+    private static boolean isWindowsHost() {
+        return System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win");
+    }
+
+    /**
+     * 1.8.3：把窗口图标换成真正的大 HICON——任务栏按钮与悬停缩略图标题栏在 200% DPI 下不再被放大糊掉。
+     *
+     * <p>为什么非要这么做：JavaFX 25 在 Windows 上建 HICON 固定 32x32（实测 getIcons() 给 1 档还是
+     * 10 档、100% 还是 200% DPI，WM_GETICON 拿到的都是 32x32），而 200% DPI 下任务栏按钮图标实测占
+     * 46px 物理像素，32→46 只能由系统拉伸 → 必糊。这里用 java.lang.foreign（JDK 25 自带 API，纯 Java、
+     * 不引第三方库、不用 JNI）调 user32：{@code CreateIconFromResourceEx} 直接把 classpath 里的 PNG
+     * 帧变成大 HICON（PNG 压缩图标帧是 Vista+ 支持的原生格式），再 {@code WM_SETICON} 挂到本进程的
+     * 主窗口上。ICON_BIG 与 ICON_SMALL 都给大图：SM_CXSMICON 在 200% DPI 只有 32，而缩略图标题栏
+     * 要 ~39~46px，给 32 还是会糊。
+     *
+     * <p>只在 show() 之后调（JavaFX 是建原生窗口时才写图标，早调会被覆盖）。任何一步失败——非 Windows、
+     * 找不到窗口、FFM 不可用、API 返回 0——都静默跳过：JavaFX 那套 32px 图标仍在，不影响启动。
+     * 真正的 Win32 调用在 {@link WindowIconNative}（反射调 java.lang.foreign，不依赖构建参数）。
+     * 包外可见是给 QA 探针按真实启动路径复现用的。
+     */
+    public static void applyNativeWindowIcons(Stage stage) {
+        try {
+            if (stage == null || !isWindowsHost()) {
+                return;
+            }
+            if (tryApplyNativeWindowIcons(stage)) {
+                return;
+            }
+            // 万一 show() 刚返回时窗口还没进 FindWindow 的表：350ms 后重试一次就收手
+            Thread t = new Thread(() -> {
+                try {
+                    Thread.sleep(350L);
+                } catch (InterruptedException ignored) {
+                    return;
+                }
+                javafx.application.Platform.runLater(() -> {
+                    try {
+                        tryApplyNativeWindowIcons(stage);
+                    } catch (Throwable ignored) {
+                        // 重试失败就保持 JavaFX 图标
+                    }
+                });
+            }, "gbl-window-icon");
+            t.setDaemon(true);
+            t.start();
+        } catch (Throwable ignored) {
+            // 图标清晰化只是锦上添花
+        }
+    }
+
+    /**
+     * 期望的原生 HICON 边长：按窗口输出缩放取 32*scale（100% → 32，200% → 64），且不小于 48——
+     * 任务栏 / 缩略图标题栏要 ~39~46px，小尺寸 HICON 一定会被放大。取「不小于期望的最小可用档位」，
+     * 系统只会做缩小（HALFTONE），比放大清晰得多。
+     */
+    private static int desiredNativeIconSize(Stage stage) {
+        double scale = 1.0;
+        try {
+            scale = stage.getOutputScaleX();
+        } catch (Throwable ignored) {
+            scale = 1.0;
+        }
+        int want = (int) Math.round(32.0 * Math.max(1.0, scale));
+        want = Math.max(48, want);
+        for (int s : ICON_SIZES) {
+            if (s >= want) {
+                return s;
+            }
+        }
+        return ICON_SIZES[ICON_SIZES.length - 1];
+    }
+
+    /**
+     * 一次 WM_SETICON 尝试：交给 {@link WindowIconNative}（内部用反射调 java.lang.foreign，
+     * 这样 {@code javac --release 21} 也能编过——FFM 在 21 里还是预览 API）。成功返回 true。
+     */
+    private static boolean tryApplyNativeWindowIcons(Stage stage) {
+        try {
+            String title = stage.getTitle();
+            if (title == null || title.isEmpty()) {
+                return false;
+            }
+            int size = desiredNativeIconSize(stage);
+            byte[] png = loadWindowIconBytes(size);
+            if (png == null) {
+                return false;
+            }
+            return WindowIconNative.setLargeIcon(title, png, size);
+        } catch (Throwable ex) {
+            System.err.println("[app] 窗口大图标挂载失败（保持 JavaFX 图标）: " + ex);
+            return false;
         }
     }
 
