@@ -74,18 +74,18 @@ public final class SettingsStore {
     }
 
     /**
-     * 实例隔离策略（版本隔离）：1.8.1 决定「新安装的实例」要不要自动开启隔离；1.8.2 起对已有实例立即生效，
-     * 见 {@link InstanceIsolation#reconcileAll(SettingsStore.InstanceIsolation)}。
+     * 实例隔离策略（版本隔离）。1.8.3 起是<b>实时策略</b>（照 HMCL 的运行目录口径）：实例隔离与否
+     * 由「当前设置 + 实例本身」每次启动 / 每次读取时实时算出，切档立即生效，不再有「已隔离的实例
+     * 保持不变」这种粘性状态（那会让三档在游戏里表现一模一样，见 {@link InstanceIsolation}）。
      *
-     * <p>切换后对已扫描到的实例按策略重算：ALL 全部隔离，MODDED 只隔离可装模组的，NONE 不新增；
-     * 未隔离 → 隔离前先把全局 {@code .minecraft} 的旧存档 / 模组 / 配置复制一份到各自版本目录
-     * （只复制、不移动、不覆盖已有），所以不会出现「打开游戏看不到自己的存档」。
-     * 已隔离的实例保持不变，切到 NONE 也不删标记、不取消隔离。
+     * <p>ALL → 所有合法实例都用自己的版本目录；MODDED → 只有可装模组的实例隔离，其余用公共目录；
+     * NONE → 全部用公共 {@code .minecraft}。实例第一次「变成隔离」时会把公共目录下的旧存档 / 模组 /
+     * 配置复制一份进它的版本目录（只复制、不移动、不覆盖已有），所以不会出现「打开游戏看不到存档」。
      */
     public enum InstanceIsolation {
-        ALL("隔离所有实例", "所有实例都用各自的版本目录；已有实例的旧存档 / 模组 / 配置会复制一份"),
-        MODDED("隔离模组实例", "可安装模组的实例用各自的版本目录；已有实例的旧存档 / 模组 / 配置会复制一份"),
-        NONE("不隔离实例", "不为实例开启版本隔离；已隔离的实例保持不变");
+        ALL("隔离所有实例", "所有实例都用各自的版本目录；切换后立即生效（首次开启会把公共目录的存档 / 模组 / 配置复制一份）"),
+        MODDED("隔离模组实例", "可安装模组的实例用各自的版本目录，其余用公共目录；切换后立即生效"),
+        NONE("不隔离实例", "所有实例都用公共目录（.minecraft）；切换后立即生效，已复制到实例目录的数据保留不动");
 
         private final String label;
         private final String hint;
@@ -100,7 +100,7 @@ public final class SettingsStore {
             return label;
         }
 
-        /** 选项副标（一句话说明这一档对什么生效）。 */
+        /** 选项副标（一句话说明这一档对什么生效，含「切换后立即生效」）。 */
         public String hint() {
             return hint;
         }
@@ -139,7 +139,8 @@ public final class SettingsStore {
      */
     private final DownloadSource downloadSource;
     /**
-     * 1.8.1 实例隔离策略；1.8.2 起对已有实例立即生效（旧数据复制到各自目录，已隔离的保持不变，见 {@link InstanceIsolation}）。
+     * 实例隔离策略：1.8.3 起为实时策略——实例是否隔离由它 + 实例本身每次实时算出，切档立即生效
+     * （见 {@link InstanceIsolation#shouldIsolate(SettingsStore.InstanceIsolation, String)}）。
      */
     private final InstanceIsolation instanceIsolation;
     /**
