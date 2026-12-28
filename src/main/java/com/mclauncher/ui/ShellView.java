@@ -19730,7 +19730,7 @@ public final class ShellView implements UpdateController.UpdateUi {
                         "下载用的线路，切换后立即生效。",
                         downloadSourceSelect()),
                 row("实例隔离",
-                        "把每个游戏的存档 / 模组 / 配置放进各自的版本目录，互不串档；切换后对已有实例立即生效（旧数据会复制一份到各自目录）。",
+                        "把每个游戏的存档 / 模组 / 配置放进各自的版本目录，互不串档；切换后立即生效，首次隔离的实例会把公共目录的存档 / 模组 / 配置复制一份过去。",
                         instanceIsolationControl()),
                 row("清理缓存",
                         "清空封面缓存，不影响已下载的游戏。",
@@ -20712,11 +20712,12 @@ public final class ShellView implements UpdateController.UpdateUi {
     }
 
     /**
-     * 1.8.2 实例隔离三档：与下载源同款的下拉选择（setting-select）；切换后对存量实例立即生效。
+     * 1.8.3 实例隔离三档：与下载源同款的下拉选择（setting-select）；隔离状态是<b>实时策略</b>，
+     * 切换后下一次启动 / 下一次读取立刻按新档位算运行目录（见 {@code InstanceIsolation#shouldIsolate}）。
      *
-     * <p>顺序固定 ALL / MODDED / NONE，下标即 {@code ordinal()}。切换时先同步 publish——
-     * {@link #commitSettings()} 有 300ms 防抖，不先发布的话后台 reconcile 会读到旧策略；
-     * 再在后台线程按新策略重算，结果回 FX 线程刷新并按需 toast（见 {@link #runIsolationReconcile}）。
+     * <p>顺序固定 ALL / MODDED / NONE，下标即 {@code ordinal()}。切换时先同步 publish（{@link #commitSettings()}
+     * 有 300ms 防抖，不先发布的话后台 reconcile 会读到旧策略），再在后台线程按新策略给「本次要隔离」的
+     * 存量实例补一次旧数据迁移，结果回 FX 线程刷新并按需 toast（见 {@link #runIsolationReconcile}）。
      */
     private Node instanceIsolationControl() {
         ComboBox<String> box = new ComboBox<>();
@@ -20760,11 +20761,12 @@ public final class ShellView implements UpdateController.UpdateUi {
     }
 
     /**
-     * 1.8.2：按给定策略在后台重算全部已有实例的隔离状态（{@link InstanceIsolation#reconcileAll}）。
+     * 1.8.3：按给定策略在后台重算全部已有实例（{@link InstanceIsolation#reconcileAll}）。
      *
-     * <p>守护线程跑旧数据复制 + 补标记；完成后回 FX 线程刷新游戏列表 / 模组页 / 游戏管理页，
-     * 并按结果给一次 toast 摘要：本次新标记（含失败）与切到「不隔离」会提示；
-     * 全部已隔离等无变化情况保持安静，不刷屏。
+     * <p>守护线程只做两件事：给「本次要隔离」的存量实例补一次旧数据迁移（复制）＋补兼容标记。
+     * 「不隔离」的实例不动数据、不删旧标记——隔离状态本身已经由设置实时决定。
+     * 完成后回 FX 线程刷新游戏列表 / 模组页 / 游戏管理页，并按结果给一次 toast 摘要：
+     * 本次新开启隔离的、迁移失败的、以及切到「不隔离」都会提示；其余情况保持安静，不刷屏。
      */
     private void runIsolationReconcile(SettingsStore.InstanceIsolation policy) {
         Thread t = new Thread(() -> {
@@ -20802,11 +20804,15 @@ public final class ShellView implements UpdateController.UpdateUi {
                     toast("已为 " + res.marked() + " 个已有实例开启隔离（旧数据已复制到各自目录）");
                 }
                 if (res.failed() > 0) {
-                    toast(res.failed() + " 个实例没隔离成功（旧数据复制失败），已保持原样");
+                    // 旧数据没迁成：本次按空实例目录继续，下次重算 / 下次启动会自动重试
+                    toast(res.failed() + " 个实例的旧数据没复制成功，本次先按空目录启动，下次会自动重试");
                 }
-                if (res.marked() == 0 && res.failed() == 0
-                        && policy == SettingsStore.InstanceIsolation.NONE) {
-                    toast("已切换为不隔离实例；已隔离的实例保持不变");
+                if (res.marked() == 0 && res.failed() == 0) {
+                    if (policy == SettingsStore.InstanceIsolation.NONE) {
+                        toast("已切换为不隔离实例；所有实例改用公共目录（.minecraft）");
+                    } else if (res.adopted() > 0) {
+                        toast("已为 " + res.adopted() + " 个实例开启隔离（旧数据已复制到各自目录）");
+                    }
                 }
             });
         }, "gbl-isolation-reconcile");
