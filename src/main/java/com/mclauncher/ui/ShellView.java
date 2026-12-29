@@ -485,12 +485,6 @@ public final class ShellView implements UpdateController.UpdateUi {
     private boolean isolationStartupDone;
     /** 1.8.4：程序回读「启动游戏自动切独显」开关时的闸门，避免 refreshSettingsUi 反过来写配置。 */
     private boolean autoGpuGuard;
-    /** 1.8.4：游戏管理页「版本隔离」开关（单实例覆盖全局三档，照 HMCL 每实例覆盖项）。 */
-    private ToggleSwitch gameIsoToggle;
-    /** 1.8.4：游戏管理页「版本隔离」当前态说明（隔离态 / 存档位置 / 来源）。 */
-    private Label gameIsoHint;
-    /** 1.8.4：程序回读「版本隔离」开关时的闸门，避免回填把状态写回磁盘。 */
-    private boolean gameIsoUiSync;
 
     /** 0.9.7：设置页「出海线路」当前线路文字（重新测速后就地刷新，不重建整页）。 */
     private Label lineStatusLabel;
@@ -12091,6 +12085,8 @@ public final class ShellView implements UpdateController.UpdateUi {
         detachLazyBody(gameMgmtWorldBody);
         // 0.8.8 Q3：管理页与「这次装到哪」统一取值口，否则「装进 B、却去 A 的管理页看」自然看不见。
         final String game = effectiveGameId();
+        // 1.8.5：该页所有行内动作（启停 / 卸载 / 打开目录）与「当前所选实例」对齐
+        InstanceIsolation.setActive(game);
         // 0.9.0 R-04：状态卡左侧块图标随当前游戏类型更新（缺图回退 CUBE，不 NPE）
         if (gameMgmtStatusIcon != null) {
             String gk = currentGameEntry == null ? null : currentGameEntry.type().name();
@@ -12136,11 +12132,12 @@ public final class ShellView implements UpdateController.UpdateUi {
             }
         }
         // 0.8.7：资源包 / 光影 / 世界 三段本地内容（全局可管，与当前游戏无关，故在选游戏判断前填）
-        refreshContentMgmtSection(ContentStore.Kind.RESOURCEPACK, gameMgmtResourcePackBody,
+        // 1.8.5：显式按当前所选实例扫（隔离 → versions/<id>/saves|resourcepacks|shaderpacks；不隔离 → 公共 .minecraft）
+        refreshContentMgmtSection(game, ContentStore.Kind.RESOURCEPACK, gameMgmtResourcePackBody,
                 "还没装资源包。去「资源包」页挑一个装上吧。");
-        refreshContentMgmtSection(ContentStore.Kind.SHADER, gameMgmtShaderBody,
+        refreshContentMgmtSection(game, ContentStore.Kind.SHADER, gameMgmtShaderBody,
                 "还没装光影。去「光影」页挑一个装上吧（需要 OptiFine 或 Iris 才生效）。");
-        refreshContentMgmtSection(ContentStore.Kind.WORLD, gameMgmtWorldBody,
+        refreshContentMgmtSection(game, ContentStore.Kind.WORLD, gameMgmtWorldBody,
                 "还没导入世界。去「世界」页挑一个装上吧。");
         if (game == null) {
             gameMgmtStatus.setText("还没有当前游戏：去「游戏列表」选一个，或去「下载」装一个。");
@@ -12153,7 +12150,6 @@ public final class ShellView implements UpdateController.UpdateUi {
                         modCenterEmpty("先选一个游戏，才能看它装了哪些模组。"));
             }
             applyAllLazyContentBodies();   // 1.4.1：空游戏路径也要收口，避免旧监听残留
-            refreshGameIsolationUi();   // 1.8.4：没游戏时也要把「版本隔离」开关置灰 + 写「还没有当前游戏」
             return;
         }
         LoaderInstaller.Status status = null;
@@ -12196,7 +12192,8 @@ public final class ShellView implements UpdateController.UpdateUi {
 
         // 已装模组段：扫 mods 目录，复用 modRow（带封面 + 启停 + 卸载）
         if (gameMgmtModsBody != null) {
-            List<ModStore.Mod> mods = ModStore.scan();
+            // 1.8.5：显式按当前所选实例扫（隔离 → versions/<id>/mods；不隔离 → 公共 .minecraft/mods）
+            List<ModStore.Mod> mods = ModStore.scan(game);
             // 索引里记的 filename → projectId，封面异步拉图标用
             Map<String, String> pidByFile = new HashMap<>();
             for (ModIndex.Entry e : ModIndex.entries(game)) {
@@ -12214,18 +12211,22 @@ public final class ShellView implements UpdateController.UpdateUi {
             }
         }
         applyAllLazyContentBodies();   // 1.4.1：五个长区块统一走懒挂载 + 卡片级缓存
-        refreshGameIsolationUi();   // 1.8.4：末页「版本隔离」开关 / 状态跟着当前游戏一起回读
     }
 
     // ---------------------------------------------------------------- 0.8.7 本地内容管理（资源包 / 光影 / 世界）
 
-    /** 把某类本地内容扫出来填进对应管理段；scan 读不坏不抛，目录没有就返回空列表。 */
-    private void refreshContentMgmtSection(ContentStore.Kind kind, VBox body, String emptyMsg) {
+    /**
+     * 把某类本地内容扫出来填进对应管理段；scan 读不坏不抛，目录没有就返回空列表。
+     *
+     * <p>1.8.5：按显式实例 id 扫（{@link ContentStore#scan(String, ContentStore.Kind)}），
+     * 隔离实例落 {@code versions/<id>} 下，不隔离实例落公共 {@code .minecraft}，与 {@link #refreshGameManage()} 所选一致。
+     */
+    private void refreshContentMgmtSection(String id, ContentStore.Kind kind, VBox body, String emptyMsg) {
         if (body == null) {
             return;
         }
         body.getChildren().clear();
-        List<ContentStore.Item> items = ContentStore.scan(kind);
+        List<ContentStore.Item> items = ContentStore.scan(id, kind);
         if (items.isEmpty()) {
             body.getChildren().add(modCenterEmpty(emptyMsg));
             return;
@@ -12920,8 +12921,12 @@ public final class ShellView implements UpdateController.UpdateUi {
                     return;   // 程序在回填选项，不是用户改选择
                 }
                 String keep = modGameBox.getValue();
-                if (java.util.Objects.equals(keep, modCenterGameId)) {
+                if (keep == null) {
                     return;
+                }
+                if (java.util.Objects.equals(keep, modCenterGameId)
+                        && java.util.Objects.equals(keep, currentGameId)) {
+                    return;   // 选的就是当前这个，无需动作
                 }
                 boolean gameChanged = !java.util.Objects.equals(modCenterGameId, keep);
                 modCenterGameId = keep;
@@ -12930,12 +12935,17 @@ public final class ShellView implements UpdateController.UpdateUi {
                     modLoaderVersions.clear();   // 换游戏了，上一个的版本列表作废
                 }
                 refreshModCenterStatus();
-                // 0.9.6 r3 A3：三个内容 tab（4..6）共用本单例下拉。原来内容页自建的局部
-                // gameBox 做法是 setCurrentGame(v) + showDownloadTab(index)（写全局当前游戏并
-                // 重绘当前 tab），这里按当前激活的下载 tab 分流，保持行为等价；
-                // modGameBoxSyncing 已在 refreshModCenter() 回填处压住，不会递归触发本监听器。
+                // 1.8.5：下拉选中即让全局当前游戏跟上（setCurrentGame 语义）——「下载页 / 游戏管理页所选实例」
+                // 与「启动的实例」永远是同一个：settings.currentGame 落盘、active==keep、下拉回填 keep。
+                // setCurrentGame 内部会调 refreshModCenter()（回填处自带 modGameBoxSyncing 防递归）；
+                // 全局本来就是 keep 时 setCurrentGame 早退，这里补一次 refreshModCenter() 回落。
+                boolean sameAsGlobal = java.util.Objects.equals(keep, currentGameId);
+                setCurrentGame(keep);
+                if (sameAsGlobal) {
+                    refreshModCenter();
+                }
+                // 0.9.6 r3 A3：三个内容 tab（4..6）共用本单例下拉——重绘当前 tab；其余三 tab 各刷一遍。
                 if (currentDownloadTab >= 4 && currentDownloadTab <= 6) {
-                    setCurrentGame(keep);
                     showDownloadTab(currentDownloadTab);
                 } else {
                     refreshLoaderTab();
@@ -13047,8 +13057,9 @@ public final class ShellView implements UpdateController.UpdateUi {
         folder.getStyleClass().add("btn-ghost");
         folder.setMinHeight(34);
         folder.setOnAction(e -> {
-            if (currentGameId != null) {
-                runDiskOp(() -> GameScanner.openFolder(currentGameId), "打开文件夹");
+            if (currentGameId != null && !currentGameId.isBlank()) {
+                // 1.8.5：打开运行根（与游戏实际落点一致：隔离 → versions/<id>，不隔离 → 公共 .minecraft）
+                runDiskOp(() -> com.mclauncher.Platform.reveal(InstanceIsolation.gameDir(currentGameId)), "打开文件夹");
             } else {
                 toast("还没有当前游戏");
             }
@@ -13074,27 +13085,7 @@ public final class ShellView implements UpdateController.UpdateUi {
         entryCard.getStyleClass().addAll("card", "mgmt-entry-card");
         entryCard.setPadding(new Insets(14, 16, 14, 16));
 
-        // 1.8.4：版本隔离（单实例覆盖全局三档，照 HMCL 的 runningDirectory 覆盖项落盘）
-        gameIsoToggle = new PillSwitch(false);
-        gameIsoToggle.selectedProperty().addListener((obs, ov, nv) -> {
-            if (gameIsoUiSync) {
-                return;   // 程序回读压住监听器：界面回填不该把状态写回磁盘
-            }
-            onGameIsoToggled(nv);
-        });
-        gameIsoHint = new Label("当前：未隔离 · 存档位置 .minecraft");
-        gameIsoHint.getStyleClass().add("setting-desc");
-        gameIsoHint.setWrapText(true);
-        VBox gameIsoBody = new VBox(10,
-                row("当前游戏用独立运行目录",
-                        "开＝用 versions/<id> 独立运行目录（存档 / 模组 / 配置 / 日志各自独立）；"
-                                + "关＝用公共目录 .minecraft。",
-                        gameIsoToggle),
-                gameIsoHint);
-        VBox gameIsoBox = buildMgmtSection("版本隔离",
-                "开启后当前实例用独立运行目录 versions/<id>（存档 / 模组 / 配置 / 日志独立）；"
-                        + "关闭则用公共 .minecraft。关掉不会删任何文件，随时可切回。",
-                gameIsoBody);
+        // 1.8.5：游戏管理页的「版本隔离」开关卡片整张删除——三档设置（设置页「实例隔离」）是唯一入口
 
         // 已安装加载器段：类型 + 版本 + 更换 / 卸载（更换跳下载页加载器 tab）
         gameMgmtLoaderBody = new VBox(10);
@@ -13104,7 +13095,7 @@ public final class ShellView implements UpdateController.UpdateUi {
         // 1.4：五个内容区块已经搬到各自的 buildXxxPage()（同一个节点，只有一个父节点），
         // 游戏管理页只保留加载器区块 + 状态卡 + 入口卡 + 五个快捷按钮。
 
-        page.getChildren().addAll(title, desc, shortcuts, statusRow, entryCard, gameIsoBox, gameMgmtLoaderBox);
+        page.getChildren().addAll(title, desc, shortcuts, statusRow, entryCard, gameMgmtLoaderBox);
         refreshGameManage();
 
 
@@ -19763,7 +19754,7 @@ public final class ShellView implements UpdateController.UpdateUi {
                         "下载用的线路，切换后立即生效。",
                         downloadSourceSelect()),
                 row("实例隔离",
-                        "三档是默认策略，切换后立刻写进所有实例并生效；想只改某一个，去「游戏管理」页用「版本隔离」开关单独覆盖。首次隔离会把公共目录的存档 / 模组 / 配置复制一份过去。",
+                        "三档直接决定每个实例用哪个运行目录，切换立即生效：隔离的实例只用 versions/<id> 里的存档 / 模组 / 配置，不隔离的实例都共用公共 .minecraft。",
                         instanceIsolationControl()),
                 row("清理缓存",
                         "清空封面缓存，不影响已下载的游戏。",
@@ -20749,14 +20740,13 @@ public final class ShellView implements UpdateController.UpdateUi {
     }
 
     /**
-     * 1.8.3 实例隔离三档：与下载源同款的下拉选择（setting-select）；1.8.4 起三档＝<b>默认策略</b>——
-     * 切档立刻 {settings.save()} 落盘并 {@code InstanceIsolation#materializePolicy} 写进每个实例
-     * （{@code versions/<id>/.gbl/instance-settings.json}），下一局启动就按新目录跑；
-     * 单个实例要单独覆盖去「游戏管理」页的「版本隔离」开关。
+     * 实例隔离三档：与下载源同款的下拉选择（setting-select）。1.8.5 起三档就是<b>全局唯一真源</b>：
+     * 切档立刻 {@code settings.save()} 落盘，实时直接决定每个实例的运行目录（不落每实例文件、不看它，
+     * 也没有「游戏管理」页的单实例开关）；下一局启动 / 下一次界面读取马上按新档算目录。
      *
      * <p>顺序固定 ALL / MODDED / NONE，下标即 {@code ordinal()}。切换时先同步 publish（{@link #commitSettings()}
-     * 有 300ms 防抖，不先发布的话后台 reconcile 会读到旧策略），再在后台线程按新策略给「本次要隔离」的
-     * 存量实例补一次旧数据迁移，结果回 FX 线程刷新并按需 toast（见 {@link #runIsolationReconcile}）。
+     * 有 300ms 防抖，不先发布的话后台 reconcile 会读到旧策略），再在后台线程按新策略补兼容标记（不复制数据），
+     * 结果回 FX 线程刷新并按需 toast（见 {@link #runIsolationReconcile}）。
      */
     private Node instanceIsolationControl() {
         ComboBox<String> box = new ComboBox<>();
@@ -20774,15 +20764,13 @@ public final class ShellView implements UpdateController.UpdateUi {
             int idx = Math.max(0, Math.min(box.getSelectionModel().getSelectedIndex(),
                     SettingsStore.InstanceIsolation.values().length - 1));
             SettingsStore.InstanceIsolation opt = SettingsStore.InstanceIsolation.values()[idx];
+            // 1.8.5：三档就是全局唯一真源，实时生效——先同步发布并立即落盘（不赌 300ms 防抖），
+            // 所有实例（启动 / 游戏管理 / 数据目录）下一次读取马上按新档算运行目录
             settings = settings.withInstanceIsolation(opt);
-            SettingsStore.publish(settings);   // 必须同步发布：防抖 300ms 内后台 reconcile 要读到新策略
-            settings.save();   // 1.8.4：立即落盘，不赌 300ms 防抖
+            SettingsStore.publish(settings);
+            settings.save();
             refreshInstanceIsolationUi();
             commitSettings();
-            // 1.8.4：三档＝默认策略——切档立刻写进所有实例（每实例覆盖项落盘），
-            // 下一局启动 / 下一次读取立刻按新目录跑，不再靠内存里推出来的旧快照
-            InstanceIsolation.materializePolicy(opt);
-            refreshGameIsolationUi();
             runIsolationReconcile(opt);
         });
         wireDarkPopup(box);   // 深色弹层补底，与主题 / 下载源下拉一致
@@ -20804,115 +20792,12 @@ public final class ShellView implements UpdateController.UpdateUi {
         }
     }
 
-    // ------------------------------------------------------------ 1.8.4 游戏管理页「版本隔离」（单实例覆盖）
-
     /**
-     * 1.8.4：用户在游戏管理页拨动「版本隔离」开关（{@link #gameIsoUiSync} 已在监听器里拦过程序回读）。
+     * 按给定策略在后台重算全部已有实例（{@link InstanceIsolation#reconcileAll}）。
      *
-     * <p>顺序：当前游戏 id → 无效就提示「还没有当前游戏」；否则把覆盖态落盘
-     * （{@link InstanceIsolation#setInstanceState}）→ 立刻刷新界面三处 → toast 结果 →
-     * 若这次是「开」且现在确实隔离，则在<b>后台线程</b>补一次旧数据复制
-     * （{@link InstanceIsolation#ensureAdopted}，整目录复制不能堵 FX 线程），复制完回 FX 线程再刷。
-     */
-    private void onGameIsoToggled(boolean nv) {
-        String id = effectiveGameId();
-        if (id == null || id.isBlank()) {
-            toast("还没有当前游戏");
-            refreshGameIsolationUi();
-            return;
-        }
-        InstanceIsolation.setInstanceState(id, nv ? InstanceIsolation.InstanceState.ISOLATED
-                : InstanceIsolation.InstanceState.SHARED);
-        final boolean isolatedNow = InstanceIsolation.isIsolated(id);
-        refreshAfterGameIsoChange();
-        toast(nv
-                ? "已为 " + id + " 开启版本隔离（存档 / 模组在 versions/" + id + "）"
-                : "已关闭 " + id + " 的版本隔离（改用公共 .minecraft）");
-        if (nv && isolatedNow) {
-            Thread t = new Thread(() -> {
-                try {
-                    // 补复制公共目录的旧存档 / 模组 / 配置（已复制过的项会自动跳过）
-                    InstanceIsolation.ensureAdopted(id);
-                } catch (Throwable ex) {
-                    System.err.println("[isolation] 版本隔离补复制旧数据异常: " + id + " -> " + ex);
-                }
-                javafx.application.Platform.runLater(this::refreshAfterGameIsoChange);
-            }, "gbl-game-iso-adopt");
-            t.setDaemon(true);
-            t.start();
-        }
-    }
-
-    /** 1.8.4：某个实例的版本隔离变了之后，把受它影响的三处界面一起刷一遍（只能在 FX 线程调）。 */
-    private void refreshAfterGameIsoChange() {
-        refreshGameIsolationUi();
-        refreshGames();
-        refreshGameManage();
-        if (modGameBox != null) {
-            refreshModCenter();
-        }
-    }
-
-    /**
-     * 1.8.4：回读游戏管理页「版本隔离」开关与状态文字（守卫 {@link #gameIsoUiSync}）。
-     *
-     * <p>开关/控件还没建（{@code gameIsoToggle == null}）直接返回；没有当前游戏 → 置灰 + 提示；
-     * 有 → 可点、状态回读 {@link InstanceIsolation#isIsolated(String)}，说明文字写清「现在存哪 + 谁定的」。
-     */
-    private void refreshGameIsolationUi() {
-        if (gameIsoToggle == null) {
-            return;
-        }
-        String id = effectiveGameId();
-        if (id == null || id.isBlank()) {
-            gameIsoUiSync = true;
-            try {
-                gameIsoToggle.setSelected(false);
-            } finally {
-                gameIsoUiSync = false;
-            }
-            gameIsoToggle.setDisable(true);
-            if (gameIsoHint != null) {
-                gameIsoHint.setText("还没有当前游戏");
-            }
-            return;
-        }
-        final boolean iso = InstanceIsolation.isIsolated(id);
-        String source;
-        InstanceIsolation.InstanceState st;
-        try {
-            st = InstanceIsolation.instanceState(id);
-        } catch (Throwable ex) {
-            st = InstanceIsolation.InstanceState.INHERIT;
-        }
-        if (st == InstanceIsolation.InstanceState.ISOLATED) {
-            source = "实例单独开启";
-        } else if (st == InstanceIsolation.InstanceState.SHARED) {
-            source = "实例单独关闭";
-        } else {
-            source = "跟随全局策略：" + settings.instanceIsolation().label();
-        }
-        gameIsoToggle.setDisable(false);
-        gameIsoUiSync = true;
-        try {
-            gameIsoToggle.setSelected(iso);
-        } finally {
-            gameIsoUiSync = false;
-        }
-        if (gameIsoHint != null) {
-            gameIsoHint.setText("当前：" + (iso
-                    ? "已隔离 · 存档位置 versions/" + id
-                    : "未隔离 · 存档位置 .minecraft") + "（" + source + "）");
-        }
-    }
-
-    /**
-     * 1.8.3：按给定策略在后台重算全部已有实例（{@link InstanceIsolation#reconcileAll}）。
-     *
-     * <p>守护线程只做两件事：给「本次要隔离」的存量实例补一次旧数据迁移（复制）＋补兼容标记。
-     * 「不隔离」的实例不动数据、不删旧标记——隔离状态本身已经由设置实时决定。
-     * 完成后回 FX 线程刷新游戏列表 / 模组页 / 游戏管理页，并按结果给一次 toast 摘要：
-     * 本次新开启隔离的、迁移失败的、以及切到「不隔离」都会提示；其余情况保持安静，不刷屏。
+     * <p>1.8.5：守护线程只做一件事——给「按当前三档应当隔离」的存量实例补兼容标记（{@code .gbl-isolated}），
+     * <b>不复制任何数据</b>、不写封口标记；「不隔离」的实例不动数据、不删旧标记。
+     * 完成后回 FX 线程刷新游戏列表 / 模组页 / 游戏管理页，并按结果给一次 toast 摘要：其余情况保持安静，不刷屏。
      */
     private void runIsolationReconcile(SettingsStore.InstanceIsolation policy) {
         Thread t = new Thread(() -> {
@@ -20947,17 +20832,14 @@ public final class ShellView implements UpdateController.UpdateUi {
                     return;
                 }
                 if (res.marked() > 0) {
-                    toast("已为 " + res.marked() + " 个已有实例开启隔离（旧数据已复制到各自目录）");
+                    toast("已按当前隔离策略为 " + res.marked() + " 个已有实例补写隔离标记");
                 }
                 if (res.failed() > 0) {
-                    // 旧数据没迁成：本次按空实例目录继续，下次重算 / 下次启动会自动重试
-                    toast(res.failed() + " 个实例的旧数据没复制成功，本次先按空目录启动，下次会自动重试");
+                    toast(res.failed() + " 个实例的隔离标记没写成，下次会重试");
                 }
                 if (res.marked() == 0 && res.failed() == 0) {
                     if (policy == SettingsStore.InstanceIsolation.NONE) {
                         toast("已切换为不隔离实例；所有实例改用公共目录（.minecraft）");
-                    } else if (res.adopted() > 0) {
-                        toast("已为 " + res.adopted() + " 个实例开启隔离（旧数据已复制到各自目录）");
                     }
                 }
             });
@@ -21306,12 +21188,9 @@ public final class ShellView implements UpdateController.UpdateUi {
         applyAppearance(false);
         commitSettings();
         // 1.8.2：恢复默认后立刻同步发布（不等 300ms 防抖），再按默认策略重算一次存量实例隔离
+        // 1.8.5：三档＝全局唯一真源，恢复默认立即生效（不落每实例文件、不复制数据）
         SettingsStore.publish(settings);
-        settings.save();   // 1.8.4：立即落盘，与设置页下拉切档同口径（不赌 300ms 防抖）
-        // 1.8.4：恢复默认也要把三档写进每个实例，避免实例覆盖项与新默认档打架
-        // （否则 config.json 回到「隔离模组实例」，各实例的 ISOLATED / SHARED 还留着上一档的值）
-        InstanceIsolation.materializePolicy(settings.instanceIsolation());
-        refreshGameIsolationUi();
+        settings.save();   // 立即落盘，与设置页下拉切档同口径（不赌 300ms 防抖）
         runIsolationReconcile(settings.instanceIsolation());
     }
 
@@ -22451,17 +22330,16 @@ public final class ShellView implements UpdateController.UpdateUi {
         return card;
     }
 
-    /** 「打开游戏目录」的点击处理（1.7.4 从 buildHero 内联拆成独立方法，逻辑逐行保持）。 */
+    /** 「打开游戏目录」的点击处理（1.7.4 从 buildHero 内联拆成独立方法；1.8.5 改打开运行根）。 */
     private void openCurrentGameFolder() {
-        if (currentGameId == null) {
+        if (currentGameId == null || currentGameId.isBlank()) {
             toast("还没有当前游戏");
             return;
         }
-        Path dir;
+        // 1.8.5：打开运行根——与游戏实际落点一致（隔离 → versions/<id>，不隔离 → 公共 .minecraft），
+        // 与游戏管理状态卡「打开文件夹」同口径（Platform.reveal(Path) 已公开，不再经 GameScanner.gameDirFor）。
+        Path dir = InstanceIsolation.gameDir(currentGameId);
         try {
-            // r4：用 public 的 gameDirFor 自己拼出 UI 当前游戏目录（不依赖 openFolder
-            // 内部私有的 gameDir 解析），currentGameId 带加载器后缀时也按同一 id 落地。
-            dir = GameScanner.gameDirFor(currentGameId);
             Files.createDirectories(dir);   // 只创建不删除：reveal 对不存在的路径会静默 return
         } catch (IOException | RuntimeException ex) {
             String msg = "打不开游戏目录（目录创建失败）：" + ex.getMessage();
@@ -22475,8 +22353,8 @@ public final class ShellView implements UpdateController.UpdateUi {
             setConsoleStatus(msg);
             return;
         }
-        // 目录已确认存在，复用管理页已验证的 runDiskOp(GameScanner.openFolder) 写法。
-        runDiskOp(() -> GameScanner.openFolder(currentGameId), "打开文件夹");
+        // 目录已确认存在，复用管理页已验证的 runDiskOp(...) 写法。
+        runDiskOp(() -> com.mclauncher.Platform.reveal(dir), "打开文件夹");
         String ok = "已打开游戏目录：" + dir;   // r4：点击后至少有一个可见反馈，绝不静默
         toast(ok);
         setConsoleStatus(ok);
