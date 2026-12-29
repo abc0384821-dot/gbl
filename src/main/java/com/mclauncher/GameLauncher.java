@@ -239,7 +239,7 @@ public final class GameLauncher {
         Path gameDir = GameScanner.gameDirFor(id);
         // 1.8.1：运行根（cwd / game_directory / options.txt / 日志与崩溃报告）按隔离状态取：
         // 隔离实例 → versions/<id>；未隔离 → Platform.minecraftDir()（与 1.8 一致）
-        // 1.8.3：隔离状态是「当前设置实时算」的（ALL / MODDED / NONE），见 InstanceIsolation.shouldIsolate
+        // 1.8.3：隔离状态实时算（ALL / MODDED / NONE）；1.8.4 起每实例覆盖项优先，见 InstanceIsolation.isIsolated
         Path runDir = InstanceIsolation.gameDir(id);
         // 1.8.3：刚把下拉切到「隔离」就立刻点启动时，后台 reconcile 可能还没给这个实例迁移过公共数据。
         // 这里在真正做校验 / 写入之前同步补一次（幂等、只复制不覆盖、绝不抛），避免第一局进去是空存档。
@@ -1193,6 +1193,40 @@ public final class GameLauncher {
     }
 
     /**
+     * 1.8.4：诊断里「实例隔离」那一行的来源说明——隔离态到底是谁定的（绝不抛）。
+     *
+     * <ul>
+     *   <li>每实例覆盖 {@code ISOLATED} → 「实例单独开启」；</li>
+     *   <li>每实例覆盖 {@code SHARED} → 「实例单独关闭」；</li>
+     *   <li>没有覆盖项（{@code INHERIT}）→ 「跟随全局策略：<档位 label>」。</li>
+     * </ul>
+     */
+    private static String isolationSourceForInfo(String id) {
+        try {
+            InstanceIsolation.InstanceState st = InstanceIsolation.instanceState(id);
+            if (st == InstanceIsolation.InstanceState.ISOLATED) {
+                return "实例单独开启";
+            }
+            if (st == InstanceIsolation.InstanceState.SHARED) {
+                return "实例单独关闭";
+            }
+        } catch (Throwable ignored) {
+            // 读不到覆盖态就走全局策略文案，诊断本身绝不能因此失败
+        }
+        SettingsStore.InstanceIsolation policy = null;
+        try {
+            SettingsStore st = SettingsStore.get();
+            policy = st == null ? null : st.instanceIsolation();
+        } catch (Throwable ignored) {
+            // 读不到设置等价于用默认档（MODDED）
+        }
+        if (policy == null) {
+            policy = SettingsStore.InstanceIsolation.MODDED;
+        }
+        return "跟随全局策略：" + policy.label();
+    }
+
+    /**
      * 组装 {@code launch-info.txt}：启动命令（脱敏）、classpath、Java 路径/版本、环境、
      * 元信息完整度、缺库清单、最后一次 Blocked 原因。任何一项读不到都写「读不到」，
      * 绝不让导出本身失败。
@@ -1213,6 +1247,7 @@ public final class GameLauncher {
                 .append(" MB\n");
         sb.append("游戏目录: ").append(Platform.minecraftDir().toAbsolutePath()).append('\n');
         sb.append("实例隔离: ").append(InstanceIsolation.isIsolated(lastPrepareId) ? "是" : "否")
+                .append("（").append(isolationSourceForInfo(lastPrepareId)).append("）")
                 .append(" / 运行根: ").append(InstanceIsolation.gameDir(lastPrepareId)).append('\n');
         sb.append("便携模式: ").append(portableMode() ? "是" : "否").append('\n');
         sb.append("自带完整 JRE (jre/bin/java): ").append(bundledJrePresent() ? "存在" : "缺失")
