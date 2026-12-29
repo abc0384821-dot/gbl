@@ -29,6 +29,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *   <li>所有注册表读写都带超时且只调用于后台线程，失败只打日志，绝不阻塞 JavaFX 线程或启动流程。</li>
  *   <li>「启动后关闭启动器」时由独立的小守护进程等游戏退出再恢复，不让偏好留在系统里。</li>
  * </ul>
+ *
+ * <p><b>1.8.4 修正</b>：之前 {@code arm()} 读到原值已有 {@code GpuPreference=2} 就直接「无需改动」返回，
+ * 于是开关<b>两向都没效果</b>（开不写、关不撤）。现在：开＝写高性能并在退出后恢复原值；
+ * 关＝把之前写进去的高性能偏好<b>撤掉</b>（{@link #stripHigh} / {@link #disableHigh}），回到系统默认显卡。
  */
 public final class GpuModeSwitch {
 
@@ -36,6 +40,12 @@ public final class GpuModeSwitch {
     public static final String FP_1_7_3_GPU = "GBL 1.7.3 启动游戏自动切仅限GPU退出恢复设置可关";
     static {
         System.err.println("[gpu] " + FP_1_7_3_GPU);
+    }
+
+    /** 1.8.4 指纹：关开关撤掉游戏 Java 的高性能 GPU 偏好、开开关启动前写退出后恢复。构建门禁按字节扫，勿改。 */
+    public static final String FP_1_8_4_GPU = "GBL 1.8.4 独显开关关时撤掉GPU偏好开时退出恢复";
+    static {
+        System.err.println("[gpu] " + FP_1_8_4_GPU);
     }
 
     private static final String REG_EXE = "C:\\Windows\\System32\\reg.exe";
@@ -94,6 +104,11 @@ public final class GpuModeSwitch {
 
     public static String mergeHighForTests173(String original) {
         return mergeHigh(original);
+    }
+
+    /** 1.8.4 测试钩子：关开关时把原值里的 {@code GpuPreference=…} 片段剥掉（Qa184Probe 用）。 */
+    public static String stripHighForTests184(String original) {
+        return stripHigh(original);
     }
 
     public static boolean looksDiscreteForTests173(String adapter) {
@@ -168,14 +183,19 @@ public final class GpuModeSwitch {
 
     /**
      * 给本次启动登记高性能 GPU 偏好。可在后台线程调用（内部可能起 reg.exe，最长 3 秒超时）。
-     * 没开开关 / 非 Windows / 没独显 / 失败都返回不生效的 {@link Lease}，绝不抛异常。
+     * 没独显（仅当 {@code enabled=true}）/ 失败都返回不生效的 {@link Lease}，绝不抛异常。
+     *
+     * <p>1.8.4：{@code enabled=false}（开关关）不再是一句「什么都不做」——把之前写过的高性能 GPU
+     * 偏好<b>撤掉</b>（见 {@link #disableHigh}），这样开关两个方向都有可感知的效果。
      */
     public static Lease arm(Path javaExe, boolean enabled) {
-        if (!enabled || javaExe == null || !isWindows()) {
+        if (javaExe == null || !isWindows()) {
             return Lease.noop();
         }
         try {
-            if (!hasDiscreteGpu()) {
+            // 1.8.4：只有「开」才要求独显；「关」＝撤掉之前给这个 Java 写的高性能偏好，
+            // 只要在 Windows 上就做（撤销本来就该生效，跟有没有独显无关）。
+            if (enabled && !hasDiscreteGpu()) {
                 return Lease.noop();
             }
             String exePath = javaExe.toAbsolutePath().normalize().toString();
@@ -194,6 +214,9 @@ public final class GpuModeSwitch {
             } else {
                 System.err.println("[gpu] 查询原 GPU 偏好失败（code=" + q.code + "），本次不切换");
                 return Lease.noop();
+            }
+            if (!enabled) {
+                return disableHigh(exePath, existed, original);
             }
             if (existed && hasHighToken(original)) {
                 System.err.println("[gpu] 游戏 Java 已是高性能 GPU 偏好，无需改动：" + exePath);
@@ -282,6 +305,65 @@ public final class GpuModeSwitch {
             tokens.add(HIGH_TOKEN);
         }
         return String.join(";", tokens) + ";";
+    }
+
+    /**
+     * 1.8.4：把原值里所有 {@code GpuPreference=…} 片段去掉，其它 token
+     * （如 {@code SwapEffectUpgradeEnable=1}）按分号原样保留。
+     *
+     * @param original 注册表里的原数据（可为 null / 空）
+     * @return 剩余 token 用分号拼回（末尾带分号，与 {@link #mergeHigh} 一致）；
+     *         空串表示「没有剩余内容」，调用方应当整个删掉这个注册表值
+     */
+    static String stripHigh(String original) {
+        if (original == null || original.trim().isEmpty()) {
+            return "";
+        }
+        List<String> tokens = new ArrayList<>();
+        for (String raw : original.split(";")) {
+            String t = raw.trim();
+            if (t.isEmpty()) {
+                continue;
+            }
+            if (t.toLowerCase(Locale.ROOT).startsWith("gpupreference=")) {
+                continue;
+            }
+            tokens.add(t);
+        }
+        if (tokens.isEmpty()) {
+            return "";
+        }
+        return String.join(";", tokens) + ";";
+    }
+
+    /**
+     * 1.8.4「关开关」：撤掉之前给这个 Java 写过的高性能 GPU 偏好，回到系统默认显卡。
+     *
+     * <p>不查 {@link #hasDiscreteGpu()}：撤掉偏好本身就是关开关想要的持久结果。
+     * 返回 {@link Lease#noop()}（<b>不恢复</b>）——撤掉就是期望状态，退出游戏再写回来
+     * 等于开关两向都没效果。
+     */
+    private static Lease disableHigh(String exePath, boolean existed, String original) {
+        if (!existed || !hasHighToken(original)) {
+            System.err.println("[gpu] 关开关：游戏 Java 本来就没有高性能 GPU 偏好，无需撤掉：" + exePath);
+            return Lease.noop();
+        }
+        String remain = stripHigh(original);
+        RegResult w;
+        if (remain == null || remain.isEmpty()) {
+            w = regOps.run("delete", REG_KEY, "/v", exePath, "/f");
+        } else {
+            // 只剩其它 token（如 SwapEffectUpgradeEnable=1）：原样写回，只摘掉 GPU 偏好那一段
+            w = regOps.run("add", REG_KEY, "/v", exePath, "/t", "REG_SZ", "/d", remain, "/f");
+        }
+        if (w.code == 0 || w.code == 1) {
+            // code 1 = 要删的值本来就不在（外部已撤掉），按幂等成功算
+            System.err.println("[gpu] 关开关：已撤掉游戏 Java 的高性能 GPU 偏好：" + exePath
+                    + "（原值=" + original + "）");
+        } else {
+            System.err.println("[gpu] 关开关：撤掉高性能 GPU 偏好失败（code=" + w.code + "）：" + exePath);
+        }
+        return Lease.noop();
     }
 
     // ------------------------------------------------------------ 恢复
