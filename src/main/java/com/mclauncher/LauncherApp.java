@@ -13,10 +13,10 @@ import java.nio.file.Path;
 public class LauncherApp extends Application {
 
     /** 版本号。界面状态栏与打包脚本的 APP_VERSION 都以此为准，改版本只改这一处。 */
-    public static final String VERSION = "1.8.4";
+    public static final String VERSION = "1.8.5";
 
     /** 构建批次号。用于自动更新判断新旧，用户无需关心。 */
-    public static final String BUILD = "1.8.4";
+    public static final String BUILD = "1.8.5";
 
     /** 界面展示版本号：带 v 前缀的完整版本号（如 v1.0.1），窗口标题与状态栏都用它。 */
     public static final String DISPLAY_VERSION = "v" + VERSION;
@@ -641,6 +641,10 @@ public class LauncherApp extends Application {
     /** 1.8.4 指纹：独显开关双向生效（关＝撤掉高性能偏好）＋版本隔离照 HMCL 每实例覆盖项落盘。 */
     public static final String FP_1_8_4 = "GBL 1.8.4 独显开关双向生效·版本隔离照HMCL每实例覆盖";
     static { System.err.println("[app] " + FP_1_8_4); }
+
+    /** 1.8.5 指纹：删单实例版本隔离开关（游戏管理页卡片与每实例覆盖文件全部移除），三档全局唯一真源即时生效。 */
+    public static final String FP_1_8_5 = "GBL 1.8.5 删单实例版本隔离开关三档全局唯一真源即时生效";
+    static { System.err.println("[app] " + FP_1_8_5); }
 
     private static final double MIN_WIDTH = 680;
     private static final double MIN_HEIGHT = 460;
