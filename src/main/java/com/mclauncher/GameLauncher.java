@@ -239,19 +239,9 @@ public final class GameLauncher {
         Path gameDir = GameScanner.gameDirFor(id);
         // 1.8.1：运行根（cwd / game_directory / options.txt / 日志与崩溃报告）按隔离状态取：
         // 隔离实例 → versions/<id>；未隔离 → Platform.minecraftDir()（与 1.8 一致）
-        // 1.8.3：隔离状态实时算（ALL / MODDED / NONE）；1.8.4 起每实例覆盖项优先，见 InstanceIsolation.isIsolated
+        // 1.8.3：隔离状态实时算（ALL / MODDED / NONE）；1.8.5：三档是全局唯一真源，实时直接算，
+        // 不看每实例文件；也不再自动把公共目录的旧数据复制进实例（照 HMCL，只换运行目录、不搬数据）。
         Path runDir = InstanceIsolation.gameDir(id);
-        // 1.8.3：刚把下拉切到「隔离」就立刻点启动时，后台 reconcile 可能还没给这个实例迁移过公共数据。
-        // 这里在真正做校验 / 写入之前同步补一次（幂等、只复制不覆盖、绝不抛），避免第一局进去是空存档。
-        if (InstanceIsolation.isIsolated(id)) {
-            try {
-                if (!InstanceIsolation.ensureAdopted(id)) {
-                    System.err.println("[launch] 实例隔离旧数据迁移未完成（按空实例目录启动）: " + id);
-                }
-            } catch (Throwable ex) {
-                System.err.println("[launch] 实例隔离旧数据迁移异常（忽略，继续启动）: " + id + " -> " + ex);
-            }
-        }
 
         // 2) 元信息（精简版要补；v0.8 解析 inheritsFrom，Forge/NeoForge 派生 profile 靠它并回父版本库）
         VersionJson.Meta meta = VersionJson.loadResolved(id);
@@ -1193,40 +1183,6 @@ public final class GameLauncher {
     }
 
     /**
-     * 1.8.4：诊断里「实例隔离」那一行的来源说明——隔离态到底是谁定的（绝不抛）。
-     *
-     * <ul>
-     *   <li>每实例覆盖 {@code ISOLATED} → 「实例单独开启」；</li>
-     *   <li>每实例覆盖 {@code SHARED} → 「实例单独关闭」；</li>
-     *   <li>没有覆盖项（{@code INHERIT}）→ 「跟随全局策略：<档位 label>」。</li>
-     * </ul>
-     */
-    private static String isolationSourceForInfo(String id) {
-        try {
-            InstanceIsolation.InstanceState st = InstanceIsolation.instanceState(id);
-            if (st == InstanceIsolation.InstanceState.ISOLATED) {
-                return "实例单独开启";
-            }
-            if (st == InstanceIsolation.InstanceState.SHARED) {
-                return "实例单独关闭";
-            }
-        } catch (Throwable ignored) {
-            // 读不到覆盖态就走全局策略文案，诊断本身绝不能因此失败
-        }
-        SettingsStore.InstanceIsolation policy = null;
-        try {
-            SettingsStore st = SettingsStore.get();
-            policy = st == null ? null : st.instanceIsolation();
-        } catch (Throwable ignored) {
-            // 读不到设置等价于用默认档（MODDED）
-        }
-        if (policy == null) {
-            policy = SettingsStore.InstanceIsolation.MODDED;
-        }
-        return "跟随全局策略：" + policy.label();
-    }
-
-    /**
      * 组装 {@code launch-info.txt}：启动命令（脱敏）、classpath、Java 路径/版本、环境、
      * 元信息完整度、缺库清单、最后一次 Blocked 原因。任何一项读不到都写「读不到」，
      * 绝不让导出本身失败。
@@ -1246,8 +1202,19 @@ public final class GameLauncher {
                 .append(" / JVM 最大堆 ").append(Runtime.getRuntime().maxMemory() / (1024 * 1024))
                 .append(" MB\n");
         sb.append("游戏目录: ").append(Platform.minecraftDir().toAbsolutePath()).append('\n');
+        // 1.8.5：三档是全局唯一真源，诊断只写「是否隔离 + 当前策略 + 运行根」，不再有每实例来源
+        SettingsStore.InstanceIsolation policy = null;
+        try {
+            SettingsStore st = SettingsStore.get();
+            policy = st == null ? null : st.instanceIsolation();
+        } catch (Throwable ignored) {
+            // 读不到设置按默认档（MODDED）显示，诊断本身绝不能因此失败
+        }
+        if (policy == null) {
+            policy = SettingsStore.InstanceIsolation.MODDED;
+        }
         sb.append("实例隔离: ").append(InstanceIsolation.isIsolated(lastPrepareId) ? "是" : "否")
-                .append("（").append(isolationSourceForInfo(lastPrepareId)).append("）")
+                .append("（策略：").append(policy.label()).append("）")
                 .append(" / 运行根: ").append(InstanceIsolation.gameDir(lastPrepareId)).append('\n');
         sb.append("便携模式: ").append(portableMode() ? "是" : "否").append('\n');
         sb.append("自带完整 JRE (jre/bin/java): ").append(bundledJrePresent() ? "存在" : "缺失")
