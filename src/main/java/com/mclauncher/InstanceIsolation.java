@@ -2,6 +2,8 @@ package com.mclauncher;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -10,6 +12,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 版本隔离（1.8.3 起为<b>实时策略</b>，照 HMCL {@code HMCLGameRepository#computeRunDirectory} 的口径）：
@@ -33,12 +36,62 @@ import java.util.Map;
  * <b>不再参与判定</b>，只在「确实应当隔离」时补写一份（跟着实例目录走：改名跟着改名、复制跟着复制，
  * 留给旧版本 / 探针 / 回退识别）；不隔离时不删旧标记——{@link #isIsolated(String)} 已经不读它，留着无害。
  *
+ * <p><b>1.8.4 每实例覆盖项（照 HMCL 的 {@code runningDirectory} 口径）</b>：隔离态不再只由全局三档实时推，
+ * 而是<b>先看实例自己的持久覆盖项</b> {@code versions/<id>/.gbl/instance-settings.json}：
+ * <ul>
+ *   <li>{@link InstanceState#ISOLATED}（文件里 {@code isolation=ISOLATED}，或 HMCL 式
+ *       {@code overrideProperties} 里带 {@code runningDirectory} 键）→ 隔离。</li>
+ *   <li>{@link InstanceState#SHARED}（{@code isolation=SHARED}）→ 不隔离（公共 {@code .minecraft}）。</li>
+ *   <li>{@link InstanceState#INHERIT}（没有文件 / 坏文件 / 读不到）→ 退回 {@link #shouldIsolate} 按全局三档算。</li>
+ * </ul>
+ * 设置页三档切换时用 {@link #materializePolicy(SettingsStore.InstanceIsolation)} 把三档<b>写进所有实例</b>，
+ * 于是「切换立刻生效」与「单实例单独覆盖」可以共存：全局三档＝默认策略，单实例开关＝覆盖。
+ *
  * <p><b>线程约束</b>：{@link #isIsolated(String)} / {@link #gameDir(String)} 只读
  * {@link SettingsStore#get()} 的 volatile 快照 + 本地文件，<b>任意线程可调</b>、绝不抛。
  * {@link #reconcileAll(SettingsStore.InstanceIsolation)} 与 {@link #ensureAdopted(String)} 在
  * {@link #RECONCILE_LOCK} 内串行化复制（幂等、绝不抛）；数据量大的复制请放后台线程。
  */
 public final class InstanceIsolation {
+
+    /** 1.8.4 指纹：版本隔离每实例覆盖项（照 HMCL 的 runningDirectory 口径）。构建门禁按字节扫，勿改。 */
+    public static final String FP_1_8_4_ISO = "GBL 1.8.4 版本隔离每实例覆盖照HMCL";
+    static {
+        System.err.println("[isolation] " + FP_1_8_4_ISO);
+    }
+
+    /** 1.8.4：每实例设置所在的目录名（在版本目录里，与 HMCL 的 {@code .hmcl} 同位）。 */
+    public static final String INSTANCE_DIR = ".gbl";
+
+    /** 1.8.4：每实例设置文件名（隔离覆盖态；HMCL 兼容的 {@code overrideProperties} 也放这里）。 */
+    public static final String INSTANCE_FILE = "instance-settings.json";
+
+    /**
+     * 1.8.4：单个实例的隔离覆盖态（照 HMCL {@code HMCLGameRepository#computeRunDirectory} 的
+     * {@code runningDirectory} 覆盖项语义）。
+     */
+    public enum InstanceState {
+        /** 没写过覆盖项（或文件读不出来）→ 跟随全局三档策略。 */
+        INHERIT,
+        /** 显式覆盖为隔离：运行根用 {@code versions/<id>}。 */
+        ISOLATED,
+        /** 显式覆盖为不隔离：运行根用公共 {@code .minecraft}。 */
+        SHARED
+    }
+
+    /** 隔离覆盖态的落盘内容（UTF-8，LF，无 BOM）。 */
+    private static final String ISOLATED_JSON =
+            "{\"schema\":1,\"isolation\":\"ISOLATED\",\"overrideProperties\":{\"runningDirectory\":\"\"}}";
+
+    /** 关掉单实例隔离时的落盘内容（不写 {@code overrideProperties}：键不在 = 用公共根）。 */
+    private static final String SHARED_JSON = "{\"schema\":1,\"isolation\":\"SHARED\"}";
+
+    /** 1.8.4：实例设置文件的读取缓存（按 mtime+size 失效；写文件后立即更新）。 */
+    private record Cached(long mtime, long size, InstanceState state) {
+    }
+
+    /** 实例 id → 上次读到的 (mtime, size, 状态)；文件不存在也缓存（mtime=-1）。 */
+    private static final Map<String, Cached> INSTANCE_CACHE = new ConcurrentHashMap<>();
 
     /** 兼容隔离标记文件名（实现在实例目录里，0 字节）；1.8.3 起不参与判定，只作为旧版本 / 探针的兼容标记。 */
     public static final String MARKER = ".gbl-isolated";
@@ -119,15 +172,8 @@ public final class InstanceIsolation {
         if (use == SettingsStore.InstanceIsolation.NONE) {
             return false;
         }
-        boolean legal;
-        try {
-            // 复用 GameScanner 的 id 合法性判定（非法字符 / "." / ".." / 路径不可用 → 不隔离）
-            GameScanner.gameDirFor(id);
-            legal = true;
-        } catch (IOException | RuntimeException ex) {
-            legal = false;
-        }
-        if (!legal) {
+        // 复用 GameScanner 的 id 合法性判定（非法字符 / "." / ".." / 路径不可用 → 不隔离）
+        if (!legalId(id)) {
             return false;
         }
         if (use == SettingsStore.InstanceIsolation.ALL) {
@@ -137,13 +183,239 @@ public final class InstanceIsolation {
     }
 
     /**
-     * 该实例<b>当前</b>是否隔离（1.8.3：由当前设置 + 实例本身实时算出，不再看标记文件）。
+     * id 是否合法（能拼出 {@code versions/<id>}；复用 {@link GameScanner#gameDirFor(String)} 的校验）。
+     * 只读、绝不抛：非法字符 / {@code "."} / {@code ".."} / 路径不可用 → false。
+     */
+    private static boolean legalId(String id) {
+        if (id == null || id.isBlank()) {
+            return false;
+        }
+        try {
+            GameScanner.gameDirFor(id);
+            return true;
+        } catch (IOException | RuntimeException ex) {
+            return false;
+        }
+    }
+
+    /**
+     * 该实例<b>当前</b>是否隔离（1.8.4：<b>显式覆盖优先</b>，没有覆盖才跟随全局三档）。
      *
-     * <p>等价于 {@code shouldIsolate(SettingsStore.get().instanceIsolation(), id)}。
-     * 任何异常 / 非法 id → false（当未隔离，绝不阻断启动）。
+     * <ul>
+     *   <li>id 空 / 非法 → false（当未隔离，绝不阻断启动）。</li>
+     *   <li>{@link #instanceState(String)} == {@link InstanceState#ISOLATED} → true。</li>
+     *   <li>{@link #instanceState(String)} == {@link InstanceState#SHARED} → false。</li>
+     *   <li>{@link #instanceState(String)} == {@link InstanceState#INHERIT} →
+     *       {@code shouldIsolate(当前策略, id)}（1.8.3 的实时策略口径不变）。</li>
+     * </ul>
+     *
+     * <p>任何异常 → false；只读本地文件与 volatile 设置快照，任意线程可调。
      */
     public static boolean isIsolated(String id) {
-        return shouldIsolate(currentPolicy(), id);
+        if (id == null || id.isBlank()) {
+            return false;
+        }
+        InstanceState st = instanceState(id);   // 非法 id / 坏文件 / 读不到 → INHERIT
+        if (st == InstanceState.INHERIT) {
+            return shouldIsolate(currentPolicy(), id);
+        }
+        if (!legalId(id)) {
+            return false;
+        }
+        return st == InstanceState.ISOLATED;
+    }
+
+    /**
+     * 该实例的运行根（不要求已存在）：{@code versions/<id>}。
+     *
+     * <p>1.8.4 新增：与 {@link #gameDir(String)} 的区别是这里<b>不看隔离态</b>，永远给版本目录；
+     * 「现在到底用哪个目录」仍旧只能问 {@link #gameDir(String)} / {@link #isIsolated(String)}。
+     *
+     * @throws IOException id 非法 / 路径不可用（与 {@link GameScanner#gameDirFor(String)} 一致）
+     */
+    public static Path instanceRoot(String id) throws IOException {
+        return GameScanner.gameDirFor(id);
+    }
+
+    /**
+     * 该实例的隔离覆盖态（1.8.4，照 HMCL {@code runningDirectory} 覆盖项）：
+     * <ul>
+     *   <li>文件 {@code versions/<id>/.gbl/instance-settings.json} 的 {@code isolation} 是
+     *       {@code ISOLATED} / {@code SHARED} → 取之；</li>
+     *   <li>否则 {@code overrideProperties} 是对象且<b>包含</b> {@code runningDirectory} 键
+     *       （HMCL 同款语义：键在 = 用实例目录）→ {@link InstanceState#ISOLATED}；</li>
+     *   <li>否则 {@link InstanceState#INHERIT}（跟随全局三档）。</li>
+     * </ul>
+     *
+     * <p><b>绝不抛</b>：非法 id / 文件不存在 / 坏 JSON / 读不到一律 INHERIT。
+     * 结果按文件 mtime+size 缓存（文件不存在也缓存），文件变化自动重读。
+     */
+    public static InstanceState instanceState(String id) {
+        Path file = instanceSettingsFile(id);
+        if (file == null) {
+            return InstanceState.INHERIT;
+        }
+        long mtime;
+        long size;
+        try {
+            if (!Files.isRegularFile(file)) {
+                // 文件不存在也记一笔（mtime=-1）：之后文件出现靠 mtime 变化重读
+                INSTANCE_CACHE.put(id, new Cached(-1L, -1L, InstanceState.INHERIT));
+                return InstanceState.INHERIT;
+            }
+            mtime = Files.getLastModifiedTime(file).toMillis();
+            size = Files.size(file);
+        } catch (IOException | RuntimeException ex) {
+            return InstanceState.INHERIT;
+        }
+        Cached hit = INSTANCE_CACHE.get(id);
+        if (hit != null && hit.mtime() == mtime && hit.size() == size) {
+            return hit.state();
+        }
+        InstanceState parsed = parseInstanceState(file);
+        INSTANCE_CACHE.put(id, new Cached(mtime, size, parsed));
+        return parsed;
+    }
+
+    /**
+     * 写该实例的隔离覆盖态（1.8.4）：只接受 {@link InstanceState#ISOLATED} /
+     * {@link InstanceState#SHARED}，{@link InstanceState#INHERIT} 与 null 忽略。
+     *
+     * <p>原子写（tmp + {@code ATOMIC_MOVE}，不支持则 {@code REPLACE_EXISTING}），写后立即更新读取缓存；
+     * 置 ISOLATED 时顺手补写兼容标记 {@link #MARKER}（1.8.3 回归用，不参与判定）。
+     * 任何异常只打 stderr，<b>绝不抛</b>（调用方在界面线程上）。
+     */
+    public static void setInstanceState(String id, InstanceState st) {
+        writeInstanceState(id, st);
+    }
+
+    /**
+     * 把全局三档策略<b>材料化</b>进每个实例（1.8.4）：「切换立刻生效」靠这里落盘。
+     *
+     * <p>遍历 {@link GameScanner#scan()} 扫到的每个合法实例：{@code shouldIsolate(policy, id)}
+     * 为真写 {@link InstanceState#ISOLATED}，为假写 {@link InstanceState#SHARED}。
+     * 单实例失败只记日志并继续；{@code policy == null} 按当前设置里的策略算。
+     *
+     * @return 本次成功写入的实例个数
+     */
+    public static int materializePolicy(SettingsStore.InstanceIsolation policy) {
+        SettingsStore.InstanceIsolation use = policy == null ? currentPolicy() : policy;
+        List<GameEntry> games;
+        try {
+            games = GameScanner.scan();
+        } catch (Throwable ex) {
+            System.err.println("[isolation] 材料化隔离策略：扫描实例列表失败，本次跳过: " + ex);
+            return 0;
+        }
+        int written = 0;
+        for (GameEntry game : games) {
+            String id = game == null ? null : game.id();
+            if (id == null || id.isBlank()) {
+                continue;
+            }
+            try {
+                boolean iso = shouldIsolate(use, id);
+                if (writeInstanceState(id, iso ? InstanceState.ISOLATED : InstanceState.SHARED)) {
+                    written++;
+                }
+            } catch (Throwable ex) {
+                System.err.println("[isolation] 材料化隔离策略失败: " + id + " -> " + ex);
+            }
+        }
+        return written;
+    }
+
+    /** 实例设置文件的路径；id 非法 / 路径不可用 → null（绝不抛）。 */
+    private static Path instanceSettingsFile(String id) {
+        if (id == null || id.isBlank()) {
+            return null;
+        }
+        try {
+            return GameScanner.gameDirFor(id).resolve(INSTANCE_DIR).resolve(INSTANCE_FILE);
+        } catch (IOException | RuntimeException ex) {
+            return null;
+        }
+    }
+
+    /** 解析实例设置文件（1.8.4）；坏文件 / 读不到 → INHERIT，绝不抛。 */
+    private static InstanceState parseInstanceState(Path file) {
+        try {
+            String text = Files.readString(file, StandardCharsets.UTF_8);
+            Object root = Json.parse(text);
+            if (!(root instanceof Map<?, ?> map)) {
+                return InstanceState.INHERIT;
+            }
+            // ① isolation 字段：ISOLATED / SHARED 直接生效
+            Object iso = map.get("isolation");
+            if (iso instanceof String s) {
+                String v = s.trim().toUpperCase(Locale.ROOT);
+                if (InstanceState.ISOLATED.name().equals(v)) {
+                    return InstanceState.ISOLATED;
+                }
+                if (InstanceState.SHARED.name().equals(v)) {
+                    return InstanceState.SHARED;
+                }
+            }
+            // ② HMCL 兼容：overrideProperties 里「键在 = 用实例目录」（键不在 = 用公共根）
+            Object override = map.get("overrideProperties");
+            if (override instanceof Map<?, ?> om && om.containsKey("runningDirectory")) {
+                return InstanceState.ISOLATED;
+            }
+            return InstanceState.INHERIT;
+        } catch (Throwable ex) {
+            System.err.println("[isolation] 读实例设置失败（按跟随全局策略处理）: " + file + " -> " + ex);
+            return InstanceState.INHERIT;
+        }
+    }
+
+    /**
+     * 写实例设置文件（1.8.4）：原子写 + 写后立即更新缓存。
+     *
+     * @return 真的写成了 → true；id / 状态非法或写盘失败 → false（绝不抛）
+     */
+    private static boolean writeInstanceState(String id, InstanceState st) {
+        if (id == null || id.isBlank() || st == null || st == InstanceState.INHERIT) {
+            return false;
+        }
+        Path file = instanceSettingsFile(id);
+        if (file == null) {
+            System.err.println("[isolation] 写实例设置失败（id 非法或版本目录不可用）: " + id);
+            return false;
+        }
+        String text = st == InstanceState.ISOLATED ? ISOLATED_JSON : SHARED_JSON;
+        try {
+            Path dir = file.getParent();
+            if (dir != null) {
+                Files.createDirectories(dir);
+            }
+            Path tmp = dir == null ? file.resolveSibling(INSTANCE_FILE + ".tmp")
+                    : dir.resolve(INSTANCE_FILE + ".tmp");
+            Files.writeString(tmp, text, StandardCharsets.UTF_8);
+            try {
+                Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException | FileAlreadyExistsException fallback) {
+                // 这套文件系统不支持原子改名（或目标还占着）：退回覆盖式改名，内容已写完整
+                Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (IOException | RuntimeException ex) {
+            INSTANCE_CACHE.remove(id);
+            System.err.println("[isolation] 写实例设置失败: " + id + " -> " + ex);
+            return false;
+        }
+        // 写后立即更新缓存：下一次 instanceState / isIsolated 马上看到新值，不赌 mtime 精度
+        long mtime = -1L;
+        long size = -1L;
+        try {
+            mtime = Files.getLastModifiedTime(file).toMillis();
+            size = Files.size(file);
+        } catch (IOException | RuntimeException ignored) {
+            // 读不到就缓存成 -1：下次读取会自己重解析一遍
+        }
+        INSTANCE_CACHE.put(id, new Cached(mtime, size, st));
+        if (st == InstanceState.ISOLATED) {
+            mark(id);   // 兼容标记：跟着实例目录走，1.8.3 回归 / 探针识别用，不参与判定
+        }
+        return true;
     }
 
     /** 兼容标记 {@link #MARKER} 是否已存在（只读；非法 id / 异常 → false）。 */
@@ -269,12 +541,15 @@ public final class InstanceIsolation {
      *   <li>应当隔离且已封口（或本次刚封口）→ 补写兼容标记 {@link #MARKER}（本来就有的不重复计数）。</li>
      * </ul>
      *
-     * <p>单实例异常只计入失败清单并继续；{@code policy == null} 按当前设置里的策略处理。
+     * <p>单实例异常只计入失败清单并继续。1.8.4 起「该不该隔离」只看有效隔离态
+     * {@link #isIsolated(String)}（每实例覆盖项优先，没有覆盖项才跟随全局三档）；参数 {@code policy}
+     * 只为保持 1.8.3 的调用签名与日志口径保留。
      *
      * @return 本次扫描 / 新写兼容标记 / 扫描时已封口 / 新封口 / 失败的计数与 id 清单（清单不可变）
      */
     public static ReconcileResult reconcileAll(SettingsStore.InstanceIsolation policy) {
-        SettingsStore.InstanceIsolation use = policy == null ? currentPolicy() : policy;
+        // 1.8.4：迁移 / 封口判定一律看「有效隔离态」（每实例覆盖优先、没有覆盖才跟随 policy）。
+        // policy 只在调用方尚未 materializePolicy 时通过 currentPolicy() 体现，参数保留不改签名。
         synchronized (RECONCILE_LOCK) {
             int scanned = 0;
             int marked = 0;
@@ -298,8 +573,8 @@ public final class InstanceIsolation {
                 }
                 scanned++;
                 try {
-                    // 按当前策略不隔离：不动数据、不打标（旧标记留着，判定不再看它）
-                    if (!shouldIsolate(use, id)) {
+                    // 有效隔离态为「不隔离」：不动数据、不打标（旧标记留着，判定不再看它）
+                    if (!isIsolated(id)) {
                         continue;
                     }
                     if (isAdopted(id)) {
@@ -341,7 +616,8 @@ public final class InstanceIsolation {
     }
 
     /**
-     * 启动路径用的封口补课（1.8.3）：当前策略下该实例<b>应当隔离</b>但还没封口时（典型场景：用户刚把
+     * 启动路径用的封口补课（1.8.3，1.8.4 起判据是有效隔离态 {@link #isIsolated(String)}）：
+     * 该实例<b>当前有效隔离</b>但还没封口时（典型场景：用户刚把
      * 下拉切到「隔离所有」就立刻点启动，后台 reconcile 还没跑完），在这里<b>同步</b>完成一次旧数据复制，
      * 成功写封口标记并返回 true；不抛异常。
      *
@@ -691,9 +967,14 @@ public final class InstanceIsolation {
     /**
      * 新实例落地时按当前策略决定要不要封口（1.8.3）：<b>新装实例不继承全局旧数据</b>。
      *
-     * <p>{@code shouldIsolate(当前策略, id)} 为真 → 直接写封口标记 {@link #ADOPTED}（以后即使切策略
-     * 也不会再给它迁移公共数据）＋兼容标记 {@link #MARKER}；否则什么都不做——在 {@code NONE} /
-     * 不可装模组的分支下新实例本来就走公共目录，之后真的切到隔离时再按需迁移一次公共数据即可。
+     * <p>1.8.4：无论隔离与否都把覆盖态<b>显式落盘</b>（不留 {@link InstanceState#INHERIT}）——
+     * 新实例的默认态由「落地这一刻的全局三档」定死，之后用户自己改三档走
+     * {@link #materializePolicy(SettingsStore.InstanceIsolation)} 仍会把它一起改掉，但不会被
+     * 「没写过覆盖项」这种模糊态拖着。
+     *
+     * <p>命中隔离 → 写 {@link InstanceState#ISOLATED} ＋ 封口标记 {@link #ADOPTED}（以后即使切策略
+     * 也不会再给它迁移公共数据）＋兼容标记 {@link #MARKER}；
+     * 不命中 → 写 {@link InstanceState#SHARED}（走公共目录，之后真要隔离时再按需迁移一次公共数据）。
      * 读 {@link SettingsStore#get()}（纯 volatile 读，不在 FX 线程也没问题）；绝不抛。
      */
     public static void applyPolicyForNewInstance(String id) {
@@ -701,9 +982,11 @@ public final class InstanceIsolation {
             return;
         }
         try {
-            if (!shouldIsolate(currentPolicy(), id)) {
+            if (!isIsolated(id)) {
+                setInstanceState(id, InstanceState.SHARED);
                 return;
             }
+            setInstanceState(id, InstanceState.ISOLATED);
             markAdopted(id);
             mark(id);
         } catch (Throwable ex) {
