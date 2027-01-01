@@ -4,18 +4,32 @@
 
 ## 环境
 
-- JDK 21，要带 `javac`、`jar`、`jpackage`
-- Maven 3.9 以上
-- 界面用 JavaFX 21，必须走 module-path（`module-info.java` 里已声明 `com.mclauncher`）
+- JDK 27，要带 `javac`、`jar`、`jpackage`
+- JavaFX 27.0.1 的三个 Windows jar（`javafx-base` / `javafx-graphics` / `javafx-controls`），放到 `target/libs/`
+- 界面必须走 module-path（`module-info.java` 里已声明 `com.mclauncher`）
+- 只要在 Windows 10/11 64 位上跑
 
 ## 构建与运行
 
 ```bash
-mvn -f pom.xml package        # 编译并打 jar，产物在 target/
-mvn -f pom.xml javafx:run     # 直接起界面，调界面用这个最省事
+# 编译（产物在 build/classes）
+javac --release 25 -encoding UTF-8 -nowarn \
+      --module-path "target/libs/javafx-base-27.0.1-win.jar;target/libs/javafx-controls-27.0.1-win.jar;target/libs/javafx-graphics-27.0.1-win.jar" \
+      -d build/classes $(find src/main/java -name '*.java')
+
+# 打 jar
+jar --create --file build/mc-launcher.jar -C build/classes .
+
+# 直接起界面（先把 src/main/resources 拷进 build/classes）
+java --module-path "build/mc-launcher.jar;target/libs/javafx-base-27.0.1-win.jar;target/libs/javafx-controls-27.0.1-win.jar;target/libs/javafx-graphics-27.0.1-win.jar" \
+     --enable-native-access=javafx.graphics,com.mclauncher \
+     --module com.mclauncher/com.mclauncher.LauncherApp
 ```
 
-Windows 上中文显示成方块的话，确认编码参数是 `-Dfile.encoding=UTF-8`（`javafx-maven-plugin` 里已经带上了）。
+发布用的整包由 JDK 27 的 `jpackage` 出，参数见仓库根 `README.md` 的「从源码构建」。
+`pom.xml` 只作 IDE 依赖参考。
+
+Windows 上中文显示成方块的话，确认编码参数是 `-Dfile.encoding=UTF-8`。
 
 ## 提 Issue
 
@@ -31,7 +45,7 @@ Windows 上中文显示成方块的话，确认编码参数是 `-Dfile.encoding=
 ## 提 Pull Request
 
 - 一个 PR 只做一件事，无关改动不要混进来。
-- 提交前跑一遍 `mvn -f pom.xml package`，确保能编过。
+- 提交前跑一遍上面「构建与运行」里的 `javac` 编译命令，确保能编过。
 - 说明改了什么、为什么改、怎么验证的。界面改动附前后对比截图更好。
 - 不要提交 `target/`、日志、密钥、第三方二进制。
 
@@ -45,8 +59,8 @@ Windows 上中文显示成方块的话，确认编码参数是 `-Dfile.encoding=
 
 ## 目录约定
 
-- `src/main/java/com/mclauncher/`：业务逻辑；`ui/` 放界面层，`multiplayer/` 放联机。
-- `src/main/resources/`：图片、皮肤、CSS。
+- `src/main/java/com/mclauncher/`：业务逻辑；`ui/` 放界面层，`multiplayer/` 放联机，`turbo/` 放下载加速。
+- `src/main/resources/com/mclauncher/`：样式表、图标、加载器资源。
 - `src/main/deploy/`：打包用的图标和 authlib-injector。
 
 ## 安全
