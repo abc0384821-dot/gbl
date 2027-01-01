@@ -6,6 +6,7 @@ import com.mclauncher.GpuModeSwitch;
 import com.mclauncher.LaunchDiagnosis;
 import com.mclauncher.GameScanner;
 import com.mclauncher.LauncherApp;
+import com.mclauncher.NativeWindow;   // 1.8.6：原生扩展窗口判定 + HeaderBar 标题栏（ARCH §3.1）
 import com.mclauncher.LibFetcher;
 import com.mclauncher.LoaderInstaller;
 import com.mclauncher.LoaderType;
@@ -402,6 +403,17 @@ public final class ShellView implements UpdateController.UpdateUi {
      */
     private HBox appBar;
     private final Rectangle frameClip = new Rectangle();
+    /**
+     * 1.8.6（ARCH §3.2）：本窗口走哪条窗口路径。true = 原生扩展窗口（StageStyle.EXTENDED，
+     * 圆角 / 阴影 / 边框缩放 / 贴工作区全交给系统，标题栏用 HeaderBar 的原生拖动 + 系统按钮高度 0）；
+     * false = 1.8.5 的透明圆角窗（自绘圆角裁剪 + 自绘拖动 + 自绘缩放 + 夹工作区，一字未改）。
+     * 只在 createScene 最开头按 NativeWindow.isExtended(stage) 定一次，之后整场只读。
+     */
+    private boolean nativeWindow;
+    /** 1.8.6：原生模式下挂在 root 顶部的 HeaderBar（里面装着 appBar）；透明模式为 null。 */
+    private Region nativeHeader;
+    /** 1.8.6：createScene 建出来的场景；原生模式下 applyTheme 换深浅要顺手刷 scene.setFill。 */
+    private Scene appScene;
     private final VBox nav = new VBox(6);
     private final Region navSpacer = new Region();
     private final HBox lowerWide = new HBox(16);
@@ -1301,6 +1313,10 @@ public final class ShellView implements UpdateController.UpdateUi {
         CoverCodecs.install();
         // 托盘那一路要拿 stage 把窗口叫回来（收进托盘时只是 hide，没销毁）
         this.stage = stage;
+        // 1.8.6（ARCH §3.2）：本窗是不是原生扩展窗口，只在这里定一次。
+        // LauncherApp 已经按 NativeWindow.extendedSupported() 落好了 StageStyle；这里以 stage 的
+        // 真实 style 为准（stage.getStyle()），不靠静态标志，免得两边口径漂移。
+        nativeWindow = NativeWindow.isExtended(stage);
         appBar = buildAppBar(stage);
         buildNav();
         buildLower();
@@ -1308,7 +1324,25 @@ public final class ShellView implements UpdateController.UpdateUi {
         statusBar = buildStatusBar();
 
         root.getStyleClass().add("frame");   // 字体 / 默认前景色由 .frame 给，别让 CSS 挂个没用上的类
-        root.setTop(appBar);
+        if (nativeWindow) {
+            // 1.8.6（ARCH §3.2）：原生扩展窗口的标题栏交给 JavaFX 27 的 HeaderBar —— 它负责原生拖动
+            //（HeaderDragType）并把系统三按钮高度压成 0（GBL 自绘的最小化 / 最大化 / 关闭照旧）。
+            // HeaderBar 万一建不出来，退回把 appBar 直接放顶部：native 的其余逻辑不倒退，也不至于开不出窗。
+            try {
+                Region header = NativeWindow.createHeader(stage, appBar);
+                if (!header.getStyleClass().contains("gbl-native-header")) {
+                    header.getStyleClass().add("gbl-native-header");
+                }
+                nativeHeader = header;
+                root.setTop(header);
+            } catch (Throwable ex) {
+                System.err.println("[window] 原生标题栏创建失败，退回顶栏直挂: " + ex);
+                nativeHeader = null;
+                root.setTop(appBar);
+            }
+        } else {
+            root.setTop(appBar);
+        }
         root.setLeft(nav);
         centerHost = new StackPane();
         centerHost.getStyleClass().add("gbl-center-host");
@@ -1332,6 +1366,12 @@ public final class ShellView implements UpdateController.UpdateUi {
         // 这一层不能再往外套容器：多包一层 StackPane 会把 scene 顶大到 root 的 pref size，窗口尺寸不受控。
         shell = new StackPane(root);
         shell.getStyleClass().addAll("shell", "window");
+        // 1.8.6（ARCH §3.2/§3.4）：原生扩展窗口的类名挂在 shell 上（.dark / .gbl-wallpaper 也在这一层，
+        // applyTheme 只增删那两个类，不会把这个类清掉）。theme.css 用它把 .frame 的 16px 圆角归零 ——
+        // 窗口圆角已经是系统的了，内层再画一层就是「双圆角」。
+        if (nativeWindow) {
+            shell.getStyleClass().add("gbl-native-window");
+        }
         // 锁住出厂尺寸：shell 挂了投影，effect 的 extent 会把 scene 顶大一圈（1220x800 而非 1180x760），
         // 定住 pref/min 之后 scene 就不会再自动长，窗口尺寸才收得住
         shell.setPrefSize(INITIAL_WIDTH, INITIAL_HEIGHT);
@@ -1351,7 +1391,15 @@ public final class ShellView implements UpdateController.UpdateUi {
         // 把裁剪提到 shell 之后四角重新是真透明（实测透出洋红桌面）。
         // root 自己不裁：它的圆角由 .frame 的 -fx-background-radius/-fx-border-radius 给，
         // 内容（标题栏、侧栏、状态栏）的直角则由 shell 这一层裁剪一起修圆。
-        bindClip(shell, frameClip);
+        // 1.8.6（ARCH §3.2）：圆角裁剪只在透明模式绑。原生扩展窗口的圆角 / 阴影 / 边框是系统的，
+        // 自己再往 shell 上裁一层会把系统圆角与外圈阴影切坏；frameClip 仍保留给透明回退路径。
+        if (!nativeWindow) {
+            bindClip(shell, frameClip);
+        } else {
+            frameClip.setArcWidth(0);
+            frameClip.setArcHeight(0);
+            shell.setClip(null);
+        }
         // 0.9.9 r4 起不再给整窗挂 DropShadow（原因：整窗模糊是切页/滚动/封面回填的公共乘数，
         // 成本随屏幕缩放倍率平方增长；窗口轮廓由 .frame 自带的圆角 + 1px 描边表达，观感不塌）。
         shell.setEffect(null);
@@ -1417,9 +1465,17 @@ public final class ShellView implements UpdateController.UpdateUi {
                 () -> com.mclauncher.multiplayer.RoomService.get().terminateNow(), "gbl-mp-cleanup"));
 
         Scene scene = new Scene(shell, INITIAL_WIDTH, INITIAL_HEIGHT);
+        appScene = scene;   // 1.8.6：applyTheme 换深浅时，原生模式要顺手刷 scene 底
         // 圆角外面（四角）必须真透桌面：StageStyle.TRANSPARENT 的窗口底色本身就是透明的，
         // Scene 再填实色的话，那块实色外轮廓是直角，四角看着依旧是尖的
-        scene.setFill(Color.TRANSPARENT);
+        if (nativeWindow) {
+            // 1.8.6（ARCH §3.2）：原生扩展窗口是**不透明**窗口，scene 底要给不透明主题基色
+            //（浅 #f5f7fa / 深 #10151c）。1.8.5 的 Color.TRANSPARENT 让每帧整窗按 alpha 合成，
+            // 最大化 3200×2000 = 640 万像素时就是用户报的大窗口掉帧根因，这里必须换掉。
+            scene.setFill(NativeWindow.sceneFillForTheme(themeDark));
+        } else {
+            scene.setFill(Color.TRANSPARENT);
+        }
         scene.getStylesheets().add(
                 getClass().getResource("/com/mclauncher/theme.css").toExternalForm());
         // 1.3.3 自定义外观：壁纸层 / 固定蒙版 / 运行时样式表。
@@ -1440,7 +1496,11 @@ public final class ShellView implements UpdateController.UpdateUi {
             }
             playButtonRipple(e);
         });
-        installResizer(stage, scene);
+        // 1.8.6（ARCH §3.2）：边框缩放交给系统（原生扩展窗口自带 Win11 的缩放边框 + 贴边 / 吸附），
+        // 自绘那圈 6px 命中区在原生模式下只会跟系统抢鼠标。透明回退路径原样装。
+        if (!nativeWindow) {
+            installResizer(stage, scene);
+        }
         // 1.6.7 起：场景级拖放监听（拖入提示 / 松手安装 / 拖出收起；1.6.8 只在五个对应管理页生效）
         installDropHandlers(scene);
         // 自测开关（-Dgbl.snapshot=...）：本机 GDI 抓不到 JavaFX 画布，只能让应用自己出图。
@@ -1821,6 +1881,13 @@ public final class ShellView implements UpdateController.UpdateUi {
      */
     private void refreshFrameStyle(boolean maximized) {
         shell.setEffect(null);
+        if (nativeWindow) {
+            // 1.8.6（ARCH §3.2）：原生扩展窗口的圆角由系统画（最大化时系统自己收成直角），
+            // 这里不再绑 / 改裁剪弧：arc 归零 + 保证 shell 上没有 clip（透明模式的逻辑一字未改）。
+            frameClip.setArcWidth(0);
+            frameClip.setArcHeight(0);
+            return;
+        }
         double arc = maximized ? 0 : CORNER * 2;   // clip 认的是椭圆直径，不是半径
         frameClip.setArcWidth(arc);
         frameClip.setArcHeight(arc);
@@ -1882,7 +1949,11 @@ public final class ShellView implements UpdateController.UpdateUi {
         Region titleFiller = filler();
         HBox.setHgrow(titleFiller, Priority.ALWAYS);
         bar.getChildren().addAll(left, titleFiller, right);
-        installTitleBarDrag(bar, stage);
+        // 1.8.6（ARCH §3.2）：原生模式下拖窗交给 HeaderBar 的 HeaderDragType（系统级拖窗，
+        // 带贴边 / Aero Snap），自绘的 setX/setY 拖窗必须关掉，两套一起上会互相打架。
+        if (!nativeWindow) {
+            installTitleBarDrag(bar, stage);
+        }
         return bar;
     }
 
@@ -1921,14 +1992,21 @@ public final class ShellView implements UpdateController.UpdateUi {
             if (nv) {
                 // 1.5：平台的「最大化」对 TRANSPARENT 窗口是整块屏幕 bounds，会盖住任务栏，
                 // 落地是异步的（我们的夹取可能先跑），所以排队再夹一次。
-                Platform.runLater(() -> clampToWorkArea(stage));
+                // 1.8.6：原生扩展窗口贴的就是系统工作区（任务栏系统自己留着），夹一次反而跟系统打架。
+                if (!nativeWindow) {
+                    Platform.runLater(() -> clampToWorkArea(stage));
+                }
             } else {
-                restorePreMaxBounds(stage);
+                // 1.8.6：原生窗口的还原尺寸由系统自己记，不需要我们回写 preMaxBounds。
+                if (!nativeWindow) {
+                    restorePreMaxBounds(stage);
+                }
             }
         });
         // 平台在最大化期间可能再同步一次 bounds（多屏 / DPI 变化），重新夹回工作区
         stage.heightProperty().addListener((obs, ov, nv) -> {
-            if (stage.isMaximized()) {
+            // 1.8.6：只有透明圆角窗需要「最大化后再夹回工作区」，原生扩展窗口交给系统。
+            if (stage.isMaximized() && !nativeWindow) {
                 Platform.runLater(() -> clampToWorkArea(stage));
             }
         });
@@ -1953,6 +2031,12 @@ public final class ShellView implements UpdateController.UpdateUi {
      */
     private void toggleMaximize(Stage stage) {
         if (stage == null) {
+            return;
+        }
+        // 1.8.6（ARCH §3.2）：原生扩展窗口直接交给系统切最大化 —— 它自己贴工作区、自己记还原尺寸；
+        // 我们这时候再记 preMaxBounds / 夹工作区会把系统行为打乱（那套夹取是给透明窗打的补丁）。
+        if (nativeWindow) {
+            stage.setMaximized(!stage.isMaximized());
             return;
         }
         if (!stage.isMaximized()) {
@@ -21236,6 +21320,11 @@ public final class ShellView implements UpdateController.UpdateUi {
                     || (mode == SettingsStore.ThemeMode.SYSTEM && SystemTheme.isDark());
         }
         themeDark = dark;
+        // 1.8.6：原生扩展窗口的 scene 底是不透明主题基色，深浅一翻要跟着换
+        //（透明模式 scene 底固定 Color.TRANSPARENT，这里不动它）。
+        if (nativeWindow && appScene != null) {
+            appScene.setFill(NativeWindow.sceneFillForTheme(dark));
+        }
         // 1.3.3：不再「深浅没变就直接 return」——外观运行时也要跟着刷新（壁纸层可见性、
         // 主题色对 Java 侧取色的影响都在里面）。两处都是幂等的，重复调没有副作用。
         if (dark) {
@@ -21462,7 +21551,23 @@ public final class ShellView implements UpdateController.UpdateUi {
         if (shell == null) {
             return;
         }
-        GblLaunchSplash.attach(shell, appBar);
+        // 1.8.6（ARCH §3.2 自查项）：原生模式下 appBar 被包在 root 顶部的 HeaderBar 里，
+        // 开场层要按「真正贴在窗口顶部那一层」的高度留边，否则会盖住标题栏。
+        GblLaunchSplash.attach(shell, splashTopBar186());
+    }
+
+    /**
+     * 1.8.6：开场层（{@link GblLaunchSplash}）要避开的那条「窗口顶部」。
+     *
+     * <p>透明回退模式：就是 {@code appBar}（1.6.4 起的原口径，一字未改）；
+     * 原生扩展窗口模式：{@code appBar} 在 HeaderBar 里面，真正占住顶部的是 HeaderBar，传它才是对的
+     * （HeaderBar 建失败时 nativeHeader 为 null，自动退回 appBar）。
+     */
+    private Node splashTopBar186() {
+        if (nativeWindow && nativeHeader != null) {
+            return nativeHeader;
+        }
+        return appBar;
     }
 
     /**
@@ -22991,6 +23096,21 @@ public final class ShellView implements UpdateController.UpdateUi {
     /** 当前显示的页面名（Page.name()）：真实点击侧栏 / 快捷入口后核对切页确实生效。 */
     public String currentPageForTests174() {
         return currentPage == null ? "" : currentPage.name();
+    }
+
+    // ---------------------------------------------------- 1.8.6 QA 钩子（带 ForTests186 后缀）
+
+    /**
+     * 1.8.6 探针：本窗口是不是走原生扩展窗口（{@code StageStyle.EXTENDED} + HeaderBar）路径。
+     * 透明回退（{@code -Dgbl.nativeWindow=0}）下必须是 false —— 那时 1.8.5 的透明圆角窗逻辑原样生效。
+     */
+    public boolean isNativeWindowForTests186() {
+        return nativeWindow;
+    }
+
+    /** 1.8.6 探针：原生模式下 root 顶部有没有真的挂上 HeaderBar（透明模式 / 建失败都是 false）。 */
+    public boolean hasNativeHeaderForTests186() {
+        return nativeHeader != null;
     }
 
     private static final class StackPage extends StackPane {
