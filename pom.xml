@@ -6,14 +6,17 @@
 
     <groupId>com.mclauncher</groupId>
     <artifactId>mc-launcher</artifactId>
-    <version>0.1.0-SNAPSHOT</version>
+    <!-- 1.8.6：pom 版本号同步当版（历史留 0.1.0-SNAPSHOT，与发版脚本无关） -->
+    <version>1.8.6</version>
     <packaging>jar</packaging>
 
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
-        <maven.compiler.release>21</maven.compiler.release>
-        <javafx.version>21</javafx.version>
+        <!-- 1.8.6：工具链升到 JDK 27 / JavaFX 27.0.1（本机没有 Maven，pom 只作 IDE 依赖参考，
+             实际构建走 tools/build_1.8.6.py 的 javac --release 25 + module-path） -->
+        <maven.compiler.release>25</maven.compiler.release>
+        <javafx.version>27.0.1</javafx.version>
         <!-- 与 lib/ 下随包发布的 6 个 jar 完全同版：写 3.9.4 会跟实际出货的解码器对不上 -->
         <twelvemonkeys.version>3.12.0</twelvemonkeys.version>
     </properties>
