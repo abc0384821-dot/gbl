@@ -6205,3 +6205,28 @@
 .dark .iso-card-hint { -fx-text-fill: #a7b2c0; }
 .dark .iso-card.selected .iso-card-title { -fx-text-fill: #7ee2a0; }
 .dark .iso-card.selected .iso-card-hint { -fx-text-fill: #7ee2a0; }
+
+/* ========================================================= 1.8.6 原生扩展窗口：圆角归零
+   StageStyle.EXTENDED 下窗口的圆角 / 阴影 / 边框缩放 / 最大化都由 Windows 11 给
+   （ShellView 在原生模式下不再往 shell 上绑自绘裁剪弧）。此时内层 .frame 若还画 16px 圆角，
+   屏幕上就是「系统圆角 + 内层圆角」的双圆角，四角还会漏出一圈底色。
+   所以只在 shell 挂了 gbl-native-window 类时把 .frame 的圆角归零 —— 通用 .frame 规则一个字不改，
+   透明回退窗（1.8.5 口径）仍靠它出圆角。
+   浅 / 深 / 壁纸三种外观都覆盖：.dark 与 .gbl-wallpaper 也挂在 shell 上（applyTheme / ThemeRuntime），
+   壁纸模式本来就只改 .frame 的 background-color（见「1.3.8 根因修复」那一段），圆角仍按这里归零。 */
+.gbl-native-window .frame {
+    -fx-background-radius: 0;
+    -fx-border-radius: 0;
+}
+.dark.gbl-native-window .frame {
+    -fx-background-radius: 0;
+    -fx-border-radius: 0;
+}
+.gbl-wallpaper.gbl-native-window .frame {
+    -fx-background-radius: 0;
+    -fx-border-radius: 0;
+}
+.dark.gbl-wallpaper.gbl-native-window .frame {
+    -fx-background-radius: 0;
+    -fx-border-radius: 0;
+}
