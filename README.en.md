@@ -11,16 +11,16 @@
 [![GitHub](https://img.shields.io/badge/GitHub-abc0384821--dot%2Fgbl-blue?style=flat-square&logo=github)](https://github.com/abc0384821-dot/gbl)
 [![Gitee](https://img.shields.io/badge/Gitee-abc0384821--dot%2Fgbl-c71d23?style=flat-square&logo=gitee)](https://gitee.com/abc0384821-dot/gbl)
 [![Website](https://img.shields.io/badge/website-gbl--website.pages.dev-2ea44f?style=flat-square)](https://gbl-website.pages.dev/)
-[![Version](https://img.shields.io/badge/version-1.8.5-orange?style=flat-square)](https://github.com/abc0384821-dot/gbl/releases)
+[![Version](https://img.shields.io/badge/version-1.8.6-orange?style=flat-square)](https://github.com/abc0384821-dot/gbl/releases)
 [![License](https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square)](LICENSE)
 
 </div>
 
 ---
 
-**GBL** stands for **Grass Block Launcher**: a Minecraft launcher with a hand-drawn JavaFX
-interface, running on Java 21. Install the game, add loaders, manage mods and host a
-multiplayer room — all from one window.
+**GBL** stands for **Grass Block Launcher**: a Minecraft launcher with a hand-drawn JavaFX 27
+interface, running on Java 27 (the runtime bundled by jpackage). Install the game, add loaders,
+manage mods and host a multiplayer room — all from one window.
 
 ## Features
 
@@ -30,11 +30,23 @@ multiplayer room — all from one window.
   installation shows up in the version list on its own.
 - **Mod management** — search, install, update, enable/disable and delete, with automatic
   dependency checks. Sources are Modrinth and CurseForge; `.mrpack` modpacks can be imported.
+- **Version isolation** — one setting with three modes: isolate every instance, isolate modded
+  instances only, or isolate nothing. The setting is the single source of truth and applies
+  immediately; an isolated instance runs in its own directory, so the game only sees that
+  instance's saves and mods. The mods / saves / loader views follow the instance you selected.
 - **Accounts** — Microsoft login plus authlib-injector (LittleSkin and compatible) servers.
 - **Skins** — local library, 3D preview, and a one-click return to the default skin.
 - **Multiplayer** — built-in room service. The host opens a room and shares the invite code;
   friends enter the code and join the same world.
-- **Everyday use** — light/dark theme follows the system, auto-update, single instance
+- **GPU** — a switch that points the game's Java at the discrete GPU on launch and restores the
+  previous value on exit; turning it off removes the preference that was written. Machines
+  without a discrete GPU are skipped automatically.
+- **Interface** — animations stay smooth at large window sizes and when maximised: GBL uses the
+  JavaFX 27 native extended window, so window corners, shadow, border sizing and maximising are
+  handled by the system while the title bar stays GBL-drawn. Systems without extended-window
+  support fall back to the transparent rounded window automatically.
+- **Everyday use** — light/dark theme follows the system, custom wallpaper, high-resolution window
+  and taskbar icons, download center with automatic mirror selection, auto-update, single instance
   (a second launch focuses the existing window), start with Windows, tray icon.
 
 ## Download
@@ -50,43 +62,65 @@ run. The **update package** is for machines that already have an older GBL insta
 
 ## Build from source
 
-You need JDK 21 (with `javac`, `jar` and `jpackage`) and Maven 3.9 or newer.
+You need JDK 27 (with `javac`, `jar` and `jpackage`) and the three JavaFX 27.0.1 Windows jars —
+`javafx-base-27.0.1-win.jar`, `javafx-graphics-27.0.1-win.jar`, `javafx-controls-27.0.1-win.jar` —
+placed in `target/libs/`. JavaFX goes through module-path; `module-info.java` already declares the
+module `com.mclauncher`.
+
+Compile first (`--release 25` is what JavaFX 27.0.1 class files are built for):
 
 ```bash
-git clone https://github.com/abc0384821-dot/gbl.git
-cd gbl
-mvn -f pom.xml package
+javac --release 25 -encoding UTF-8 -nowarn \
+      --module-path "target/libs/javafx-base-27.0.1-win.jar;target/libs/javafx-controls-27.0.1-win.jar;target/libs/javafx-graphics-27.0.1-win.jar" \
+      -d build/classes $(find src/main/java -name '*.java')
 ```
 
-To run the interface straight from the sources:
+Then build the jar:
 
 ```bash
-mvn -f pom.xml javafx:run
+jar --create --file build/mc-launcher.jar -C build/classes .
 ```
 
-To produce a self-contained app image that starts on double-click:
+To run the interface straight from the sources, copy `src/main/resources` into `build/classes`
+as well and start it through the module path:
 
 ```bash
-jpackage --type app-image --name GBL \
-         --input target --main-jar mc-launcher.jar \
-         --main-class com.mclauncher.LauncherApp \
-         --icon src/main/deploy/app.ico
+java --module-path "build/mc-launcher.jar;target/libs/javafx-base-27.0.1-win.jar;target/libs/javafx-controls-27.0.1-win.jar;target/libs/javafx-graphics-27.0.1-win.jar" \
+     --enable-native-access=javafx.graphics,com.mclauncher \
+     --module com.mclauncher/com.mclauncher.LauncherApp
+```
+
+To produce a self-contained app image that ships its own Java 27 runtime, use `jpackage` from
+JDK 27 (put `mc-launcher.jar` and the three JavaFX jars in the `--input` directory; the same
+directory doubles as `--module-path`):
+
+```bash
+jpackage --type app-image --name GBL --app-version 1.8.6 \
+         --icon src/main/deploy/app.ico \
+         --input build/app-input --module-path build/app-input \
+         --module com.mclauncher/com.mclauncher.LauncherApp \
+         --java-options -Dfile.encoding=UTF-8 \
+         --java-options --enable-native-access=javafx.graphics,com.mclauncher \
+         --dest build/dist
 ```
 
 Line continuation is `^` in `cmd.exe` and a backslash in PowerShell or a POSIX shell — use
-whichever your terminal expects. `src/main/deploy/` holds the window icon and
+whichever your terminal expects. `pom.xml` is kept for the IDE only (`javafx.version` and
+`maven.compiler.release` match the commands above); the three steps above are the command-line
+build. `src/main/deploy/` holds the window icon (`app.ico` / `app.png`) and
 `authlib-injector.jar`; the build picks them up by relative path.
 
 ## Project layout
 
 ```
-pom.xml                        Maven build; JavaFX goes through module-path
-src/main/java/com/mclauncher/  core: launcher, downloads, loaders, mods, accounts, updates
-  multiplayer/                 multiplayer: room service, invite codes, tunnel, probing
-  ui/                          interface layer and custom-drawn controls
-src/main/resources/            icons, skins, stylesheets (theme.css / popup-dark.css)
-src/main/deploy/               packaging icon and authlib-injector
-docs/                          architecture, requirements, class and sequence diagrams
+pom.xml                             IDE dependency reference (command line uses javac / jar / jpackage from JDK 27)
+src/main/java/com/mclauncher/       core: launcher, downloads, loaders, mods, accounts, updates, isolation
+  multiplayer/                      multiplayer: room service, invite codes, tunnel, probing
+  turbo/                            download acceleration: segmented concurrency and verification
+  ui/                               interface layer and custom-drawn controls
+src/main/resources/com/mclauncher/  stylesheets (theme.css / popup-dark.css), icons and loader assets
+src/main/deploy/                    packaging icon and authlib-injector
+docs/                               architecture, requirements, class and sequence diagrams
 ```
 
 ## CurseForge API key
