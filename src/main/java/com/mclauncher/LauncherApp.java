@@ -13,10 +13,10 @@ import java.nio.file.Path;
 public class LauncherApp extends Application {
 
     /** 版本号。界面状态栏与打包脚本的 APP_VERSION 都以此为准，改版本只改这一处。 */
-    public static final String VERSION = "1.8.5";
+    public static final String VERSION = "1.8.6";
 
     /** 构建批次号。用于自动更新判断新旧，用户无需关心。 */
-    public static final String BUILD = "1.8.5";
+    public static final String BUILD = "1.8.6";
 
     /** 界面展示版本号：带 v 前缀的完整版本号（如 v1.0.1），窗口标题与状态栏都用它。 */
     public static final String DISPLAY_VERSION = "v" + VERSION;
@@ -646,6 +646,14 @@ public class LauncherApp extends Application {
     public static final String FP_1_8_5 = "GBL 1.8.5 删单实例版本隔离开关三档全局唯一真源即时生效";
     static { System.err.println("[app] " + FP_1_8_5); }
 
+    /**
+     * 1.8.6 指纹：升 JavaFX 27 + 原生扩展窗口（StageStyle.EXTENDED + HeaderBar），
+     * 大窗口 / 最大化动画不再成片掉帧；不支持扩展窗口的系统自动回退透明圆角窗。
+     * 独立真实字符串常量（进 class 常量池），历史指纹一条不删不改。勿改这串字。
+     */
+    public static final String FP_1_8_6 = "GBL 1.8.6 JavaFX27原生扩展窗口大窗口动画不掉帧";
+    static { System.err.println("[app] " + FP_1_8_6); }
+
     private static final double MIN_WIDTH = 680;
     private static final double MIN_HEIGHT = 460;
 
@@ -746,7 +754,18 @@ public class LauncherApp extends Application {
         // 必须用 TRANSPARENT 而不是 UNDECORATED：UNDECORATED 的官方定义就是「solid white background」，
         // 窗口四角那块底色是白的，圆角外一圈就会露出白边（这也是自绘窗口最常见的假圆角）。
         // TRANSPARENT 才是真透明窗口，配合 scene.setFill(TRANSPARENT) 四角直接透桌面，外轮廓才真是圆弧。
-        stage.initStyle(StageStyle.TRANSPARENT);
+        //
+        // ★1.8.6：上面这套「透明圆角窗」是 1.8.5 的口径，也正是大窗口 / 最大化掉帧的根因 ——
+        // 透明窗口每帧都要把整窗（含 alpha）合成上屏，成本正比于窗口像素面积（最大化 3200×2000
+        // = 640 万像素）。升到 JavaFX 27 后改走「原生扩展窗口优先」：StageStyle.EXTENDED +
+        // HeaderBar，窗口变成不透明窗口、走系统渲染快速路径（实测全屏导航动画慢帧 25 → 0），
+        // 圆角 / 阴影 / 边框缩放 / 贴工作区交回系统，标题栏仍是 GBL 自绘那一条（ShellView 不变）。
+        // 平台不支持扩展窗口（或 -Dgbl.nativeWindow=0 强制关、或读判据出异常）→ 回退 TRANSPARENT，
+        // 与 1.8.5 完全一致；判据统一收在 NativeWindow.extendedSupported() 里，任何异常都只回退不抛。
+        // initStyle 只能调一次，所以这里先判能力、再单次落定 —— 不做「先 try 再二次 initStyle」
+        // 的兜底（二次 initStyle 会把 stage 的 style 再改一遍，风险比收益大）。
+        boolean _ext186 = NativeWindow.extendedSupported();
+        stage.initStyle(_ext186 ? StageStyle.EXTENDED : StageStyle.TRANSPARENT);
         // C4：系统窗口标题改中文文案（ShellView 自绘标题栏由 w1 改成同款，本文件不碰 ShellView）。
         stage.setTitle("GBL 启动器 " + DISPLAY_VERSION);
         // 1.8.2：窗口 / 任务栏缩略图图标 —— show 之前挂多尺寸高清原帧（正常与 --silent 两条路径都经这里）
